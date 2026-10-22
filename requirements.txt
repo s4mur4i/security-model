@@ -1,0 +1,21 @@
+# Core inference + RAG + agent (macOS compatible)
+torch
+transformers>=4.37.0
+accelerate
+datasets
+tokenizers
+
+# RAG
+chromadb
+sentence-transformers
+
+# Agent / API
+langchain
+langchain-community
+fastapi
+uvicorn
+pydantic
+
+# Data processing
+requests
+beautifulsoup4

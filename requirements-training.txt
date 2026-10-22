@@ -1,0 +1,8 @@
+# Training stack — Linux + CUDA only (A100/H100/3090/4090)
+# Install AFTER requirements.txt
+# Run on cloud GPU: RunPod, Lambda Labs, Vast.ai
+
+peft>=0.14.0
+trl>=0.8.0
+bitsandbytes>=0.41.0  # 4-bit quantization, Linux only
+axolotl                # full fine-tuning framework
