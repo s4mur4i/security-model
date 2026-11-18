@@ -8,29 +8,35 @@ Local security-focused LLM agent with recon, vuln detection, verification, and s
 
 Most instruct/chat models have RLHF safety training baked in. For security work you want either a **base model** (no RLHF = no guardrails) or a community uncensored variant.
 
-### Models with minimal/no guardrails
+> **Mac-only build.** Sizes below are annotated for Apple Silicon unified memory. Prefer `mlx-community/*` quants (4-bit) — native MLX, fast on M-series. Verify exact repo names on Hugging Face before pulling; the uncensored scene moves fast.
+>
+> Two ways to lose guardrails: **abliterated** (refusal direction surgically removed = no guardrails, no fine-tune needed) or **steerable** (follows your system prompt, including removing restrictions you don't set). Both work for security work.
 
-| Model | Size | Notes |
-|-------|------|-------|
-| `NousResearch/Hermes-3-Llama-3.1-70B` | 70B | Best uncensored, strong reasoning, tool calling |
-| `NousResearch/Hermes-3-Llama-3.1-8B` | 8B | Same family, lighter |
-| `cognitivecomputations/dolphin-3.0-qwen2.5-72b` | 72B | Dolphin series = explicitly uncensored |
-| `cognitivecomputations/dolphin-2.9-llama3-70b` | 70B | Stable uncensored option |
-| `abacusai/Smaug-72B-v0.1` | 72B | Strong reasoning, minimal safety |
-| `DeepHat/DeepHat-V1-7B` | 7B | Security fine-tuned, fewer refusals |
-| `Qwen/Qwen2.5-Coder-32B` | 32B | Code focus, safety not aggressive |
+### Models with minimal/no guardrails (current gen)
+
+| Model | Size | Guardrails | Mac fit | Notes |
+|-------|------|-----------|---------|-------|
+| `huihui-ai/Qwen3-14B-abliterated` | 14B | none (abliterated) | 32GB | Refusals removed, strong reasoning |
+| `huihui-ai/Qwen3-32B-abliterated` | 32B | none (abliterated) | 64GB | Bigger, best local reasoning |
+| `mlx-community/Qwen3-30B-A3B` (+ abliterated variant) | 30B / 3B active | base/abliterated | 32–64GB | MoE — fastest tok/s on Mac |
+| `NousResearch/Hermes-4-14B` | 14B | steerable | 32GB | Latest Hermes, tool calling, system-prompt driven |
+| `NousResearch/Hermes-4-70B` | 70B | steerable | 64GB+ | Strongest Hermes, neutral alignment |
+| `cognitivecomputations/Dolphin3.0-Llama3.1-8B` | 8B | uncensored | 16GB | Light, proven fallback |
+| `DeepHat/DeepHat-V1-7B` | 7B | security-tuned | 16GB | Security fine-tune, fewer refusals |
 
 ### Base models (truly no guardrails — you add behavior via fine-tuning)
 ```
-meta-llama/Llama-3.1-70B          ← base, not instruct
-Qwen/Qwen2.5-72B                  ← base
-mistralai/Mistral-7B-v0.3         ← base
+Qwen/Qwen3-14B-Base               ← base, not instruct (Mac-sized)
+Qwen/Qwen3-32B                    ← base
+meta-llama/Llama-3.1-8B           ← base, light
 ```
 Base models need more careful prompting — no chat template, pure completion.
 
-### Recommendation
-Start: `NousResearch/Hermes-3-Llama-3.1-8B` (local, fast, uncensored)
-Production: `dolphin-3.0-qwen2.5-72b` or fine-tune your own from Llama-3.1-70B base
+### Recommendation (Mac)
+**Default: `NousResearch/Hermes-3-Llama-3.1-8B`** — best fit for the agent: native tool/function calling, uncensored + steerable (no refusals on offensive sec), fast on Mac. This is what the loop runs every step.
+- Security-knowledge fallback: `DeepHat/DeepHat-V1-7B` (fewest refusals, domain priors) for verification/triage.
+- Capability upgrade (post Phase 8): abliterated `qwen3.5` / `Qwen3-32B-abliterated` on 64GB+ Mac — strongest brain, but needs abliteration to drop stock guardrails first.
+- Fine-tune own: start from a `Qwen3-*-Base` with MLX LoRA (see Phase 3).
 
 ### Guardrail removal via fine-tuning
 Fine-tuning on your own data overrides safety behaviors. After ~1000 high-quality security examples, model stops refusing offensive security topics. QLoRA fine-tune is enough.
@@ -92,13 +98,14 @@ model/
 ## Full Roadmap Checklist
 
 ### Phase 0 — Environment Setup
-- [ ] Install Ollama for local model serving
-- [ ] Pull base model: `ollama pull hf.co/NousResearch/Hermes-3-Llama-3.1-8B`
-- [ ] Install Python 3.11+ venv
-- [ ] Install core deps: `pip install transformers peft trl axolotl datasets chromadb sentence-transformers langchain fastapi`
-- [ ] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto
-- [ ] Set up Docker for sandboxed code execution
-- [ ] Verify GPU access:
+- [x] Install Ollama for local model serving
+- [x] Pull base model: `ollama pull hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF` (default, already local; DeepHat-V1-7B + qwen3.5 also present as fallback/upgrade)
+- [x] Install Python 3.11+ venv (3.12.16)
+- [x] Install core deps: `pip install transformers datasets chromadb sentence-transformers langchain fastapi` (training libs peft/trl/axolotl are Linux/CUDA-only — out of scope for this Mac build; see Phase 3 MLX)
+- [x] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto
+  - ⚠️ **httpx name collision:** pip's `httpx` (transitive dep of chromadb/langchain) installs a `.venv/bin/httpx` CLI that shadows the ProjectDiscovery `httpx` recon tool when the venv is active. The agent's tool executor MUST call the recon tool by absolute path (`/opt/homebrew/bin/httpx`), not bare `httpx`. Verify with `which -a httpx`.
+- [x] Set up Docker for sandboxed code execution (daemon running)
+- [x] Verify GPU access: MPS True (torch 2.14.1)
   ```bash
   # macOS Apple Silicon (MPS)
   python -c "import torch; print('MPS:', torch.backends.mps.is_available())"
@@ -164,7 +171,7 @@ model/
 - [ ] Push quantized version to Ollama local registry
 - [ ] Run eval benchmarks before/after to measure improvement
 
-**macOS Apple Silicon (M1/M2/M3/M4) — use MLX instead of axolotl:**
+**macOS Apple Silicon (M1/M2/M3/M4) — MLX is the primary path for this build:**
 ```bash
 # Convert model to MLX format + quantize
 python -m mlx_lm.convert \
@@ -189,7 +196,7 @@ python -m mlx_lm.generate \
   --prompt "Analyze CVE-2021-44228"
 ```
 
-**axolotl config skeleton (Linux/CUDA):**
+**axolotl config skeleton — Linux/CUDA only, out of scope for the Mac build.** Keep for later if you move to a cloud GPU (RunPod/Lambda); on Mac use the MLX path above.
 ```yaml
 # training/configs/security-7b-qlora.yaml
 base_model: NousResearch/Hermes-3-Llama-3.1-8B
@@ -430,9 +437,13 @@ New model version deployed → loop continues
 ## Key Dependencies
 
 ```bash
-# AI/ML
-pip install transformers peft trl axolotl datasets accelerate bitsandbytes
+# AI/ML (Mac core)
+pip install transformers datasets accelerate
 pip install chromadb sentence-transformers langchain openai
+pip install mlx mlx-lm                      # Apple Silicon training/inference
+
+# Training (Linux/CUDA only — cloud GPU, not Mac)
+# pip install peft trl axolotl bitsandbytes
 
 # Agent/API
 pip install fastapi uvicorn pydantic docker requests
@@ -441,7 +452,7 @@ pip install fastapi uvicorn pydantic docker requests
 pip install unstructured pypdf beautifulsoup4 scrapy
 
 # Security tools (system)
-brew install nmap masscan httpx-toolkit nuclei subfinder dnsx nikto
+brew install nmap masscan httpx nuclei subfinder dnsx nikto
 # or: go install github.com/projectdiscovery/...
 ```
 
