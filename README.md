@@ -130,6 +130,7 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 - [x] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto
   - ⚠️ **httpx name collision:** pip's `httpx` (transitive dep of chromadb/langchain) installs a `.venv/bin/httpx` CLI that shadows the ProjectDiscovery `httpx` recon tool when the venv is active. The agent's tool executor MUST call the recon tool by absolute path (`/opt/homebrew/bin/httpx`), not bare `httpx`. Verify with `which -a httpx`.
 - [x] Set up Docker for sandboxed code execution (daemon running)
+- [ ] *(optional)* expanded offensive toolchain — **not installed natively**; see the [Recommended toolchain](#recommended-toolchain-by-category) table. Most are Linux-only and run through Dockerized MCP in Phase 5, not on the Mac host
 - [x] Verify GPU access: MPS True (torch 2.14.1)
   ```bash
   # macOS Apple Silicon (MPS)
@@ -160,12 +161,16 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 - [x] Vulhub (environment context) → `data/raw/exploits/vulhub`
 - [x] MITRE ATT&CK STIX (enterprise-attack.json) → `data/raw/cve/mitre/`
 - [x] CVE PoC repos (trickest/cve) → `data/raw/exploits/trickest-cve`
+- [ ] **CISA KEV** catalog — actively-exploited flag, single JSON, no token → `data/raw/cve/kev/` (feeds `exploitation.known_exploited` in Phase 1.5)
+- [ ] **EPSS** scores — exploit-probability per CVE, FIRST.org CSV/API → `data/raw/cve/epss/` (adds an EPSS field in Phase 1.5)
+- [ ] *(optional)* aggregated HF datasets (exploit-db, cve↔cwe) — **evaluate NVD overlap first**
 
 #### Tool Documentation
 - [x] nmap man page + local NSE scripts → `data/raw/tools/nmap/`
 - [x] nuclei-templates → `data/raw/tools/nuclei-templates`
 - [x] Metasploit framework (modules/docs, `--depth 1`) → `data/raw/tools/metasploit`
 - [ ] burpsuite extension API docs — **manual** (no clean fetch; add to `data/raw/tools/burp/`)
+- [ ] additional tool docs (sqlmap, ffuf, gobuster, subfinder, httpx) — `--help`/man/wiki → `data/raw/tools/<tool>/` (lets the model learn invocation + output shape; execution still via MCP, Phase 5)
 - [x] HackTricks (repo markdown) → `data/raw/books/hacktricks`
 
 #### Books / Guides
