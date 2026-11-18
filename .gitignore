@@ -16,3 +16,6 @@ logs/agent_runs/
 # Python
 __pycache__/
 *.pyc
+
+# Phase run logs (regenerable)
+logs/*.log

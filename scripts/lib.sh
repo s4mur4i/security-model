@@ -12,6 +12,24 @@ VENV_DIR="$REPO_ROOT/.venv"
 STATE_DIR="$REPO_ROOT/.state"
 PY="$VENV_DIR/bin/python"
 
+# --- secrets ---------------------------------------------------------------
+# Load .env.local (KEY=VALUE) so phases get tokens even when the calling shell
+# has no direnv hook (plain terminal, IDE, CI). Values already set in the
+# environment win; empty values in the file never clobber them.
+load_env_local() {
+    local f="$REPO_ROOT/.env.local" line key val
+    [ -f "$f" ] || return 0
+    while IFS= read -r line || [ -n "$line" ]; do
+        [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
+        key="${BASH_REMATCH[2]}"; val="${BASH_REMATCH[3]}"
+        val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
+        [ -n "$val" ] || continue
+        [ -n "${!key:-}" ] && continue
+        export "$key=$val"
+    done < "$f"
+}
+load_env_local
+
 # --- logging ---------------------------------------------------------------
 log()  { printf '  \033[32m[ok]\033[0m %s\n' "$*"; }
 info() { printf '  \033[36m[..]\033[0m %s\n' "$*"; }
@@ -95,10 +113,18 @@ git_sync() {
 }
 
 # download <url> <dest> — skip if already present and non-empty.
+# Writes to <dest>.part and renames only on success, so a failed/interrupted
+# transfer never leaves a truncated file that later runs would treat as done.
 download() {
-    local url="$1" dest="$2"
+    local url="$1" dest="$2" part="$2.part"
     if [ -s "$dest" ]; then log "exists   $(basename "$dest")"; return 0; fi
     mkdir -p "$(dirname "$dest")"
     info "download  $(basename "$dest")"
-    curl -fSL --retry 3 --retry-delay 2 -o "$dest" "$url"
+    rm -f "$part"
+    if curl -fSL --retry 3 --retry-delay 2 -o "$part" "$url" && [ -s "$part" ]; then
+        mv "$part" "$dest"
+    else
+        rm -f "$part"
+        return 1
+    fi
 }

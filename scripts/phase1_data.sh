@@ -4,7 +4,8 @@
 #   SCOPE=smoke  one small file + man page (validate plumbing, no big downloads)
 #   SCOPE=core   git-clone sources, no API tokens (several GB)
 #   SCOPE=full   core + NVD feed + GHSA + MITRE ATT&CK (needs tokens; default)
-# Tokens (optional): GITHUB_TOKEN (GHSA), NVD_API_KEY (NVD rate limit).
+# Tokens: GITHUB_TOKEN (required for GHSA in full scope), NVD_API_KEY (optional, rate limit).
+# Loaded from .env.local automatically (lib.sh).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_venv

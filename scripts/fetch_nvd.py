@@ -3,8 +3,14 @@
 
 Usage: python -I fetch_nvd.py <out_dir>
 Env:   NVD_API_KEY (optional, raises rate limit); start/stop via NVD_START/NVD_MAX.
-Pages already on disk are skipped, so re-runs resume.
+
+Resume rule: pages are fetched in order, so only the highest-numbered cached page
+can be partial. Every cached page below it is skipped; that last page is always
+re-fetched (fresh totalResults), and the loop keeps going until a short page.
+New CVEs published since the last run are therefore picked up.
+(Modified older CVEs are not re-pulled — use the lastModStartDate API for that.)
 """
+import glob
 import json
 import os
 import sys
@@ -25,11 +31,15 @@ def fetch(url, key):
             with urllib.request.urlopen(req, timeout=60) as r:
                 return json.load(r)
         except urllib.error.HTTPError as e:
-            if e.code in (403, 503) and attempt < 4:
+            if e.code in (403, 429, 503) and attempt < 4:
                 time.sleep(10 * (attempt + 1))
                 continue
             raise
     raise RuntimeError("exhausted retries")
+
+
+def page_path(out, start):
+    return os.path.join(out, f"cves_{start:07d}.json")
 
 
 def main():
@@ -39,37 +49,39 @@ def main():
     delay = 0.8 if key else 6.5  # NVD rate limits: ~50 req/30s with key, 5 without
     start = int(os.environ.get("NVD_START", "0"))
     hard_max = int(os.environ.get("NVD_MAX", "0"))  # 0 = all
-    total = None
     print(f"  NVD: key={'yes' if key else 'NO (slow)'} delay={delay}s", flush=True)
 
+    cached = [int(os.path.basename(p)[5:12]) for p in glob.glob(os.path.join(out, "cves_*.json"))]
+    last_cached = max(cached) if cached else -1
+    skipped = 0
+
     while True:
-        page_file = os.path.join(out, f"cves_{start:07d}.json")
-        if os.path.exists(page_file) and os.path.getsize(page_file) > 0:
-            # Learn total from the cached page so we know when to stop.
-            if total is None:
-                try:
-                    total = json.load(open(page_file)).get("totalResults")
-                except Exception:
-                    total = None
-            print(f"  skip  {os.path.basename(page_file)} (cached)", flush=True)
+        path = page_path(out, start)
+        is_cached = os.path.exists(path) and os.path.getsize(path) > 0
+        if start < last_cached and is_cached:
+            skipped += 1
         else:
-            url = f"{API}?resultsPerPage={PAGE}&startIndex={start}"
-            data = fetch(url, key)
+            data = fetch(f"{API}?resultsPerPage={PAGE}&startIndex={start}", key)
             total = data.get("totalResults", 0)
             n = len(data.get("vulnerabilities", []))
-            with open(page_file, "w") as f:
-                json.dump(data, f)
-            print(f"  wrote {os.path.basename(page_file)} ({n} CVEs, total={total})", flush=True)
-            time.sleep(delay)
             if n == 0:
+                print(f"  no CVEs at startIndex={start} (total={total}) — up to date", flush=True)
                 break
-
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f)
+            os.replace(tmp, path)
+            print(f"  wrote {os.path.basename(path)} ({n} CVEs, total={total})", flush=True)
+            time.sleep(delay)
+            if n < PAGE or start + PAGE >= total:
+                break
         start += PAGE
-        if total is not None and start >= total:
-            break
         if hard_max and start >= hard_max:
             print(f"  stop at NVD_MAX={hard_max}", flush=True)
             break
+
+    if skipped:
+        print(f"  skipped {skipped} cached full pages", flush=True)
 
 
 if __name__ == "__main__":
