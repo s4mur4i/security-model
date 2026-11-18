@@ -1,6 +1,9 @@
 .venv
-.envrc
 .state
+
+# Secrets — real values live here, never commit (.env.example IS committed)
+.env.local
+.env
 
 # Generated data + artifacts (large, regenerable — never commit)
 data/raw/

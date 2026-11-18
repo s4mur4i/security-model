@@ -19,6 +19,12 @@ if [ "$SOURCED" = "1" ] && [ -f "$VENV_DIR/bin/activate" ]; then
     # shellcheck disable=SC1091
     source "$VENV_DIR/bin/activate"
     echo "Venv activated. Python: $(which python)"
+    # Load secrets (direnv does this too; this covers non-direnv shells).
+    if [ -f "$ROOT/.env.local" ]; then
+        set -a; # shellcheck disable=SC1091
+        source "$ROOT/.env.local"; set +a
+        echo "Loaded .env.local secrets."
+    fi
 else
     echo ""
     echo "To activate venv:"

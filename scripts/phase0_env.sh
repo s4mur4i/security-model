@@ -93,10 +93,16 @@ if [ -x "$VENV_DIR/bin/httpx" ]; then
     warn "Agent must call recon httpx by absolute path (e.g. \$(command -v -a httpx | grep -v .venv | head -1))."
 fi
 
-# --- .envrc for direnv -----------------------------------------------------
-if [ ! -f "$REPO_ROOT/.envrc" ]; then
-    echo "source .venv/bin/activate" > "$REPO_ROOT/.envrc"
-    info "Created .envrc (run 'direnv allow' to enable auto-activation)."
+# --- secrets / direnv ------------------------------------------------------
+# .envrc is committed (venv + dotenv loader). Secrets go in .env.local.
+if [ ! -f "$REPO_ROOT/.env.local" ]; then
+    warn "No .env.local — tokens (GITHUB_TOKEN, NVD_API_KEY) unset. Phase 1 full scope needs them."
+    info "Set up:  cp .env.example .env.local && \$EDITOR .env.local && direnv allow"
+fi
+if command -v direnv &>/dev/null; then
+    log "direnv present — 'direnv allow' loads .venv + .env.local on cd."
+else
+    warn "direnv not installed (brew install direnv) — load secrets manually or 'source setup.sh'."
 fi
 
 phase_banner "Phase 0 complete"
