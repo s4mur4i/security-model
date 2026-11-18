@@ -18,6 +18,7 @@ and is skipped unless FORCE=1.
 """
 import csv
 import glob
+import gzip
 import json
 import os
 import re
@@ -89,6 +90,38 @@ def index_trickest(raw):
     return idx
 
 
+def index_kev(raw):
+    """CISA KEV -> {cve_id: {"ransomware": bool}} (presence = actively exploited)."""
+    idx = {}
+    path = os.path.join(raw, "cve/kev/known_exploited_vulnerabilities.json")
+    if not os.path.exists(path):
+        return idx
+    for v in json.load(open(path)).get("vulnerabilities", []):
+        cid = v.get("cveID")
+        if cid:
+            idx[cid] = {"ransomware": v.get("knownRansomwareCampaignUse", "").lower() == "known"}
+    return idx
+
+
+def index_epss(raw):
+    """FIRST EPSS gz CSV -> {cve_id: {"score": float, "percentile": float}}."""
+    idx = {}
+    path = os.path.join(raw, "cve/epss/epss_scores-current.csv.gz")
+    if not os.path.exists(path):
+        return idx
+    with gzip.open(path, "rt") as fh:
+        for line in fh:
+            if line.startswith("#") or line.startswith("cve,"):
+                continue
+            parts = line.strip().split(",")
+            if len(parts) >= 3:
+                try:
+                    idx[parts[0]] = {"score": float(parts[1]), "percentile": float(parts[2])}
+                except ValueError:
+                    continue
+    return idx
+
+
 def index_nuclei(raw):
     import yaml
     idx = {}
@@ -141,7 +174,7 @@ def weaknesses(cve):
     return out
 
 
-def build_record(cve, ghsa, edb, trick, nuclei):
+def build_record(cve, ghsa, edb, trick, nuclei, kev, epss):
     cid = cve["id"]
     desc = english(cve)
     low = desc.lower()
@@ -168,8 +201,10 @@ def build_record(cve, ghsa, edb, trick, nuclei):
         "exploitation": {
             "exploitdb": edb.get(cid, []),
             "poc_repos": trick.get(cid, []),
-            "known_exploited": None,   # CISA KEV — not yet collected (Phase 1 gap)
+            "known_exploited": cid in kev,                       # CISA KEV
+            "ransomware": kev.get(cid, {}).get("ransomware", False),
         },
+        "epss": epss.get(cid),                                   # {score, percentile} or None
         "detection": {
             "nuclei_templates": [t["template_id"] for t in nuclei.get(cid, [])],
         },
@@ -188,6 +223,10 @@ def build_record(cve, ghsa, edb, trick, nuclei):
         rec["sources"].append("trickest")
     if cid in nuclei:
         rec["sources"].append("nuclei")
+    if cid in kev:
+        rec["sources"].append("kev")
+    if cid in epss:
+        rec["sources"].append("epss")
     # nuclei remediation as a fallback when GHSA gave no fix
     if not rec["remediation"]["fixed_versions"]:
         for t in nuclei.get(cid, []):
@@ -204,14 +243,17 @@ def main():
     print("  indexing ExploitDB…", flush=True); edb = index_exploitdb(raw)
     print("  indexing trickest…", flush=True);  trick = index_trickest(raw)
     print("  indexing nuclei…", flush=True);    nuclei = index_nuclei(raw)
+    print("  indexing KEV…", flush=True);        kev = index_kev(raw)
+    print("  indexing EPSS…", flush=True);       epss = index_epss(raw)
     print(f"  index sizes: ghsa={len(ghsa)} exploitdb={len(edb)} "
-          f"trickest={len(trick)} nuclei={len(nuclei)}", flush=True)
+          f"trickest={len(trick)} nuclei={len(nuclei)} kev={len(kev)} epss={len(epss)}", flush=True)
 
-    counts = {"total": 0, "dropped": 0, "ghsa": 0, "exploitdb": 0, "trickest": 0, "nuclei": 0, "multi": 0}
+    counts = {k: 0 for k in ("total", "dropped", "ghsa", "exploitdb", "trickest",
+                             "nuclei", "kev", "epss", "multi")}
     # Write per year; buffer open file handles minimally by grouping writes.
     for page in sorted(glob.glob(os.path.join(raw, "cve/nvd/cves_*.json"))):
         for item in json.load(open(page)).get("vulnerabilities", []):
-            rec = build_record(item["cve"], ghsa, edb, trick, nuclei)
+            rec = build_record(item["cve"], ghsa, edb, trick, nuclei, kev, epss)
             if rec is None:
                 counts["dropped"] += 1
                 continue
@@ -227,7 +269,7 @@ def main():
                 json.dump(rec, f, ensure_ascii=False, indent=2)
             os.replace(tmp, fp)
             counts["total"] += 1
-            for s in ("ghsa", "exploitdb", "trickest", "nuclei"):
+            for s in ("ghsa", "exploitdb", "trickest", "nuclei", "kev", "epss"):
                 if s in rec["sources"]:
                     counts[s] += 1
             if len(rec["sources"]) > 1:
@@ -245,6 +287,8 @@ def main():
         f"enriched with ExploitDB (code)         : {counts['exploitdb']}",
         f"enriched with trickest (PoC links)     : {counts['trickest']}",
         f"enriched with nuclei (detection)       : {counts['nuclei']}",
+        f"enriched with KEV (actively exploited) : {counts['kev']}",
+        f"enriched with EPSS (probability)       : {counts['epss']}",
         f"records with >1 source                 : {counts['multi']}",
     ]
     os.makedirs(out, exist_ok=True)

@@ -63,6 +63,37 @@ run "NIST SP 800-115"        smoke fetch_nist
 run "nmap man + NSE"         smoke fetch_nmap_docs
 
 # --- core: git-clone sources (no tokens) -----------------------------------
+# CISA KEV (actively-exploited flag) + EPSS (exploit probability): tiny, no token.
+fetch_kev() {
+    download "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" \
+             "$RAW/cve/kev/known_exploited_vulnerabilities.json"
+}
+fetch_epss() {
+    # -L follows the dated-file redirect; store gzip as-is (enrich reads it).
+    local dest="$RAW/cve/epss/epss_scores-current.csv.gz"
+    if [ -s "$dest" ]; then log "exists   $(basename "$dest")"; return 0; fi
+    mkdir -p "$(dirname "$dest")"
+    info "download  epss_scores-current.csv.gz"
+    curl -fSL --retry 3 --retry-delay 2 -o "$dest.part" \
+         "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz" \
+      && [ -s "$dest.part" ] && mv "$dest.part" "$dest" || { rm -f "$dest.part"; return 1; }
+}
+# Capture --help / man for installed tools into data/raw/tools/<tool>/<tool>-help.txt
+fetch_tool_docs() {
+    local spec tool flag
+    for spec in "sqlmap|--help" "ffuf|-h" "gobuster|--help" "subfinder|-h" "httpx|-h" "amass|-h"; do
+        IFS='|' read -r tool flag <<< "$spec"
+        command -v "$tool" &>/dev/null || { warn "tool-docs: $tool not installed (INSTALL_TOOLS=1 make phase0)"; continue; }
+        mkdir -p "$RAW/tools/$tool"
+        "$tool" $flag >"$RAW/tools/$tool/$tool-help.txt" 2>&1 || true
+        command -v man &>/dev/null && man "$tool" 2>/dev/null | col -b >"$RAW/tools/$tool/$tool-man.txt" || true
+        log "captured docs for $tool"
+    done
+}
+
+run "CISA KEV"               core fetch_kev
+run "EPSS scores"            core fetch_epss
+run "Tool --help/man docs"   core fetch_tool_docs
 run "ExploitDB"              core git_sync "https://gitlab.com/exploit-database/exploitdb.git" "$RAW/exploits/exploitdb" 1
 run "trickest/cve (PoCs)"    core git_sync "https://github.com/trickest/cve.git"               "$RAW/exploits/trickest-cve" 1
 run "Vulhub (lab context)"   core git_sync "https://github.com/vulhub/vulhub.git"              "$RAW/exploits/vulhub" 1

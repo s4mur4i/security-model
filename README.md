@@ -130,7 +130,8 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 - [x] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto
   - ⚠️ **httpx name collision:** pip's `httpx` (transitive dep of chromadb/langchain) installs a `.venv/bin/httpx` CLI that shadows the ProjectDiscovery `httpx` recon tool when the venv is active. The agent's tool executor MUST call the recon tool by absolute path (`/opt/homebrew/bin/httpx`), not bare `httpx`. Verify with `which -a httpx`.
 - [x] Set up Docker for sandboxed code execution (daemon running)
-- [ ] *(optional)* expanded offensive toolchain — **not installed natively**; see the [Recommended toolchain](#recommended-toolchain-by-category) table. Most are Linux-only and run through Dockerized MCP in Phase 5, not on the Mac host
+- [x] Extended Mac tools checked (sqlmap, ffuf, gobuster, amass, feroxbuster, rustscan); `INSTALL_TOOLS=1 make phase0` brew-installs any missing (their docs feed Phase 1)
+- [ ] *(optional)* full offensive toolchain — **not installed natively**; see the [Recommended toolchain](#recommended-toolchain-by-category) table. Most are Linux-only and run through Dockerized MCP in Phase 5, not on the Mac host
 - [x] Verify GPU access: MPS True (torch 2.14.1)
   ```bash
   # macOS Apple Silicon (MPS)
@@ -161,8 +162,8 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 - [x] Vulhub (environment context) → `data/raw/exploits/vulhub`
 - [x] MITRE ATT&CK STIX (enterprise-attack.json) → `data/raw/cve/mitre/`
 - [x] CVE PoC repos (trickest/cve) → `data/raw/exploits/trickest-cve`
-- [ ] **CISA KEV** catalog — actively-exploited flag, single JSON, no token → `data/raw/cve/kev/` (feeds `exploitation.known_exploited` in Phase 1.5)
-- [ ] **EPSS** scores — exploit-probability per CVE, FIRST.org CSV/API → `data/raw/cve/epss/` (adds an EPSS field in Phase 1.5)
+- [x] **CISA KEV** catalog — actively-exploited flag, single JSON, no token → `data/raw/cve/kev/` (feeds `exploitation.known_exploited` + `ransomware` in Phase 1.5)
+- [x] **EPSS** scores — exploit-probability per CVE, FIRST.org gz CSV → `data/raw/cve/epss/` (adds the `epss` field in Phase 1.5)
 - [ ] *(optional)* aggregated HF datasets (exploit-db, cve↔cwe) — **evaluate NVD overlap first**
 
 #### Tool Documentation
@@ -170,7 +171,7 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 - [x] nuclei-templates → `data/raw/tools/nuclei-templates`
 - [x] Metasploit framework (modules/docs, `--depth 1`) → `data/raw/tools/metasploit`
 - [ ] burpsuite extension API docs — **manual** (no clean fetch; add to `data/raw/tools/burp/`)
-- [ ] additional tool docs (sqlmap, ffuf, gobuster, subfinder, httpx) — `--help`/man/wiki → `data/raw/tools/<tool>/` (lets the model learn invocation + output shape; execution still via MCP, Phase 5)
+- [x] additional tool docs (sqlmap, ffuf, gobuster, subfinder, httpx, amass) — `--help` + man captured → `data/raw/tools/<tool>/` (needs the tools installed; `INSTALL_TOOLS=1 make phase0`. Execution still via MCP, Phase 5)
 - [x] HackTricks (repo markdown) → `data/raw/books/hacktricks`
 
 #### Books / Guides
@@ -217,9 +218,9 @@ instead of 400K near-identical "describe this CVE" pairs.
 (~25K); reference URLs deduped (were dup in 43% of CVEs); trickest's NVD-copy
 prose dropped (PoC links kept).
 
-**Known gaps (slots reserved, fill in Phase 1 later):** `exploitation.known_exploited`
-← CISA KEV feed; an EPSS score field ← FIRST EPSS. Both are high-signal
-("is it *actually* exploited / how likely") and cheap to add.
+**Threat-intel fields (now populated):** `exploitation.known_exploited` + `ransomware`
+← CISA KEV; `epss` {score, percentile} ← FIRST EPSS. These answer "is it *actually*
+exploited / how likely" — high-signal for agent triage and prioritization.
 
 ---
 

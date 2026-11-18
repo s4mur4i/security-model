@@ -79,13 +79,38 @@ SECURITY_TOOLS=(
     "masscan|--version|brew install masscan"
     "nikto|--version|brew install nikto"
 )
+# Extended Mac-installable tools whose docs Phase 1 collects (sqlmap/ffuf/…).
+# Linux-only offensive tools are NOT here — they run via Dockerized MCP (Phase 5).
+EXTENDED_TOOLS=(
+    "sqlmap|--version|brew install sqlmap"
+    "ffuf|-V|brew install ffuf"
+    "gobuster|version|brew install gobuster"
+    "amass|-version|brew install amass"
+    "feroxbuster|--version|brew install feroxbuster"
+    "rustscan|--version|brew install rustscan"
+)
+# Opt-in auto-install of missing brew tools: `INSTALL_TOOLS=1 make phase0`.
+brew_install_missing() {
+    command -v brew &>/dev/null || { warn "brew not found — skipping auto-install"; return; }
+    local entry tool
+    for entry in "$@"; do
+        IFS='|' read -r tool _ _ <<< "$entry"
+        command -v "$tool" &>/dev/null && continue
+        if brew list "$tool" &>/dev/null; then continue; fi
+        info "brew install $tool"
+        brew install "$tool" || warn "failed to install $tool (continuing)"
+    done
+}
 phase_banner "Security Tools Check"
+if [ "${INSTALL_TOOLS:-0}" = "1" ]; then
+    brew_install_missing "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"
+fi
 missing=0
-for entry in "${SECURITY_TOOLS[@]}"; do
+for entry in "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"; do
     IFS='|' read -r tool flag hint <<< "$entry"
     check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
 done
-[ "$missing" -gt 0 ] && warn "$missing security tool(s) missing (see hints above)." || log "All security tools present."
+[ "$missing" -gt 0 ] && warn "$missing tool(s) missing (INSTALL_TOOLS=1 make phase0 to brew-install, or see hints)." || log "All security tools present."
 
 # httpx collision guard — pip's httpx CLI shadows ProjectDiscovery httpx in venv.
 if [ -x "$VENV_DIR/bin/httpx" ]; then
