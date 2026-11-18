@@ -76,3 +76,29 @@ check_tool() {
 # --- state markers (Make also writes these as file targets) ----------------
 mark_done() { mkdir -p "$STATE_DIR"; touch "$STATE_DIR/$1.done"; }
 is_done()   { [ -f "$STATE_DIR/$1.done" ]; }
+
+# --- fetch helpers (idempotent) --------------------------------------------
+require_cmd() { command -v "$1" &>/dev/null || { err "missing command: $1 ($2)"; return 1; }; }
+
+# git_sync <url> <dest> [depth] — clone if absent, else fast-forward pull.
+git_sync() {
+    local url="$1" dest="$2" depth="${3:-}"
+    if [ -d "$dest/.git" ]; then
+        info "git pull  $(basename "$dest")"
+        git -C "$dest" pull --ff-only --quiet || { warn "pull failed: $dest"; return 1; }
+    else
+        info "git clone $(basename "$dest")"
+        mkdir -p "$(dirname "$dest")"
+        if [ -n "$depth" ]; then git clone --depth "$depth" --quiet "$url" "$dest"
+        else git clone --quiet "$url" "$dest"; fi
+    fi
+}
+
+# download <url> <dest> — skip if already present and non-empty.
+download() {
+    local url="$1" dest="$2"
+    if [ -s "$dest" ]; then log "exists   $(basename "$dest")"; return 0; fi
+    mkdir -p "$(dirname "$dest")"
+    info "download  $(basename "$dest")"
+    curl -fSL --retry 3 --retry-delay 2 -o "$dest" "$url"
+}

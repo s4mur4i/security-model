@@ -1,3 +1,15 @@
 .venv
 .envrc
 .state
+
+# Generated data + artifacts (large, regenerable — never commit)
+data/raw/
+data/processed/
+data/embeddings/
+training/checkpoints/
+rag/vectordb/
+logs/agent_runs/
+
+# Python
+__pycache__/
+*.pyc

@@ -1,7 +1,105 @@
 #!/bin/bash
 # Phase 1 — Data Collection
+# Idempotent fetchers. Scope is additive: smoke ⊂ core ⊂ full.
+#   SCOPE=smoke  one small file + man page (validate plumbing, no big downloads)
+#   SCOPE=core   git-clone sources, no API tokens (several GB)
+#   SCOPE=full   core + NVD feed + GHSA + MITRE ATT&CK (needs tokens; default)
+# Tokens (optional): GITHUB_TOKEN (GHSA), NVD_API_KEY (NVD rate limit).
+
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 require_venv
-phase_banner "Phase 1 — Data Collection"
-err "Not implemented yet — stub. See README for this phase's checklist."
-exit 1
+
+SCOPE="${SCOPE:-full}"
+RAW="$REPO_ROOT/data/raw"
+SCRIPT_DIR="$(dirname "${BASH_SOURCE[0]}")"
+FAILED=()
+
+# scope_at <min> — true if current SCOPE is >= the given level.
+scope_at() {
+    case "$1:$SCOPE" in
+        smoke:*) return 0 ;;
+        core:core|core:full) return 0 ;;
+        full:full) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# run <label> <min_scope> <cmd...> — gated, failure-tolerant.
+run() {
+    local label="$1" min="$2"; shift 2
+    scope_at "$min" || return 0
+    printf '\n— %s\n' "$label"
+    if ! "$@"; then warn "source failed: $label"; FAILED+=("$label"); fi
+}
+
+phase_banner "Phase 1 — Data Collection (SCOPE=$SCOPE)"
+require_cmd git "brew install git" || exit 1
+require_cmd curl "preinstalled" || exit 1
+
+# --- smoke: tiny, no auth, proves download + dir plumbing ------------------
+fetch_nist() {
+    download "https://nvlpubs.nist.gov/nistpubs/Legacy/SP/nistspecialpublication800-115.pdf" \
+             "$RAW/books/nist-sp-800-115.pdf"
+}
+fetch_nmap_docs() {
+    mkdir -p "$RAW/tools/nmap"
+    if command -v man &>/dev/null && command -v nmap &>/dev/null; then
+        man nmap 2>/dev/null | col -b > "$RAW/tools/nmap/nmap-man.txt" || true
+        log "wrote nmap-man.txt"
+    fi
+    # Copy local NSE script docs if the scripts dir can be found.
+    local nse
+    for nse in /opt/homebrew/share/nmap/scripts /usr/local/share/nmap/scripts /usr/share/nmap/scripts; do
+        if [ -d "$nse" ]; then
+            cp -n "$nse"/*.nse "$RAW/tools/nmap/" 2>/dev/null || true
+            log "copied NSE scripts from $nse"
+            break
+        fi
+    done
+}
+
+run "NIST SP 800-115"        smoke fetch_nist
+run "nmap man + NSE"         smoke fetch_nmap_docs
+
+# --- core: git-clone sources (no tokens) -----------------------------------
+run "ExploitDB"              core git_sync "https://gitlab.com/exploit-database/exploitdb.git" "$RAW/exploits/exploitdb" 1
+run "trickest/cve (PoCs)"    core git_sync "https://github.com/trickest/cve.git"               "$RAW/exploits/trickest-cve" 1
+run "Vulhub (lab context)"   core git_sync "https://github.com/vulhub/vulhub.git"              "$RAW/exploits/vulhub" 1
+run "nuclei-templates"       core git_sync "https://github.com/projectdiscovery/nuclei-templates.git" "$RAW/tools/nuclei-templates" 1
+run "SecLists"               core git_sync "https://github.com/danielmiessler/SecLists.git"    "$RAW/tools/seclists" 1
+run "Metasploit modules"     core git_sync "https://github.com/rapid7/metasploit-framework.git" "$RAW/tools/metasploit" 1
+run "PayloadsAllTheThings"   core git_sync "https://github.com/swisskyrepo/PayloadsAllTheThings.git" "$RAW/books/PayloadsAllTheThings" 1
+run "OWASP WSTG"             core git_sync "https://github.com/OWASP/wstg.git"                 "$RAW/books/wstg" 1
+run "HackTricks"             core git_sync "https://github.com/HackTricks-wiki/hacktricks.git" "$RAW/books/hacktricks" 1
+
+# --- full: APIs + big datasets (tokens for NVD/GHSA) -----------------------
+fetch_nvd()  { "$PY" -I "$SCRIPT_DIR/fetch_nvd.py"  "$RAW/cve/nvd"; }
+fetch_ghsa() { "$PY" -I "$SCRIPT_DIR/fetch_ghsa.py" "$RAW/cve/ghsa"; }
+fetch_mitre() {
+    download "https://raw.githubusercontent.com/mitre/cti/master/enterprise-attack/enterprise-attack.json" \
+             "$RAW/cve/mitre/enterprise-attack.json"
+}
+
+run "NVD CVE feed (API 2.0)" full fetch_nvd
+run "GitHub Advisories"      full fetch_ghsa
+run "MITRE ATT&CK STIX"      full fetch_mitre
+
+# --- manifest --------------------------------------------------------------
+phase_banner "Manifest"
+MANIFEST="$RAW/MANIFEST.txt"
+{
+    echo "# Phase 1 data manifest — generated $(date -u +%FT%TZ) — SCOPE=$SCOPE"
+    find "$RAW" -mindepth 1 -maxdepth 2 -type d | sort | while read -r d; do
+        sz=$(du -sh "$d" 2>/dev/null | cut -f1)
+        printf "%-8s %s\n" "$sz" "${d#$REPO_ROOT/}"
+    done
+} > "$MANIFEST"
+cat "$MANIFEST"
+
+# --- result ----------------------------------------------------------------
+if [ "${#FAILED[@]}" -gt 0 ]; then
+    err "${#FAILED[@]} source(s) failed: ${FAILED[*]}"
+    err "Re-run 'make phase1' to resume (idempotent); fix tokens/network as needed."
+    exit 1
+fi
+phase_banner "Phase 1 complete — data in data/raw/"
