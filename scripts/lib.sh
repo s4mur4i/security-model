@@ -1,0 +1,78 @@
+#!/bin/bash
+# Shared helpers for phase scripts. Source this: `. scripts/lib.sh`
+# Safe to source multiple times.
+
+set -euo pipefail
+
+# --- paths -----------------------------------------------------------------
+# Repo root = parent of this scripts/ dir, regardless of caller cwd.
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$LIB_DIR/.." && pwd)"
+VENV_DIR="$REPO_ROOT/.venv"
+STATE_DIR="$REPO_ROOT/.state"
+PY="$VENV_DIR/bin/python"
+
+# --- logging ---------------------------------------------------------------
+log()  { printf '  \033[32m[ok]\033[0m %s\n' "$*"; }
+info() { printf '  \033[36m[..]\033[0m %s\n' "$*"; }
+warn() { printf '  \033[33m[!!]\033[0m %s\n' "$*" >&2; }
+err()  { printf '  \033[31m[xx]\033[0m %s\n' "$*" >&2; }
+phase_banner() { printf '\n=== %s ===\n' "$*"; }
+
+# --- platform --------------------------------------------------------------
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+is_mac()   { [ "$OS" = "Darwin" ]; }
+is_linux() { [ "$OS" = "Linux" ]; }
+is_arm()   { [ "$ARCH" = "arm64" ]; }
+
+# --- python / venv ---------------------------------------------------------
+# Echo first compatible python (3.9–3.12; PyTorch has no 3.13+ wheels yet).
+detect_python() {
+    local c
+    for c in python3.12 python3.11 python3.10 python3.9; do
+        if command -v "$c" &>/dev/null; then echo "$c"; return 0; fi
+    done
+    return 1
+}
+
+ensure_venv() {
+    if [ -x "$PY" ]; then return 0; fi
+    local pybin
+    pybin="$(detect_python || true)"
+    if [ -z "$pybin" ]; then
+        err "No compatible Python (3.9–3.12) found. Install python@3.12 (brew install python@3.12) and re-run."
+        return 1
+    fi
+    info "Creating venv in $VENV_DIR ($("$pybin" --version))"
+    "$pybin" -m venv "$VENV_DIR"
+    chmod +x "$VENV_DIR/bin/"* 2>/dev/null || true
+    "$PY" -m pip install --quiet --upgrade pip
+}
+
+# require that the venv exists before a phase that needs python
+require_venv() {
+    if [ ! -x "$PY" ]; then
+        err "venv missing. Run 'make phase0' first."
+        return 1
+    fi
+}
+
+pip_install() { "$PY" -m pip install "$@"; }
+
+# --- tool checks -----------------------------------------------------------
+# check_tool <binary> <version_flag> <install_hint>; returns 1 if missing.
+check_tool() {
+    local tool="$1" ver_flag="$2" hint="$3" version
+    if command -v "$tool" &>/dev/null; then
+        version="$("$tool" "$ver_flag" 2>&1 | grep -v '^WARNING' | grep -iE 'version|v[0-9]+\.[0-9]+' | head -1 || echo installed)"
+        printf '  %-12s \033[32m[OK]\033[0m %s\n' "$tool" "$version"
+        return 0
+    fi
+    printf '  %-12s \033[31m[MISSING]\033[0m  → %s\n' "$tool" "$hint"
+    return 1
+}
+
+# --- state markers (Make also writes these as file targets) ----------------
+mark_done() { mkdir -p "$STATE_DIR"; touch "$STATE_DIR/$1.done"; }
+is_done()   { [ -f "$STATE_DIR/$1.done" ]; }

@@ -48,6 +48,11 @@ Fine-tuning on your own data overrides safety behaviors. After ~1000 high-qualit
 ```
 model/
 ├── README.md                    ← this file
+├── Makefile                     ← phased build runner (make help)
+├── setup.sh                     ← convenience wrapper: Phase 0 + venv activate
+├── scripts/                     ← one script per phase + shared lib.sh
+│   ├── lib.sh                   ← shared helpers (logging, venv, tool checks)
+│   ├── phase0_env.sh … phase10_serve.sh
 │
 ├── data/
 │   ├── raw/
@@ -92,6 +97,26 @@ model/
 └── logs/
     └── agent_runs/              ← full agent run logs for analysis
 ```
+
+---
+
+## Build System
+
+The build is split into per-phase scripts (`scripts/phaseN_*.sh`) driven by a `Makefile`, so no single setup script bloats up. Each phase is idempotent and runnable on its own or chained.
+
+```bash
+make help            # list targets + show which phases are done
+make phase0          # run one phase (auto-runs prerequisites first)
+make all             # run every phase in order (stops at first unimplemented)
+make redo-phase3     # force a single phase to re-run
+make clean-state     # forget progress markers (keeps venv/data)
+
+source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
+```
+
+- **Shared helpers** live in `scripts/lib.sh` (logging, venv detect, `check_tool`, state markers) — phases source it, no duplication.
+- **Progress** is tracked by marker files in `.state/` (gitignored). A phase re-runs only when forced (`redo-`/`clean-state`) or its script changes.
+- **Ordering** is encoded as Make dependencies: `phase2` needs `phase1` needs `phase0`. Phases 1–10 are stubs until implemented (they exit non-zero so `make all` stops honestly rather than faking progress).
 
 ---
 

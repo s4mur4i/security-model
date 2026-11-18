@@ -1,0 +1,68 @@
+SHELL := /bin/bash
+.DEFAULT_GOAL := help
+STATE := .state
+S := scripts
+
+# Run a phase script, then stamp its marker on success.
+define RUN
+@mkdir -p $(STATE)
+@bash $< && touch $@
+endef
+
+# --- phase markers (each depends on its script + the previous phase) -------
+$(STATE)/phase0.done:  $(S)/phase0_env.sh      $(S)/lib.sh ; $(RUN)
+$(STATE)/phase1.done:  $(S)/phase1_data.sh      $(STATE)/phase0.done ; $(RUN)
+$(STATE)/phase2.done:  $(S)/phase2_process.sh   $(STATE)/phase1.done ; $(RUN)
+$(STATE)/phase3.done:  $(S)/phase3_train.sh     $(STATE)/phase2.done ; $(RUN)
+$(STATE)/phase4.done:  $(S)/phase4_rag.sh       $(STATE)/phase3.done ; $(RUN)
+$(STATE)/phase5.done:  $(S)/phase5_agent.sh     $(STATE)/phase4.done ; $(RUN)
+$(STATE)/phase6.done:  $(S)/phase6_pipeline.sh  $(STATE)/phase5.done ; $(RUN)
+$(STATE)/phase7.done:  $(S)/phase7_verify.sh    $(STATE)/phase6.done ; $(RUN)
+$(STATE)/phase8.done:  $(S)/phase8_feedback.sh  $(STATE)/phase7.done ; $(RUN)
+$(STATE)/phase9.done:  $(S)/phase9_eval.sh      $(STATE)/phase8.done ; $(RUN)
+$(STATE)/phase10.done: $(S)/phase10_serve.sh    $(STATE)/phase9.done ; $(RUN)
+
+# --- friendly phony aliases: `make phase3` ---------------------------------
+phase0:  $(STATE)/phase0.done
+phase1:  $(STATE)/phase1.done
+phase2:  $(STATE)/phase2.done
+phase3:  $(STATE)/phase3.done
+phase4:  $(STATE)/phase4.done
+phase5:  $(STATE)/phase5.done
+phase6:  $(STATE)/phase6.done
+phase7:  $(STATE)/phase7.done
+phase8:  $(STATE)/phase8.done
+phase9:  $(STATE)/phase9.done
+phase10: $(STATE)/phase10.done
+
+all: $(STATE)/phase10.done ## Run every phase in order (stops at first unimplemented)
+
+env: phase0 ## Alias for phase0 (environment setup)
+
+clean-state: ## Forget progress markers so phases re-run (keeps venv/data)
+	@rm -rf $(STATE) && echo "state cleared"
+
+redo-%: ## Force one phase to re-run: make redo-phase3
+	@rm -f $(STATE)/$*.done
+	@$(MAKE) --no-print-directory $*
+
+list: ## List phase scripts and which are done
+	@for s in $(S)/phase*.sh; do \
+	  n=$$(basename $$s .sh | cut -d_ -f1); \
+	  if [ -f $(STATE)/$$n.done ]; then st="[done]"; else st="[    ]"; fi; \
+	  printf "  %s %-22s %s\n" "$$st" "$$n" "$$s"; \
+	done
+
+help: ## Show this help
+	@echo "Security-LLM build — phased setup"
+	@echo ""
+	@echo "Usage: make <target>    (e.g. 'make phase0', 'make all')"
+	@echo ""
+	@grep -hE '^[a-z0-9%-]+:.*##' $(MAKEFILE_LIST) | sort | \
+	  awk 'BEGIN{FS=":.*##"}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
+	@echo ""
+	@echo "Phases: phase0 .. phase10 (run individually or chained via dependencies)."
+	@$(MAKE) --no-print-directory list
+
+.PHONY: all env help list clean-state phase0 phase1 phase2 phase3 phase4 phase5 \
+        phase6 phase7 phase8 phase9 phase10
