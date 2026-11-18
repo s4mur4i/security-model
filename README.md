@@ -43,6 +43,49 @@ Fine-tuning on your own data overrides safety behaviors. After ~1000 high-qualit
 
 ---
 
+## Agent Architecture — Skill vs Knowledge
+
+The end product is an **autonomous pentest agent** given an internal endpoint + a
+tool belt, running this loop:
+
+> **1 Recon → 2 Scan/Enum → 3 Vuln Analysis → 4 Exploitation → 5 Post-Exploitation → 6 Report/Retest**
+
+This reframes the data strategy. The agent doesn't need to *recite* CVEs — it needs
+to *act*: scan a host, see a service version, retrieve the matching vulnerability,
+decide whether to exploit, prioritize, and report. So we split two concerns:
+
+| | **Fine-tune** (weights) | **RAG** (retrieval) |
+|---|---|---|
+| Teaches | the *loop* — tool selection, chaining, output interpretation, planning, prioritization | the *facts* — CVE details, exploits, remediation, tool syntax |
+| Data | agent **trajectories** (multi-turn tool-use traces) | the **enriched CVE store** + tool/exploit/book docs |
+| Rationale | procedure must be internalized | 402K CVEs are too many, too volatile, go stale — memorizing bloats weights and is lossy |
+
+**Key decisions:**
+- **Do not fine-tune on flat CVE Q/A.** That makes an encyclopedia, not an operator.
+  The enriched store (Phase 1.5) is the **RAG corpus**, not fine-tune fodder.
+- **Fine-tune on trajectories** in ReAct / function-calling format (base model
+  Hermes-3 already does tool-calling — we specialize it for the security loop).
+- **Threat intel drives prioritization:** KEV (`known_exploited`) + EPSS rank which
+  finding to pursue first inside the loop.
+- **Generate real trajectories against Vulhub** (already downloaded): run the actual
+  tools via MCP against lab containers, capture the traces. Grounded beats synthetic;
+  quality ≫ quantity (thousands of correct traces > 700K flat pairs).
+
+**Loop → tooling/data map:**
+
+| Loop phase | Tools (MCP) | Knowledge | Learned decision |
+|---|---|---|---|
+| 1 Recon | subfinder, amass, theHarvester | — | scope expansion |
+| 2 Scan/Enum | nmap, httpx, nuclei | tool docs | service→version extraction |
+| 3 Vuln analysis | nuclei + **RAG** | enriched CVE store, KEV/EPSS | match + rank, cut false positives |
+| 4 Exploitation | metasploit, sqlmap | exploitdb/PoC from store | pick + adapt exploit |
+| 5 Post-exploit | impacket, custom | MITRE ATT&CK | escalate / pivot / lateral |
+| 6 Report/retest | — | GHSA fixed_versions | finding + remediation write-up |
+
+This loop *is* Phase 6; Phases 3 (fine-tune) and 4 (RAG) exist to serve it.
+
+---
+
 ## Folder Structure
 
 ```
@@ -60,7 +103,11 @@ model/
 │   │   ├── tools/               ← nmap/nuclei/burp docs, NSE scripts
 │   │   ├── books/               ← OWASP guides, HackTricks, NIST docs
 │   │   └── exploits/            ← PoC code, metasploit modules
-│   ├── processed/               ← cleaned JSONL training files
+│   ├── processed/
+│   │   ├── cve/<year>/          ← enriched per-CVE store (Phase 1.5) — backbone
+│   │   ├── rag/                 ← retrieval corpus (jsonl: id, text, metadata)
+│   │   ├── trajectories/        ← fine-tune agent trajectories (jsonl)
+│   │   └── *.jsonl              ← legacy flat per-source sets (knowledge converters)
 │   └── embeddings/              ← pre-computed vectors for RAG
 │
 ├── training/
@@ -69,6 +116,8 @@ model/
 │   └── checkpoints/             ← model weights (gitignored)
 │
 ├── rag/
+│   ├── build_corpus.py          ← enriched store + docs → data/processed/rag/
+│   ├── build_index.py           ← embed corpus → vectordb/
 │   ├── vectordb/                ← ChromaDB persistent storage
 │   └── indexer/                 ← scripts to embed + index data
 │
@@ -252,12 +301,20 @@ Counts land in `data/processed/STATS.txt`.
 - [x] Book-text converter (`convert_books.py`: wstg / hacktricks / PaTT markdown + NIST PDF, chunked) → ~11K
 - [x] Target: 100K+ min / 500K ideal — ~701K at defaults (no cap)
 
+> **⚠️ Role change (see [Agent Architecture](#agent-architecture--skill-vs-knowledge)).**
+> The flat per-source JSONL below is **knowledge**, headed for **RAG** (Phase 4),
+> **not** direct fine-tuning. Fine-tuning now trains on **agent trajectories**
+> (Phase 3), not 700K "describe this CVE" pairs. The CVE converters
+> (`convert_nvd/ghsa/exploits`) are superseded by the enriched store (Phase 1.5)
+> → RAG corpus; the knowledge converters (`convert_tools/books/mitre`) still feed
+> both RAG and few-shot. `SOURCE_CAP` balancing matters only if you still render a
+> flat SFT set.
+
 **Two sources dominate at defaults:** NVD (~402K CVE descriptions) and exploits
 (~231K, of which ~185K are trickest-cve = NVD description + PoC repo links).
-Together that's ~90% CVE-description-shaped text. Rebalance with `SOURCE_CAP`
-before training (Phase 3) so the model gets even practice on tool commands,
-exploit code, techniques and guides — e.g. `SOURCE_CAP=40000 make redo-phase2`
-gives ~146K evenly split. Raw files are untouched; the cap only affects train/val.
+Together that's ~90% CVE-description-shaped text — the strongest reason the CVE
+corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance with
+`SOURCE_CAP` (e.g. `SOURCE_CAP=40000 make redo-phase2` → ~146K evenly split).
 
 **Training format (Alpaca-style):**
 ```jsonl
@@ -269,6 +326,15 @@ gives ~146K evenly split. Raw files are untouched; the cap only affects train/va
 
 ### Phase 3 — Fine-Tuning
 
+> **Train on trajectories, not flat Q/A** (see [Agent Architecture](#agent-architecture--skill-vs-knowledge)).
+> The fine-tune objective is the *loop* — tool-calling, output interpretation,
+> planning, prioritization — in ReAct / function-calling format. Facts come from
+> RAG at inference, not weights.
+
+- [ ] Trajectory dataset → `data/processed/trajectories/*.jsonl` (multi-turn tool-use traces)
+  - [ ] `training/scripts/gen_trajectories.py` — synthesize traces from the enriched CVE store (service→CVE→exploit→fix segments)
+  - [ ] `training/scripts/gen_trajectories_vulhub.py` — **real** traces: drive `agent/` tools (via MCP) against Vulhub lab containers, capture the loop. Grounded > synthetic
+  - [ ] Quality filter + dedup trajectories (a few thousand correct traces beats bulk)
 - [ ] Write axolotl config: `training/configs/security-7b-qlora.yaml`
 - [ ] Test run: 100 steps on small batch, verify loss drops
 - [ ] Full training run (~10-20 hours on 2x A100 for 7B)
@@ -330,12 +396,19 @@ output_dir: training/checkpoints/security-7b-v1
 
 ### Phase 4 — RAG Pipeline
 
-- [ ] Write CVE embedder: embed all CVEs into ChromaDB with metadata (CVSS, CWE, affected products)
-- [ ] Write tool-docs embedder: index all tool docs + nuclei templates
-- [ ] Write retrieval function: given query, return top-K relevant chunks
-- [ ] Test retrieval accuracy: "CVE for Apache Log4j RCE 2021" → returns CVE-2021-44228
-- [ ] Integrate into agent context injection
-- [ ] Set up periodic re-index cron (NVD updates daily)
+RAG is the agent's **knowledge layer** (see [Agent Architecture](#agent-architecture--skill-vs-knowledge)).
+Built in two stages: **corpus** (`rag/build_corpus.py`) renders sources into
+retrieval docs with metadata; **index** (`rag/build_index.py`) embeds them.
+
+- [x] Corpus builder: enriched CVE store → `data/processed/rag/cve_corpus.jsonl`
+  (self-contained text + metadata: cvss, severity, kev, epss, cwes, ecosystems,
+  has_exploit, has_detection) — `rag/build_corpus.py`
+- [ ] Corpus builder: knowledge sources (tool docs, nuclei, books, MITRE) → `rag/*_corpus.jsonl`
+- [ ] Index: embed corpus into ChromaDB, metadata preserved for filtering
+- [ ] Retrieval function: query → top-K; **filterable by KEV/EPSS/severity/ecosystem** for loop-phase 3 prioritization
+- [ ] Test retrieval: "Apache Log4j RCE 2021" → CVE-2021-44228; "actively exploited critical in maven" → KEV-filtered hits
+- [ ] Integrate into agent context injection (loop phase 3)
+- [ ] Periodic re-index cron (NVD/KEV/EPSS update daily)
 
 ```python
 # rag/indexer/embed_cves.py skeleton

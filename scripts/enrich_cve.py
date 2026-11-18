@@ -76,6 +76,9 @@ def index_exploitdb(raw):
 
 
 def index_trickest(raw):
+    # Keep only real PoC repos (github.com). Drop shields.io badge images and
+    # reference pages (mitre/nvd/vendor advisories) that pollute the markdown.
+    # Cap per CVE — trickest lists many near-identical forks.
     idx = {}
     for path in glob.glob(os.path.join(raw, "exploits/trickest-cve/[0-9]*/CVE-*.md")):
         cid = os.path.splitext(os.path.basename(path))[0]
@@ -83,10 +86,12 @@ def index_trickest(raw):
         urls = []
         for u in re.findall(r"https?://\S+", text):
             u = norm_url(u)
+            if "github.com" not in u or "img.shields.io" in u:
+                continue
             if u not in urls:
                 urls.append(u)
         if urls:
-            idx[cid] = urls
+            idx[cid] = urls[:15]
     return idx
 
 
