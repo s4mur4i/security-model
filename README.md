@@ -148,7 +148,7 @@ Automated by `scripts/phase1_data.sh` (idempotent, resumable). Scope is additive
 SCOPE=smoke make phase1     # tiny: NIST PDF + nmap docs — validate plumbing
 SCOPE=core  make phase1     # git-clone sources, no tokens (several GB)
 make phase1                 # SCOPE=full (default): core + NVD + GHSA + ATT&CK
-# Tokens (optional, for full): export GITHUB_TOKEN=…  NVD_API_KEY=…
+# Tokens: read from .env.local automatically (GITHUB_TOKEN required for full, NVD_API_KEY optional)
 # Bound big pulls while testing: NVD_MAX=4000 GHSA_MAX=2 make phase1
 ```
 Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sources + sizes.
@@ -156,7 +156,7 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 #### CVE Data
 - [x] NVD CVE feed — API 2.0 paginator (`fetch_nvd.py`, uses `NVD_API_KEY`) → `data/raw/cve/nvd/`
 - [x] ExploitDB (`git clone --depth 1`) → `data/raw/exploits/exploitdb`
-- [x] GitHub Advisory DB — GraphQL paginator (`fetch_ghsa.py`, uses `GITHUB_TOKEN`) → `data/raw/cve/ghsa/`
+- [x] GitHub Advisory DB — REST paginator, reviewed + malware (unreviewed skipped: NVD duplicate, no package data), one-time pull with per-type `.complete` marker (`fetch_ghsa.py`, needs `GITHUB_TOKEN`) → `data/raw/cve/ghsa/<type>/`
 - [x] Vulhub (environment context) → `data/raw/exploits/vulhub`
 - [x] MITRE ATT&CK STIX (enterprise-attack.json) → `data/raw/cve/mitre/`
 - [x] CVE PoC repos (trickest/cve) → `data/raw/exploits/trickest-cve`
@@ -178,16 +178,80 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 
 ---
 
+### Phase 1.5 — Enrich (per-CVE structured store)
+
+`make enrich` (`scripts/phase1_5_enrich.sh` → `enrich_cve.py`) joins every source
+on CVE id into one structured record per CVE, sharded by year:
+
+```
+data/processed/cve/<year>/CVE-YYYY-N.json      # ~402K records
+data/processed/cve/STATS.txt                   # source-coverage counts
+```
+Idempotent per year (`.done` markers; `FORCE=1 make redo-phase1_5` to rebuild).
+NVD is the spine; GHSA/ExploitDB/trickest/nuclei enrich it. MITRE ATT&CK does not
+map to CVEs, so it stays a Phase 2 knowledge source. ~207K records get 2+ sources.
+
+**Why this step:** NVD alone only teaches *what* a CVE is (detection 8%,
+remediation 4%, exploit 1% of records). Joining puts what + exploit + detect +
+remediate on one record, so Phase 2 can render sharp, skill-specific examples
+instead of 400K near-identical "describe this CVE" pairs.
+
+**Record schema** (fields chosen for what a security agent needs):
+
+| Field | Source | Agent use |
+|---|---|---|
+| `description`, `severity`, `weaknesses` | NVD | triage / explain |
+| `affected[]` (ecosystem, range, fixed) | GHSA | "am I vulnerable?" |
+| `remediation.fixed_versions`, `patch_refs` | GHSA + NVD | "how do I fix it?" |
+| `exploitation.exploitdb[]`, `poc_repos[]` | ExploitDB, trickest | offensive / PoC |
+| `detection.nuclei_templates[]` | nuclei | scanning / defense |
+| `references[]` (deduped) | NVD | follow-up |
+| `sources[]` | all | provenance / confidence |
+
+**Cleanups folded in:** English description only; reserved/rejected dropped
+(~25K); reference URLs deduped (were dup in 43% of CVEs); trickest's NVD-copy
+prose dropped (PoC links kept).
+
+**Known gaps (slots reserved, fill in Phase 1 later):** `exploitation.known_exploited`
+← CISA KEV feed; an EPSS score field ← FIRST EPSS. Both are high-signal
+("is it *actually* exploited / how likely") and cheap to add.
+
+---
+
 ### Phase 2 — Data Processing
 
-- [ ] Write CVE → JSONL converter (instruction/output pairs)
-- [ ] Write tool-doc → JSONL converter (command examples with context)
-- [ ] Write book-text → JSONL converter (chunk + format)
-- [ ] Deduplicate across all datasets
-- [ ] Quality filter: remove short/low-quality examples (< 100 chars output)
-- [ ] Split train/val: 95/5
-- [ ] Target: 100K+ examples minimum, 500K ideal
-- [ ] Validate JSONL format: `python -c "import json; [json.loads(l) for l in open('train.jsonl')]"`
+Automated by `scripts/phase2_process.sh` (`make phase2`). Per-source converters
+emit Alpaca JSONL to `data/processed/<source>.jsonl`, then `merge_split.py`
+dedups across sources, caps, shuffles and splits 95/5. Each converter is
+idempotent (skips when its output exists; `FORCE=1` or `make redo-phase2` to rebuild).
+
+```bash
+make phase2                              # run all converters + merge + split
+NVD_MIN_CVSS=7 make redo-phase2          # keep only high-severity CVEs
+SOURCE_CAP=60000 make redo-phase2        # cap per source so NVD can't dominate
+```
+Tunables: `NVD_MIN_CVSS`, `NVD_YEAR_FROM` (trim CVE long tail), `GHSA_MALWARE_MAX`
+(cap malware boilerplate, default 5000), `SOURCE_CAP`, `VAL_FRAC`, `SEED`.
+Counts land in `data/processed/STATS.txt`.
+
+- [x] CVE → JSONL converter (`convert_nvd.py`: desc + CWE + CVSS + refs) → ~402K
+- [x] GHSA → JSONL converter (`convert_ghsa.py`: reviewed package Q/A + capped malware) → ~41K
+- [x] Tool-doc → JSONL converter (`convert_tools.py`: nuclei + metasploit + nmap) → ~15K
+- [x] MITRE ATT&CK → JSONL converter (`convert_mitre.py`: technique + detect/mitigate) → ~0.7K
+- [x] Deduplicate across all datasets (shared normalized-text hash in `jsonl_lib.py`)
+- [x] Quality filter: drop outputs < 100 chars + mostly-non-text (`jsonl_lib.is_quality`)
+- [x] Split train/val: 95/5 (`merge_split.py`, seeded)
+- [x] Validate JSONL format (phase script asserts keys on every line)
+- [x] Exploit converter (`convert_exploits.py`: ExploitDB code + trickest PoC links) → ~231K
+- [x] Book-text converter (`convert_books.py`: wstg / hacktricks / PaTT markdown + NIST PDF, chunked) → ~11K
+- [x] Target: 100K+ min / 500K ideal — ~701K at defaults (no cap)
+
+**Two sources dominate at defaults:** NVD (~402K CVE descriptions) and exploits
+(~231K, of which ~185K are trickest-cve = NVD description + PoC repo links).
+Together that's ~90% CVE-description-shaped text. Rebalance with `SOURCE_CAP`
+before training (Phase 3) so the model gets even practice on tool commands,
+exploit code, techniques and guides — e.g. `SOURCE_CAP=40000 make redo-phase2`
+gives ~146K evenly split. Raw files are untouched; the cap only affects train/val.
 
 **Training format (Alpaca-style):**
 ```jsonl
@@ -290,6 +354,23 @@ def index_cve(cve_id, description, cvss, cwe, affected):
 
 ### Phase 5 — Agent + Tool Use
 
+> **Tooling strategy — train for judgment, execute via MCP+Docker.**
+> Training (Phase 2/3) teaches the model *which* tool to use, the methodology,
+> and how to read output — not exact flags to recite. Execution happens through
+> **Dockerized MCP servers** (e.g. `Pentest-mcp`, `mcp-security-hub`) that expose
+> tools like nmap/nuclei with a live schema. The model reasons; MCP runs the tool
+> and returns real results. Prefer MCP+Docker over hand-rolled subprocess wrappers:
+> most offensive tools (CrackMapExec, impacket, BloodHound, pwntools) are
+> Linux-only, so containerizing avoids polluting the Mac host and keeps runs
+> reproducible and sandboxed. Wrap a tool yourself only when no solid MCP server
+> exists. The subprocess example below is the fallback pattern for that case.
+>
+> **Wordlists are a runtime resource, not training data.** SecLists (collected in
+> Phase 1, ~2.5 GB) is mounted into the tool containers and referenced by path
+> (`ffuf -w`, `hydra -P`, nuclei); it is deliberately **not** fed into Phase 2
+> JSONL — raw payload lists teach the model nothing and only add noise.
+
+- [ ] Stand up MCP execution layer: Dockerized security-tool MCP server(s), SecLists mounted as a shared volume
 - [ ] Define tool schemas (nmap, nuclei, httpx, subfinder, curl, python_exec)
 - [ ] Write tool executor (subprocess wrapper with timeout + output truncation)
 - [ ] Write sandboxed code runner (Docker container for generated exploit code)
@@ -492,6 +573,46 @@ brew install nmap masscan httpx nuclei subfinder dnsx nikto
 # or: go install github.com/projectdiscovery/...
 ```
 
+### Recommended toolchain (by category)
+
+Deliberately split: the **execution layer** runs these (preferably via Dockerized
+MCP, see Phase 5), the **training layer** only learns *when/why* to reach for them.
+Tools already collected as docs in Phase 1 are marked ✓; the rest are candidates
+to add as the agent's capability grows.
+
+| Category | Tools |
+|---|---|
+| Recon / scanning | nmap ✓, masscan, RustScan, subfinder, amass, theHarvester, dnstwist |
+| Web | Burp Suite, sqlmap, ffuf, feroxbuster, gobuster, nuclei ✓, nikto, whatweb |
+| Exploitation | Metasploit ✓, impacket, pwntools, RouterSploit |
+| Reverse engineering | Ghidra, radare2/Cutter, IDA Free, Frida, angr |
+| Active Directory | BloodHound, CrackMapExec, Certipy, pypykatz |
+| Cloud / container | Trivy, Prowler, Checkov, Syft/Grype |
+| OSINT | Maltego, sherlock, holehe, phoneinfoga |
+| Supply chain / SAST | Semgrep, Gitleaks/TruffleHog |
+| Passwords / forensics | Hashcat, John, Hydra, binwalk, Volatility 3, YARA |
+| Wordlists | SecLists ✓ (runtime input, mounted — not training data) |
+
+**MCP execution servers:** `Pentest-mcp`, `mcp-security-hub` — Dockerized MCP that
+expose many of the above to the agent with a live schema (preferred over native
+installs; most tools here are Linux-only).
+
+**Docker mega-toolchains** (alternative to per-tool installs): T3MP3ST, Ghostwire,
+pwndocker.
+
+### Additional datasets (optional enrichment)
+
+Beyond the Phase 1 sources, these could feed the Phase 1.5 CVE store or add
+training signal — evaluate for overlap before ingesting:
+
+- Exploit-DB packaged on Hugging Face (`darkknight25/Exploit_Database_Dataset`)
+- `stasvinokur/cve-and-cwe-dataset-1999-2025` (CVE↔CWE)
+- Secure Chain Open Dataset (~270K vulns / ~260K exploits)
+- OSSVul (NVD + GitHub commits/PRs), BinPool (binary CVEs), CyberAlert-25
+
+**Phase 1 gaps worth closing** (high-signal, noted in Phase 1.5 schema): CISA
+**KEV** (actively-exploited flag) and **EPSS** (exploit-probability score).
+
 ---
 
 ## Resources
@@ -505,6 +626,12 @@ brew install nmap masscan httpx nuclei subfinder dnsx nikto
 - Open WebUI: https://github.com/open-webui/open-webui
 - Hermes-3 (uncensored): https://huggingface.co/NousResearch/Hermes-3-Llama-3.1-8B
 - Dolphin (uncensored): https://huggingface.co/cognitivecomputations
+- CISA KEV feed: https://www.cisa.gov/known-exploited-vulnerabilities-catalog
+- EPSS scores: https://www.first.org/epss/
+- SecLists: https://github.com/danielmiessler/SecLists
+- Pentest-mcp / mcp-security-hub (MCP tool servers)
+- CTFtime (events + write-ups): https://ctftime.org
+- Learning: Web App Hacker's Handbook, Bug Bounty Bootcamp, The Hacker Playbook 3
 
 ---
 
