@@ -142,28 +142,39 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 
 ### Phase 1 — Data Collection
 
+Automated by `scripts/phase1_data.sh` (idempotent, resumable). Scope is additive: `smoke ⊂ core ⊂ full`.
+
+```bash
+SCOPE=smoke make phase1     # tiny: NIST PDF + nmap docs — validate plumbing
+SCOPE=core  make phase1     # git-clone sources, no tokens (several GB)
+make phase1                 # SCOPE=full (default): core + NVD + GHSA + ATT&CK
+# Tokens (optional, for full): export GITHUB_TOKEN=…  NVD_API_KEY=…
+# Bound big pulls while testing: NVD_MAX=4000 GHSA_MAX=2 make phase1
+```
+Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sources + sizes.
+
 #### CVE Data
-- [ ] Download NVD full JSON feed: https://nvd.nist.gov/vuln/data-feeds
-- [ ] Clone ExploitDB: `git clone https://gitlab.com/exploit-database/exploitdb`
-- [ ] Pull GitHub Advisory Database via GraphQL API
-- [ ] Clone Vulhub for environment context: `git clone https://github.com/vulhub/vulhub`
-- [ ] Download MITRE ATT&CK STIX data
-- [ ] Pull CVE PoC repos: `git clone https://github.com/trickest/cve`
+- [x] NVD CVE feed — API 2.0 paginator (`fetch_nvd.py`, uses `NVD_API_KEY`) → `data/raw/cve/nvd/`
+- [x] ExploitDB (`git clone --depth 1`) → `data/raw/exploits/exploitdb`
+- [x] GitHub Advisory DB — GraphQL paginator (`fetch_ghsa.py`, uses `GITHUB_TOKEN`) → `data/raw/cve/ghsa/`
+- [x] Vulhub (environment context) → `data/raw/exploits/vulhub`
+- [x] MITRE ATT&CK STIX (enterprise-attack.json) → `data/raw/cve/mitre/`
+- [x] CVE PoC repos (trickest/cve) → `data/raw/exploits/trickest-cve`
 
 #### Tool Documentation
-- [ ] Scrape/save nmap man page + all NSE script docs
-- [ ] Clone nuclei-templates: `git clone https://github.com/projectdiscovery/nuclei-templates`
-- [ ] Download Metasploit module docs (rdoc)
-- [ ] Save burpsuite extension API docs
-- [ ] Collect tool usage examples from HackTricks
+- [x] nmap man page + local NSE scripts → `data/raw/tools/nmap/`
+- [x] nuclei-templates → `data/raw/tools/nuclei-templates`
+- [x] Metasploit framework (modules/docs, `--depth 1`) → `data/raw/tools/metasploit`
+- [ ] burpsuite extension API docs — **manual** (no clean fetch; add to `data/raw/tools/burp/`)
+- [x] HackTricks (repo markdown) → `data/raw/books/hacktricks`
 
 #### Books / Guides
-- [ ] Download OWASP Testing Guide v4.2 (free PDF → convert to text)
-- [ ] Scrape HackTricks: https://book.hacktricks.xyz (wget recursive)
-- [ ] Download NIST SP 800-115 (public domain)
-- [ ] Clone PayloadsAllTheThings: `git clone https://github.com/swisskyrepo/PayloadsAllTheThings`
-- [ ] Clone SecLists: `git clone https://github.com/danielmiessler/SecLists`
-- [ ] Collect CTF writeups (CTFtime, 0xdf blog, ippsec writeups)
+- [x] OWASP Testing Guide — WSTG repo markdown (cleaner than PDF) → `data/raw/books/wstg`
+- [x] HackTricks (repo clone, not recursive scrape) → `data/raw/books/hacktricks`
+- [x] NIST SP 800-115 (PDF) → `data/raw/books/nist-sp-800-115.pdf`
+- [x] PayloadsAllTheThings → `data/raw/books/PayloadsAllTheThings`
+- [x] SecLists (`--depth 1`) → `data/raw/tools/seclists`
+- [ ] CTF writeups (CTFtime / 0xdf / ippsec) — **manual/TODO** (varied sources, no single feed)
 
 ---
 
