@@ -89,9 +89,10 @@ EXTENDED_TOOLS=(
     "feroxbuster|--version|brew install feroxbuster"
     "rustscan|--version|brew install rustscan"
 )
-# Opt-in auto-install of missing brew tools: `INSTALL_TOOLS=1 make phase0`.
+# Auto-install any missing brew tools (idempotent, non-fatal). Set
+# INSTALL_TOOLS=0 to skip (e.g. CI without brew).
 brew_install_missing() {
-    command -v brew &>/dev/null || { warn "brew not found — skipping auto-install"; return; }
+    command -v brew &>/dev/null || { warn "brew not found — skipping tool install"; return; }
     local entry tool
     for entry in "$@"; do
         IFS='|' read -r tool _ _ <<< "$entry"
@@ -101,8 +102,8 @@ brew_install_missing() {
         brew install "$tool" || warn "failed to install $tool (continuing)"
     done
 }
-phase_banner "Security Tools Check"
-if [ "${INSTALL_TOOLS:-0}" = "1" ]; then
+phase_banner "Security Tools"
+if [ "${INSTALL_TOOLS:-1}" = "1" ]; then
     brew_install_missing "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"
 fi
 missing=0
@@ -110,7 +111,7 @@ for entry in "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"; do
     IFS='|' read -r tool flag hint <<< "$entry"
     check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
 done
-[ "$missing" -gt 0 ] && warn "$missing tool(s) missing (INSTALL_TOOLS=1 make phase0 to brew-install, or see hints)." || log "All security tools present."
+[ "$missing" -gt 0 ] && warn "$missing tool(s) still missing (see hints above; need brew or manual install)." || log "All security tools present."
 
 # httpx collision guard — pip's httpx CLI shadows ProjectDiscovery httpx in venv.
 if [ -x "$VENV_DIR/bin/httpx" ]; then
