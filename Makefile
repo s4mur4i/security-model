@@ -12,7 +12,8 @@ endef
 # --- phase markers (each depends on its script + the previous phase) -------
 $(STATE)/phase0.done:  $(S)/phase0_env.sh      $(S)/lib.sh ; $(RUN)
 $(STATE)/phase1.done:  $(S)/phase1_data.sh      $(STATE)/phase0.done ; $(RUN)
-$(STATE)/phase2.done:  $(S)/phase2_process.sh   $(STATE)/phase1.done ; $(RUN)
+$(STATE)/phase1_5.done: $(S)/phase1_5_enrich.sh $(STATE)/phase1.done ; $(RUN)
+$(STATE)/phase2.done:  $(S)/phase2_process.sh   $(STATE)/phase1_5.done ; $(RUN)
 $(STATE)/phase3.done:  $(S)/phase3_train.sh     $(STATE)/phase2.done ; $(RUN)
 $(STATE)/phase4.done:  $(S)/phase4_rag.sh       $(STATE)/phase3.done ; $(RUN)
 $(STATE)/phase5.done:  $(S)/phase5_agent.sh     $(STATE)/phase4.done ; $(RUN)
@@ -25,6 +26,7 @@ $(STATE)/phase10.done: $(S)/phase10_serve.sh    $(STATE)/phase9.done ; $(RUN)
 # --- friendly phony aliases: `make phase3` ---------------------------------
 phase0:  $(STATE)/phase0.done
 phase1:  $(STATE)/phase1.done
+phase1.5 enrich: $(STATE)/phase1_5.done
 phase2:  $(STATE)/phase2.done
 phase3:  $(STATE)/phase3.done
 phase4:  $(STATE)/phase4.done
@@ -64,5 +66,5 @@ help: ## Show this help
 	@echo "Phases: phase0 .. phase10 (run individually or chained via dependencies)."
 	@$(MAKE) --no-print-directory list
 
-.PHONY: all env help list clean-state phase0 phase1 phase2 phase3 phase4 phase5 \
+.PHONY: all env help list clean-state enrich phase1.5 phase0 phase1 phase2 phase3 phase4 phase5 \
         phase6 phase7 phase8 phase9 phase10
