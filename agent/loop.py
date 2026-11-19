@@ -31,7 +31,7 @@ from dispatch import AgentContext, dispatch                   # noqa: E402
 from trajectories_to_mlx import render_system                 # noqa: E402
 
 MODEL = "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
-ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora")
+ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora-v2")
 TOOLCALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
