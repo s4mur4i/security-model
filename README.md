@@ -184,7 +184,9 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 - [x] Install core deps: `pip install transformers datasets chromadb sentence-transformers langchain fastapi` (training libs peft/trl/axolotl are Linux/CUDA-only — out of scope for this Mac build; see Phase 3 MLX)
 - [x] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto (auto brew-installed by `make phase0`; `INSTALL_TOOLS=0` to skip)
   - ⚠️ **httpx name collision:** pip's `httpx` (transitive dep of chromadb/langchain) installs a `.venv/bin/httpx` CLI that shadows the ProjectDiscovery `httpx` recon tool when the venv is active. The agent's tool executor MUST call the recon tool by absolute path (`/opt/homebrew/bin/httpx`), not bare `httpx`. Verify with `which -a httpx`.
-- [x] Set up Docker for sandboxed code execution (daemon running)
+- [x] Set up Docker for sandboxed tool execution (daemon running); `make phase0`
+  pre-pulls the agent's runner images (metasploit, sqlmap, alpine — names from
+  `agent/runner.py`) so Phase 5 never blocks on a download. `AGENT_SKIP_IMAGE_PULL=1` to skip
 - [x] Extended Mac tools auto-installed by `make phase0` (sqlmap, ffuf, gobuster, amass, feroxbuster, rustscan) — brew-installs any missing (idempotent; `INSTALL_TOOLS=0` to skip). Their docs feed Phase 1
 - [ ] *(optional)* full offensive toolchain — **not installed natively**; see the [Recommended toolchain](#recommended-toolchain-by-category) table. Most are Linux-only and run through Dockerized MCP in Phase 5, not on the Mac host
 - [x] Verify GPU access: MPS True (torch 2.14.1)

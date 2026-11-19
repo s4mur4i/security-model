@@ -60,12 +60,34 @@ else
 fi
 
 # --- Docker ----------------------------------------------------------------
+# Pre-pull the agent's tool-runner images so Phase 5 never blocks on a multi-GB
+# download mid-engagement. Image names come from agent/runner.py (single source
+# of truth). Set AGENT_SKIP_IMAGE_PULL=1 to skip (CI / offline / slow link).
+pull_agent_images() {
+    local imgs img
+    imgs=$("$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import runner; print(runner.MSF_IMAGE); print(runner.SQLMAP_IMAGE); print('alpine')" 2>/dev/null)
+    [ -z "$imgs" ] && { warn "could not read runner image list — skipping pre-pull"; return; }
+    while IFS= read -r img; do
+        [ -z "$img" ] && continue
+        if docker image inspect "$img" &>/dev/null; then
+            log "image present: $img"
+        else
+            info "docker pull $img (one-time; metasploit image is large)..."
+            docker pull "$img" || warn "pull failed for $img (continuing; Phase 5 will pull on first use)"
+        fi
+    done <<< "$imgs"
+}
 if ! command -v docker &>/dev/null; then
-    warn "Docker not installed (needed for sandboxed code execution)."
+    warn "Docker not installed (needed for sandboxed tool execution)."
 elif ! docker info &>/dev/null 2>&1; then
-    warn "Docker daemon not running or missing permissions."
+    warn "Docker daemon not running or missing permissions — skipping image pre-pull."
 else
     log "Docker OK."
+    if [ "${AGENT_SKIP_IMAGE_PULL:-0}" = "1" ]; then
+        info "AGENT_SKIP_IMAGE_PULL=1 — skipping tool-image pre-pull."
+    else
+        pull_agent_images
+    fi
 fi
 
 # --- Security tools --------------------------------------------------------
