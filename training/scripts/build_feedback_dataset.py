@@ -41,6 +41,37 @@ def finding_id(f):
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
+# ChatML turn/tool delimiters — stripped from ALL message bodies before training
+# so target bytes can't inject structure. <tool_call> is kept on assistant turns
+# (the legitimate action the model must learn to emit).
+_CTRL = ("<|im_start|>", "<|im_end|>", "<tool_response>", "</tool_response>")
+TOOL_CAP = 600          # clamp target-controlled tool output
+MSG_CAP = 4000
+
+
+def _strip(s):
+    s = s or ""
+    prev = None
+    while prev != s:
+        prev = s
+        for t in _CTRL:
+            s = s.replace(t, "")
+    return s
+
+
+def sanitize_messages(msgs):
+    """A `tool` message body is raw target output — clamp it hard and strip
+    control tokens so we never train on large attacker-controlled blobs or let
+    them forge ChatML structure. Other turns are stripped (keeping <tool_call>)
+    and capped."""
+    out = []
+    for m in msgs:
+        role = m.get("role", "")
+        cap = TOOL_CAP if role == "tool" else MSG_CAP
+        out.append({**m, "content": _strip(m.get("content", ""))[:cap]})
+    return out
+
+
 def approved_ids():
     ids = set()
     if os.path.exists(DECISIONS):
@@ -79,7 +110,7 @@ def main():
             continue
         seen.add(key)
         try:
-            text = render({"messages": run["messages"]})
+            text = render({"messages": sanitize_messages(run["messages"])})
             positives.append({"text": text})
         except Exception as e:
             print(f"  skip {os.path.basename(path)}: {e}")

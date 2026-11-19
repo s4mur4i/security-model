@@ -33,22 +33,33 @@ info "Retraining -> $NEW (on feedback dataset)..."
     --adapter-path "$CKPT/$NEW" || { err "retrain failed"; exit 1; }
 
 info "Eval gate: $CURRENT (current) vs $NEW (candidate)..."
-"$PY" -I "$REPO_ROOT/eval/run_eval.py" planning --adapters "$CURRENT,$NEW" --n 8 || warn "eval had issues"
+METRICS="$REPO_ROOT/eval/results/metrics.json"
+gate_start=$(date +%s)
+# fail CLOSED: if the eval itself fails, do NOT promote.
+"$PY" -I "$REPO_ROOT/eval/run_eval.py" planning --adapters "$CURRENT,$NEW" --n 8 \
+    || { err "eval gate failed to run — NOT promoting $NEW."; exit 1; }
 
-PROMOTE=$("$PY" -I - "$REPO_ROOT/eval/results/metrics.json" "$CURRENT" "$NEW" <<'PYEOF'
-import json, sys
-metrics, cur, new = sys.argv[1], sys.argv[2], sys.argv[3]
+# The gate fails closed: promote only when BOTH adapters have real metrics in a
+# metrics.json freshly written by THIS run, and the candidate does not regress.
+PROMOTE=$("$PY" -I - "$METRICS" "$CURRENT" "$NEW" "$gate_start" <<'PYEOF'
+import json, os, sys
+metrics, cur, new, started = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+if not os.path.exists(metrics) or os.path.getmtime(metrics) < started:
+    print("keep"); sys.exit(0)                       # stale / missing results → don't promote
 p = json.load(open(metrics)).get("planning", {})
-c, n = p.get(cur, {}), p.get(new, {})
-ok = (n.get("valid_tool_call", 0) >= c.get("valid_tool_call", 0) and
-      n.get("recon_first", 0) >= c.get("recon_first", 0))
-print("promote" if ok else "keep")
+c, n = p.get(cur), p.get(new)
+if not c or not n:                                   # either adapter missing → don't promote
+    print("keep"); sys.exit(0)
+need = ("valid_tool_call", "recon_first")
+if any(k not in c or k not in n for k in need):
+    print("keep"); sys.exit(0)
+print("promote" if all(n[k] >= c[k] for k in need) else "keep")
 PYEOF
 )
 if [ "$PROMOTE" = "promote" ]; then
     echo "$NEW" > "$CKPT/CURRENT"
     log "PROMOTED $NEW -> CURRENT (did not regress on the eval gate)."
 else
-    warn "Candidate $NEW regressed on the eval gate — NOT promoted. '$CURRENT' stays current."
+    warn "Candidate $NEW not promoted (regressed, or gate inconclusive). '$CURRENT' stays current."
 fi
 phase_banner "Phase 8 complete"
