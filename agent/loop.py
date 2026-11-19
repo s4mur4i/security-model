@@ -204,7 +204,10 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             break
         result = dispatch(name, call_args, ctx)
         if name == "write_report" and not result.startswith("["):
-            findings.append(call_args)
+            # keep ONLY known fields — never carry a model-injected key such as
+            # 'attested' (attestation comes solely from the verifier below)
+            findings.append({k: call_args.get(k) for k in
+                             ("title", "severity", "evidence", "remediation")})
         messages.append({"role": "tool", "content": result})
         print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
               + (" …" if result.count(chr(10)) else ""), flush=True)
@@ -223,8 +226,9 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     # nonce (echo <nonce>); only a real RCE echoes it, so a target that forged
     # 'uid=0' in its response cannot earn a 'confirmed'. Active mode only.
     from verify import generate_report, rce_probe
+    attested_idx = set()        # TRUSTED channel — only the verifier writes here
     if mode == "active":
-        for f in findings:
+        for i, f in enumerate(findings):
             probe = rce_probe(f)
             if not probe:
                 continue
@@ -232,11 +236,11 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             res = dispatch("run_exploit", {"target": url, "method": "http",
                                            "payload": probe_url}, ctx)
             if nonce in res:
-                f["attested"] = True
+                attested_idx.add(i)
                 print(f"  [verified] {f.get('title','')[:50]} — nonce echoed, real RCE", flush=True)
             else:
                 print(f"  [unverified] {f.get('title','')[:50]} — nonce not echoed", flush=True)
-    report = generate_report(findings, url, mode)
+    report = generate_report(findings, url, mode, attested_idx=attested_idx)
     t = report["totals"]
     print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
     print(f"  confirmed={t['confirmed']} needs_review={t['needs_review']} "

@@ -29,15 +29,6 @@ import urllib.parse
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDBACK = os.path.join(REPO, "feedback")
 
-# A runner/dispatch error token — these are emitted by OUR code (trusted), and
-# only recognised when the WHOLE evidence is exactly one such bracketed token.
-# A target can't use these to suppress a real finding because we never match a
-# substring, only the entire evidence string.
-_RUNNER_ERR = re.compile(
-    r"^\[(?:refused|timeout|tool not installed|exit \d+, no output|docker not"
-    r"[^\]]*|unknown tool|invalid[^\]]*|missing required[^\]]*|[^\]]*crashed)[^\]]*\]$")
-
-
 def _clean(s, cap=400):
     """Collapse to a single safe line: drop control chars + newlines and the
     markdown-structural characters an attacker-influenced string could use to
@@ -49,19 +40,20 @@ def _clean(s, cap=400):
 
 
 def classify_finding(finding, attested=False):
-    """Verdict from a finding. IMPORTANT: the `evidence` field is written by the
-    model from tool output that the TARGET partly controls, so it is never
-    trusted as proof. Default is needs_review; 'confirmed' is only returned when
-    `attested` is True — i.e. an out-of-band re-test (the code-gen verifier)
-    produced the proof, not the model's narrative. 'false_positive' is used only
-    when there is no evidence or the whole evidence is a trusted runner error."""
+    """Verdict from a finding. No verdict is ever derived from the free-text
+    `evidence` (it is model-authored from target-controlled output, so it can
+    forge proof OR forge a failure marker to suppress a real finding):
+      - confirmed      : ONLY when `attested` is True — set by the trusted
+                         out-of-band verifier (nonce re-test), never from finding data.
+      - false_positive : ONLY when there is literally no evidence.
+      - needs_review   : everything else (default), until a verifier attests it.
+    `attested` MUST be passed by the caller from the verifier channel, not read
+    from the finding dict (which the model controls)."""
     ev = (finding.get("evidence", "") or "").strip()
+    if attested:
+        return "confirmed", "verified out-of-band by nonce re-execution"
     if not ev:
         return "false_positive", "no evidence recorded"
-    if _RUNNER_ERR.match(ev):
-        return "false_positive", "tool failed (runner error) — no evidence produced"
-    if attested:
-        return "confirmed", "verified out-of-band by re-execution"
     return "needs_review", "claimed by the agent — requires out-of-band verification"
 
 
@@ -90,12 +82,15 @@ def rce_probe(finding):
     return probe, nonce
 
 
-def generate_report(findings, target, mode, persist=True):
+def generate_report(findings, target, mode, persist=True, attested_idx=frozenset()):
+    """attested_idx: indices of findings the TRUSTED verifier attested (nonce
+    re-test). Attestation is taken only from here — never from f['attested'],
+    which the model could inject via write_report args."""
     classified = []
     counts = {"confirmed": 0, "false_positive": 0, "needs_review": 0}
     sev_counts = {}
-    for f in findings:
-        verdict, reason = classify_finding(f, attested=bool(f.get("attested")))
+    for i, f in enumerate(findings):
+        verdict, reason = classify_finding(f, attested=(i in attested_idx))
         counts[verdict] += 1
         sev = _clean(f.get("severity") or "unknown", 24).lower()
         sev_counts[sev] = sev_counts.get(sev, 0) + 1
