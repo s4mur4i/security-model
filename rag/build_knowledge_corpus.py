@@ -46,6 +46,26 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60]
 
 
+def iter_files(root, pattern, recursive=False):
+    """Glob under root, but refuse symlinks and any path whose resolved target
+    escapes root. data/raw holds untrusted third-party git repos; a planted
+    symlink (e.g. x.md -> ~/.ssh/id_rsa) must not get read into the corpus."""
+    root_real = os.path.realpath(root) + os.sep
+    for path in glob.glob(os.path.join(root, pattern), recursive=recursive):
+        if os.path.islink(path):
+            continue
+        if not (os.path.realpath(path) + ("" if os.path.isdir(path) else "")).startswith(root_real):
+            continue
+        yield path
+
+
+def safe_open_under(root, path):
+    """True if path is a regular file resolving inside root (no symlink escape)."""
+    if os.path.islink(path):
+        return False
+    return os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+
+
 # --- MITRE ATT&CK ----------------------------------------------------------
 def mitre_id(obj):
     for ref in obj.get("external_references", []):
@@ -56,7 +76,7 @@ def mitre_id(obj):
 
 def extract_mitre(raw):
     path = os.path.join(raw, "cve/mitre/enterprise-attack.json")
-    if not os.path.exists(path):
+    if not os.path.exists(path) or not safe_open_under(raw, path):
         return
     bundle = json.load(open(path))
     objs = bundle["objects"]
@@ -109,7 +129,7 @@ def extract_mitre(raw):
 # --- nuclei detection templates --------------------------------------------
 def extract_nuclei(raw):
     import yaml
-    for path in glob.glob(os.path.join(raw, "tools/nuclei-templates/**/*.yaml"), recursive=True):
+    for path in iter_files(os.path.join(raw, "tools/nuclei-templates"), "**/*.yaml", recursive=True):
         try:
             doc = yaml.safe_load(open(path))
         except Exception:
@@ -159,7 +179,7 @@ def extract_nuclei(raw):
 # --- metasploit modules ----------------------------------------------------
 def extract_metasploit(raw):
     base = os.path.join(raw, "tools/metasploit/modules")
-    for path in glob.glob(os.path.join(base, "**", "*.rb"), recursive=True):
+    for path in iter_files(base, "**/*.rb", recursive=True):
         try:
             src = open(path, errors="ignore").read()
         except Exception:
@@ -208,7 +228,7 @@ def extract_metasploit(raw):
 # --- nmap NSE scripts + man ------------------------------------------------
 def extract_nmap(raw):
     nmap_dir = os.path.join(raw, "tools/nmap")
-    for path in glob.glob(os.path.join(nmap_dir, "*.nse")):
+    for path in iter_files(nmap_dir, "*.nse"):
         src = open(path, errors="ignore").read()
         dm = NSE_DESC.search(src)
         if not dm:
@@ -237,7 +257,7 @@ def extract_nmap(raw):
         }
 
     man = os.path.join(nmap_dir, "nmap-man.txt")
-    if os.path.exists(man):
+    if os.path.exists(man) and safe_open_under(nmap_dir, man):
         text = open(man, errors="ignore").read().strip()
         if text:
             yield {"id": "nmap:manual", "type": "reference",
@@ -251,7 +271,7 @@ def extract_books(raw):
     min_section = int(os.environ.get("BOOK_MIN_SECTION", "200"))
     for source in ("wstg", "hacktricks", "PayloadsAllTheThings"):
         root = os.path.join(raw, "books", source)
-        for path in glob.glob(os.path.join(root, "**", "*.md"), recursive=True):
+        for path in iter_files(root, "**/*.md", recursive=True):
             if SKIP_FILES.search(path):
                 continue
             try:
