@@ -79,7 +79,11 @@ pull_agent_images() {
             log "image present: $img"
         else
             info "docker pull $img ..."
-            docker pull "$img" || warn "pull failed for $img (continuing; Phase 5 will pull on first use)"
+            # Some images are amd64-only (no arm64 in their manifest list);
+            # retry pinned to linux/amd64 so they run under emulation on Apple Silicon.
+            docker pull "$img" \
+                || docker pull --platform linux/amd64 "$img" \
+                || warn "pull failed for $img (continuing; Phase 5 will pull on first use)"
         fi
     done <<< "$imgs"
 }
