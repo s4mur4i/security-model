@@ -2,6 +2,13 @@
 
 Local security-focused LLM agent with recon, vuln detection, verification, and self-improvement loop.
 
+**Status — phases 0–5 implemented & verified:** environment + Docker image pre-pull (0),
+data collection (1), per-CVE enrichment (1.5), trajectory + MLX dataset generation (2/3),
+LoRA fine-tune producing the `pentest-lora-v2` adapter (3), RAG index over 402K CVE + 31K
+knowledge docs (4), and the autonomous agent runtime — loop driver + tool dispatch + sandboxed
+Docker tool runner, scope/safety enforced in code (5). Phases 6–10 (pipeline orchestration,
+verification, self-improvement, eval, serving) are still stubs.
+
 ---
 
 ## Base Model — Guardrails
@@ -171,7 +178,7 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 
 - **Shared helpers** live in `scripts/lib.sh` (logging, venv detect, `check_tool`, state markers) — phases source it, no duplication.
 - **Progress** is tracked by marker files in `.state/` (gitignored). A phase re-runs only when forced (`redo-`/`clean-state`) or its script changes.
-- **Ordering** is encoded as Make dependencies: `phase2` needs `phase1` needs `phase0`. Phases 1–10 are stubs until implemented (they exit non-zero so `make all` stops honestly rather than faking progress).
+- **Ordering** is encoded as Make dependencies: `phase2` needs `phase1` needs `phase0`. Phases 0–5 are implemented; 6–10 are stubs (they exit non-zero so `make all` stops honestly rather than faking progress).
 
 ---
 
@@ -354,14 +361,14 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
   - [x] Quality filter: every trajectory passes `validate()` before write; ids deduped.
   - [x] Convert trajectories → MLX `text` format — `training/scripts/trajectories_to_mlx.py`
     (Hermes-3 ChatML + `<tool_call>`/`<tool_response>`; 290 train + 42 valid)
-  - [ ] Run the LoRA fine-tune + eval the adapter (command below)
-- [ ] Write axolotl config: `training/configs/security-7b-qlora.yaml`
-- [ ] Test run: 100 steps on small batch, verify loss drops
-- [ ] Full training run (~10-20 hours on 2x A100 for 7B)
-- [ ] Export merged weights: `axolotl merge-lora`
-- [ ] Convert to GGUF for Ollama: `llama.cpp/convert.py`
-- [ ] Push quantized version to Ollama local registry
-- [ ] Run eval benchmarks before/after to measure improvement
+  - [x] Run the LoRA fine-tune (MLX) — trained on `mlx-community/Hermes-3-Llama-3.1-8B-4bit`,
+    400 iters, loss 0.27→0.19; **v2** at `--max-seq-length 2560` is the default
+    (`training/checkpoints/pentest-lora-v2`), v1 kept. Smoke-tested: emits valid tool calls
+- [x] Verify loss drops + full run complete (MLX, 400 iters, val 0.243)
+- [ ] Formal before/after eval of the adapter → **Phase 9** (CVE Q&A, Vulhub detection rate)
+- [ ] *(optional, for serving)* convert adapter+base → GGUF for Ollama → **Phase 10**
+- [ ] *(alt path, Linux/CUDA only — not used on this Mac build)* axolotl QLoRA config +
+  `merge-lora`; kept in the skeleton below for a cloud-GPU move
 
 **macOS Apple Silicon (M1/M2/M3/M4) — MLX is the primary path for this build.**
 `make phase3` builds the trajectories and renders them to the MLX dataset
