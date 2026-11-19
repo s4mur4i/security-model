@@ -17,8 +17,10 @@ MODEL="mlx-community/Hermes-3-Llama-3.1-8B-4bit"
 MIN_NEW="${MIN_NEW:-1}"
 
 info "Building retraining dataset from approved outcomes..."
-"$PY" -I "$REPO_ROOT/training/scripts/build_feedback_dataset.py" --min-new "$MIN_NEW"
-rc=$?
+# NB: lib.sh sets `set -e`; capture the exit code WITHOUT letting a non-zero
+# build (2=no approvals, 3=too few) abort the script before the rc checks below.
+rc=0
+"$PY" -I "$REPO_ROOT/training/scripts/build_feedback_dataset.py" --min-new "$MIN_NEW" || rc=$?
 if [ "$rc" = "2" ]; then warn "No approved findings — approve some first (approve_findings.py). Stopping."; exit 0; fi
 if [ "$rc" = "3" ]; then warn "Too few approved trajectories (MIN_NEW=$MIN_NEW). Stopping."; exit 0; fi
 [ "$rc" = "0" ] || { err "dataset build failed"; exit 1; }
