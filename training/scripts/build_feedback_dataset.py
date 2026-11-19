@@ -46,20 +46,22 @@ def finding_id(f):
     return hashlib.sha1(key.encode()).hexdigest()[:12]
 
 
-# ChatML turn/tool delimiters — stripped from ALL message bodies before training
-# so target bytes can't inject structure. <tool_call> is kept on assistant turns
-# (the legitimate action the model must learn to emit).
+# ChatML turn/tool delimiters. Assistant turns keep <tool_call> (the legitimate
+# action, clamped below); untrusted turns (tool/user/system) have it stripped too
+# so target bytes can't forge an action — parity with agent/loop.py.
 _CTRL = ("<|im_start|>", "<|im_end|>", "<tool_response>", "</tool_response>")
+_CTRL_UNTRUSTED = _CTRL + ("<tool_call>", "</tool_call>")
 TOOL_CAP = 600          # clamp target-controlled tool output
 MSG_CAP = 4000
+ARGS_CAP = 800          # cap total serialized tool-call arguments
 
 
-def _strip(s):
+def _strip(s, tokens):
     s = s or ""
     prev = None
     while prev != s:
         prev = s
-        for t in _CTRL:
+        for t in tokens:
             s = s.replace(t, "")
     return s
 
@@ -86,48 +88,70 @@ def run_has_unknown_tool(messages):
     return False
 
 
+def _clamp_args(v, depth=0):
+    """Recursively clamp string leaves and bound width/depth of tool-call args."""
+    if depth > 4:
+        return "…"
+    if isinstance(v, str):
+        return v[:ARG_CAP]
+    if isinstance(v, dict):
+        return {k: _clamp_args(x, depth + 1) for k, x in list(v.items())[:30]}
+    if isinstance(v, list):
+        return [_clamp_args(x, depth + 1) for x in v[:30]]
+    return v
+
+
 def _clamp_toolcalls(content):
-    """Re-serialize each embedded <tool_call>, clamping string argument values
-    (which can carry target-reflected text) and dropping malformed/unknown ones."""
+    """Re-serialize each closed <tool_call>: drop unknown/malformed, clamp args
+    recursively, cap total arg size. (Unbalanced tags are handled by the caller.)"""
     def repl(m):
         try:
             obj = json.loads(m.group(1))
             name = obj.get("name", "")
             if name not in TOOL_NAMES:
                 return ""
-            args = obj.get("arguments", {})
-            if isinstance(args, dict):
-                args = {k: (v[:ARG_CAP] if isinstance(v, str) else v) for k, v in args.items()}
-            return "<tool_call>" + json.dumps({"name": name, "arguments": args},
-                                              ensure_ascii=False) + "</tool_call>"
+            args = json.dumps(_clamp_args(obj.get("arguments", {})), ensure_ascii=False)[:ARGS_CAP]
+            return f'<tool_call>{{"name": "{name}", "arguments": {args}}}</tool_call>'
         except Exception:
             return ""
     return _TC.sub(repl, content or "")
 
 
-def sanitize_messages(msgs):
-    """A `tool` message body is raw target output — clamp it hard and strip
-    control tokens so we never train on large attacker-controlled blobs or let
-    them forge ChatML structure. Assistant turns keep their <tool_call> but with
-    argument values clamped; a structured tool_calls key is likewise clamped."""
+def sanitize_run(msgs):
+    """Return sanitized messages, or None if the run is anomalous (unknown tool,
+    or an unbalanced <tool_call> the regex can't fully consume). Tool/user/system
+    bodies are raw target output — clamp hard and strip ALL delimiters incl
+    <tool_call>; assistant turns keep <tool_call> with args clamped."""
+    if run_has_unknown_tool(msgs):
+        return None
     out = []
     for m in msgs:
         role = m.get("role", "")
-        cap = TOOL_CAP if role == "tool" else MSG_CAP
-        content = _strip(m.get("content", ""))
+        raw = m.get("content", "") or ""
         if role == "assistant":
-            content = _clamp_toolcalls(content)
-        nm = {**m, "content": content[:cap]}
-        if m.get("tool_calls"):               # structured form (defensive)
-            tcs = []
-            for tc in m["tool_calls"]:
-                fn = tc.get("function") or {}
-                if fn.get("name") in TOOL_NAMES:
-                    tcs.append({**tc, "function": {"name": fn["name"],
-                                                   "arguments": _strip(str(fn.get("arguments", "")))[:ARG_CAP]}})
-            nm["tool_calls"] = tcs
+            if raw.count("<tool_call>") != raw.count("</tool_call>"):
+                return None                       # unclosed/dangling tool_call → reject run
+            content = _clamp_toolcalls(_strip(raw, _CTRL))[:MSG_CAP]
+        else:
+            cap = TOOL_CAP if role == "tool" else MSG_CAP
+            content = _strip(raw, _CTRL_UNTRUSTED)[:cap]
+        nm = {**m, "content": content}
+        if m.get("tool_calls"):                   # structured form (defensive)
+            nm["tool_calls"] = [
+                {**tc, "function": {"name": (tc.get("function") or {}).get("name", ""),
+                                    "arguments": json.dumps(_clamp_args(
+                                        _try_json((tc.get("function") or {}).get("arguments"))))[:ARGS_CAP]}}
+                for tc in m["tool_calls"]
+                if (tc.get("function") or {}).get("name") in TOOL_NAMES]
         out.append(nm)
     return out
+
+
+def _try_json(s):
+    try:
+        return json.loads(s) if isinstance(s, str) else s
+    except Exception:
+        return str(s)[:ARGS_CAP]
 
 
 def approved_ids():
@@ -163,15 +187,16 @@ def main():
         rep_findings = (run.get("report") or {}).get("findings") or []
         if not any(finding_id(f) in approved for f in rep_findings):
             continue
-        if run_has_unknown_tool(run.get("messages") or []):
-            print(f"  skip {os.path.basename(path)}: unknown tool in trajectory (anomalous)")
+        sm = sanitize_run(run.get("messages") or [])
+        if sm is None:
+            print(f"  skip {os.path.basename(path)}: anomalous trajectory (unknown tool / unbalanced tags)")
             continue
         key = hashlib.sha1(json.dumps(run.get("messages"), sort_keys=True).encode()).hexdigest()
         if key in seen:
             continue
         seen.add(key)
         try:
-            text = render({"messages": sanitize_messages(run["messages"])})
+            text = render({"messages": sm})
             positives.append({"text": text})
         except Exception as e:
             print(f"  skip {os.path.basename(path)}: {e}")
