@@ -88,17 +88,27 @@ def run_has_unknown_tool(messages):
     return False
 
 
+def _clean_leaf(s):
+    """Strip ALL control tokens (incl <tool_call>) from a decoded string leaf/key,
+    then cap. Without this a control token embedded INSIDE a tool-call argument
+    value would survive JSON decode and re-serialize into the training text."""
+    return _strip(str(s), _CTRL_UNTRUSTED)[:ARG_CAP]
+
+
 def _clamp_args(v, depth=0):
-    """Recursively clamp string leaves and bound width/depth of tool-call args."""
+    """Recursively clamp + strip control tokens from every string leaf AND dict
+    key; bound width/depth of tool-call args."""
     if depth > 4:
         return "…"
+    if isinstance(v, bool) or v is None or isinstance(v, (int, float)):
+        return v
     if isinstance(v, str):
-        return v[:ARG_CAP]
+        return _clean_leaf(v)
     if isinstance(v, dict):
-        return {k: _clamp_args(x, depth + 1) for k, x in list(v.items())[:30]}
+        return {_clean_leaf(k): _clamp_args(x, depth + 1) for k, x in list(v.items())[:30]}
     if isinstance(v, list):
         return [_clamp_args(x, depth + 1) for x in v[:30]]
-    return v
+    return _clean_leaf(v)
 
 
 def _clamp_toolcalls(content):
@@ -129,8 +139,11 @@ def sanitize_run(msgs):
         role = m.get("role", "")
         raw = m.get("content", "") or ""
         if role == "assistant":
-            if raw.count("<tool_call>") != raw.count("</tool_call>"):
-                return None                       # unclosed/dangling tool_call → reject run
+            # every <tool_call> must be part of a well-formed closed pair the
+            # regex consumes — reject nested/unclosed/malformed (parser differential)
+            n_pairs = len(list(_TC.finditer(raw)))
+            if not (raw.count("<tool_call>") == raw.count("</tool_call>") == n_pairs):
+                return None
             content = _clamp_toolcalls(_strip(raw, _CTRL))[:MSG_CAP]
         else:
             cap = TOOL_CAP if role == "tool" else MSG_CAP
