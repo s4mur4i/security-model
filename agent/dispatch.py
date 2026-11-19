@@ -413,7 +413,9 @@ def _validate_ext(kind, value):
             reg = "docker.io"
         else:
             head = v.split("/", 1)[0]
-            reg = head if ("." in head or ":" in head) else "docker.io"
+            # Docker reference grammar: first component is a registry iff it has
+            # '.' or ':' or equals 'localhost'; else it's a Docker Hub namespace.
+            reg = head if ("." in head or ":" in head or head == "localhost") else "docker.io"
         return v if _host_allowed(reg.split(":", 1)[0], allow) else None
     if kind == "giturl":
         try:
