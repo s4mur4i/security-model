@@ -42,11 +42,11 @@ cat <<EOF
         --train --data $MLX_DATA \\
         --iters 400 --batch-size 1 --num-layers 8 \\
         --max-seq-length 2560 \\
-        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v2
-    # inference with the adapter (loop.py uses pentest-lora-v2 by default):
+        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v3
+    # inference with the adapter (loop.py uses pentest-lora-v3 by default):
     $PY -m mlx_lm generate \\
         --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \\
-        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v2 \\
+        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v3 \\
         --prompt 'Pentest http://10.10.14.7:8080 running struts2.'
 EOF
 

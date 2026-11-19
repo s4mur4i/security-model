@@ -31,7 +31,7 @@ from dispatch import AgentContext, dispatch                   # noqa: E402
 from trajectories_to_mlx import render_system                 # noqa: E402
 
 MODEL = "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
-ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora-v2")
+ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora-v3")
 TOOLCALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
@@ -152,6 +152,8 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     print(f"\n=== ENGAGEMENT: {url}  (mode={mode}) ===\n{brief}\n", flush=True)
 
     last_call = None
+    err_streak = same_name_streak = 0
+    prev_name = None
     for step in range(1, max_steps + 1):
         out = generate_turn(model, tok, render_prompt(messages))
         call = parse_tool_call(out)
@@ -161,21 +163,33 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             break
         name, call_args = call
         messages.append({"role": "assistant", "content": out})
-        # loop guard: identical call twice in a row → stop, model is stuck
         sig = (name, json.dumps(call_args, sort_keys=True))
         thought = TOOLCALL_RE.sub("", out).strip()
         print(f"[{step}] {('· ' + thought) if thought else ''}\n    → {name}({json.dumps(call_args)})", flush=True)
+        # guard 1: identical call twice in a row
         if sig == last_call:
-            print("    (repeated call — stopping to avoid a loop)", flush=True)
+            print("    (repeated identical call — stopping)", flush=True)
             break
         last_call = sig
+        # guard 2: same tool hammered with slightly different args (e.g. the
+        # model fumbling a tool name) — 3 in a row is a stall
+        same_name_streak = same_name_streak + 1 if name == prev_name else 0
+        prev_name = name
+        if same_name_streak >= 2:
+            print(f"    (called '{name}' 3× in a row — stopping)", flush=True)
+            break
         result = dispatch(name, call_args, ctx)
         messages.append({"role": "tool", "content": result})
         print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
               + (" …" if result.count(chr(10)) else ""), flush=True)
-        if name == "write_report":
-            # one finding recorded; let the model deliver its closing summary
-            continue
+        # guard 3: consecutive error-shaped tool results → the model is stuck
+        is_err = result.startswith("[") and any(
+            k in result.lower() for k in ("refused", "not callable", "unknown tool",
+                                          "invalid", "missing required", "crashed"))
+        err_streak = err_streak + 1 if is_err else 0
+        if err_streak >= 2:
+            print("    (two consecutive tool errors — stopping)", flush=True)
+            break
     else:
         print(f"[reached max_steps={max_steps}]", flush=True)
 
