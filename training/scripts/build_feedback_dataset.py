@@ -21,15 +21,13 @@ import glob
 import hashlib
 import json
 import os
-import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from trajectories_to_mlx import render  # noqa: E402
+from trajectories_to_mlx import render_system  # noqa: E402
 from trajectory_schema import TOOL_NAMES  # noqa: E402
 
-_TC = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 ARG_CAP = 200           # clamp each string tool-call argument
 
 FEEDBACK = os.path.join(REPO, "feedback")
@@ -89,66 +87,40 @@ def _clamp_args(v, depth=0):
     return _clean_leaf(v)
 
 
-def _clamp_toolcalls(content):
-    """Re-serialize each closed <tool_call>: drop unknown/malformed, clamp args
-    recursively, cap total arg size. (Unbalanced tags are handled by the caller.)"""
-    def repl(m):
-        try:
-            obj = json.loads(m.group(1))
-            name = obj.get("name", "")
+def _clean(s, cap):
+    """Untrusted free text (model thought, tool output, user brief): strip EVERY
+    control token (incl <tool_call>) and cap. These never carry structure."""
+    return _strip(s, _CTRL_UNTRUSTED)[:cap]
+
+
+def render_typed(typed):
+    """Render a TYPED trajectory to MLX ChatML — or None if any tool call names a
+    tool outside the registry. The key property: the ONLY <tool_call> in the
+    output is one WE construct from a validated tool name + a recursively
+    control-token-stripped arguments dict. Attacker-controlled text only ever
+    lands in content positions (thought/tool/user), each stripped of all
+    delimiters. There is no step that parses attacker text back into structure,
+    so the whole parser-differential class is gone."""
+    parts = [render_system()]
+    for r in typed:
+        role = r.get("role", "")
+        if role == "user":
+            parts.append(f"<|im_start|>user\n{_clean(r.get('text',''), MSG_CAP)}<|im_end|>")
+        elif role == "tool":
+            parts.append(f"<|im_start|>tool\n<tool_response>{_clean(r.get('content',''), TOOL_CAP)}"
+                         f"</tool_response><|im_end|>")
+        elif role == "assistant" and "tool" in r:
+            name = r.get("tool", "")
             if name not in TOOL_NAMES:
-                return ""
-            args = json.dumps(_clamp_args(obj.get("arguments", {})), ensure_ascii=False)[:ARGS_CAP]
-            return f'<tool_call>{{"name": "{name}", "arguments": {args}}}</tool_call>'
-        except Exception:
-            return ""
-    return _TC.sub(repl, content or "")
-
-
-def sanitize_run(msgs):
-    """Return sanitized messages, or None if the run is anomalous. ALL checks run
-    on the STRIPPED string (strip _CTRL first, then validate + clamp the same
-    string) so there is no parser differential between what's validated and what's
-    emitted. Tool/user/system bodies are raw target output — strip ALL delimiters
-    incl <tool_call>; assistant turns keep <tool_call> with args clamped."""
-    out = []
-    for m in msgs:
-        role = m.get("role", "")
-        raw = m.get("content", "") or ""
-        if role == "assistant":
-            s = _strip(raw, _CTRL)                 # strip FIRST, then validate the same string
-            # every <tool_call> must be a well-formed closed pair the regex consumes
-            if not (s.count("<tool_call>") == s.count("</tool_call>") == len(list(_TC.finditer(s)))):
                 return None
-            for tc in _TC.finditer(s):             # every call names a known tool
-                try:
-                    if json.loads(tc.group(1)).get("name", "") not in TOOL_NAMES:
-                        return None
-                except Exception:
-                    return None
-            content = _clamp_toolcalls(s)[:MSG_CAP]
-        else:
-            cap = TOOL_CAP if role == "tool" else MSG_CAP
-            content = _strip(raw, _CTRL_UNTRUSTED)[:cap]
-        nm = {**m, "content": content}
-        if m.get("tool_calls"):                    # structured form (defensive)
-            for tc in m["tool_calls"]:
-                if (tc.get("function") or {}).get("name") not in TOOL_NAMES:
-                    return None
-            nm["tool_calls"] = [
-                {**tc, "function": {"name": tc["function"]["name"],
-                                    "arguments": json.dumps(_clamp_args(
-                                        _try_json((tc.get("function") or {}).get("arguments"))))[:ARGS_CAP]}}
-                for tc in m["tool_calls"]]
-        out.append(nm)
-    return out
-
-
-def _try_json(s):
-    try:
-        return json.loads(s) if isinstance(s, str) else s
-    except Exception:
-        return str(s)[:ARGS_CAP]
+            args = _clamp_args(r.get("arguments", {}) if isinstance(r.get("arguments"), dict) else {})
+            call = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
+            thought = _clean(r.get("thought", ""), MSG_CAP)
+            body = (thought + "\n" if thought else "") + f"<tool_call>{call}</tool_call>"
+            parts.append(f"<|im_start|>assistant\n{body}<|im_end|>")
+        elif role == "assistant":
+            parts.append(f"<|im_start|>assistant\n{_clean(r.get('text',''), MSG_CAP)}<|im_end|>")
+    return "\n".join(parts)
 
 
 def approved_ids():
@@ -184,19 +156,19 @@ def main():
         rep_findings = (run.get("report") or {}).get("findings") or []
         if not any(finding_id(f) in approved for f in rep_findings):
             continue
-        sm = sanitize_run(run.get("messages") or [])
-        if sm is None:
-            print(f"  skip {os.path.basename(path)}: anomalous trajectory (unknown tool / unbalanced tags)")
+        typed = run.get("typed")
+        if not typed:                      # pre-typed-format run → skip (no re-parsing legacy text)
+            print(f"  skip {os.path.basename(path)}: no typed trajectory")
             continue
-        key = hashlib.sha1(json.dumps(run.get("messages"), sort_keys=True).encode()).hexdigest()
+        key = hashlib.sha1(json.dumps(typed, sort_keys=True).encode()).hexdigest()
         if key in seen:
             continue
         seen.add(key)
-        try:
-            text = render({"messages": sm})
-            positives.append({"text": text})
-        except Exception as e:
-            print(f"  skip {os.path.basename(path)}: {e}")
+        text = render_typed(typed)
+        if text is None:
+            print(f"  skip {os.path.basename(path)}: unknown tool in trajectory")
+            continue
+        positives.append({"text": text})
 
     if len(positives) < min_new:
         print(f"only {len(positives)} approved trajectories (< --min-new {min_new}) — skip retrain")

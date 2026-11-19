@@ -172,6 +172,10 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     prev_name = None
     malformed = 0
     findings = []          # write_report calls made this engagement → verified below
+    # Typed trajectory: tool calls captured as validated {tool, arguments} at the
+    # moment they are parsed — never re-parsed from text later. This is what gets
+    # persisted + trained on, so no attacker-controlled text ever forms structure.
+    typed = [{"role": "user", "text": brief}]
     for step in range(1, max_steps + 1):
         out = generate_turn(model, tok, render_prompt(messages))
         call = parse_tool_call(out)
@@ -197,12 +201,14 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
                     "into report fields)]"})
                 continue
             messages.append({"role": "assistant", "content": out})
+            typed.append({"role": "assistant", "text": out})
             print(f"[{step}] FINAL:\n{out}\n", flush=True)
             break
         name, call_args = call
         messages.append({"role": "assistant", "content": out})
         sig = (name, json.dumps(call_args, sort_keys=True))
         thought = TOOLCALL_RE.sub("", out).strip()
+        typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
         print(f"[{step}] {('· ' + thought) if thought else ''}\n    → {name}({json.dumps(call_args)})", flush=True)
         # guard 1: identical call twice in a row
         if sig == last_call:
@@ -225,6 +231,7 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             findings.append({k: call_args.get(k) for k in
                              ("title", "severity", "evidence", "remediation")})
         messages.append({"role": "tool", "content": result})
+        typed.append({"role": "tool", "content": result})
         print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
               + (" …" if result.count(chr(10)) else ""), flush=True)
         # guard 3: consecutive error-shaped tool results → the model is stuck
@@ -297,7 +304,7 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
         with open(rp, "w") as fh:
             json.dump({"target": url, "mode": mode,
                        "adapter": os.path.basename(ADAPTER) if use_adapter else "base",
-                       "messages": messages, "report": report}, fh, ensure_ascii=False)
+                       "typed": typed, "report": report}, fh, ensure_ascii=False)
         print(f"Run saved → {rp}", flush=True)
     except Exception as e:
         print(f"[run not saved: {e}]", flush=True)

@@ -700,8 +700,14 @@ a new adapter is promoted only if it doesn't regress.
   `feedback/decisions.jsonl`. The agent **cannot** self-approve. **Only approved
   outcomes become positive training signal.**
 - [x] Training example generator — `build_feedback_dataset.py`: renders approved
-  engagements to MLX ChatML, **mixed with the full base set** and capped at
-  `MAX_FEEDBACK_FRAC` (anti-collapse); refuses if fewer than `--min-new` approvals
+  engagements to MLX ChatML from the **typed trajectory** `loop.py` persists
+  (tool calls captured as validated `{tool, arguments}` at parse time, never
+  re-parsed from text). `render_typed` constructs the only `<tool_call>` from a
+  registry-checked name + a recursively control-token-stripped args dict; all
+  attacker-controlled text (thought/tool/user) lands in content positions,
+  stripped of every delimiter — so no attacker bytes can form ChatML structure.
+  **Mixed with the full base set**, capped at `MAX_FEEDBACK_FRAC` (anti-collapse);
+  refuses below `--min-new` approvals
 - [x] Retrain trigger + versioning — `phase8_feedback.sh`: retrains `pentest-lora-v{N+1}`
 - [x] Eval gate — planning eval current vs candidate; promotes (writes `CURRENT`,
   which `loop.py` reads) **only if it doesn't regress**, else discards
