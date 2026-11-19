@@ -317,12 +317,14 @@ def h_run_exploit(args, ctx):
 
     if method == "sqlmap":
         import runner
+        # Only the target URL is taken from the model, and only when it resolves
+        # to the scoped host. sqlmap then runs a FIXED safe profile — no
+        # model-supplied flags reach it (no target-selector or exec flags).
         toks = _URL_TOKEN.findall(payload)
         url = ctx.scope_url(toks[0].rstrip(".,);'\"")) if toks else ctx.scope_url(target)
         if url is None:
             return f"[refused: sqlmap target URL is outside scope ({ctx.target_host}) or missing]"
-        opts = [t for t in payload.split() if t.startswith("-") and _URL_TOKEN.match(t) is None]
-        return runner.sqlmap(url, opts, timeout=max(ctx.timeout, 600))
+        return runner.sqlmap(url, timeout=max(ctx.timeout, 600))
 
     if method == "metasploit":
         import runner
@@ -332,10 +334,11 @@ def h_run_exploit(args, ctx):
             rport = urllib.parse.urlparse(target).port
         except ValueError:
             rport = None
-        # extra `set KEY VALUE` pairs, minus the ones we force (RHOSTS/RPORT)
+        # Only allowlisted, non-target-bearing option keys are forwarded; RHOSTS
+        # is forced to the scoped host. runner re-checks the allowlist + values.
         opts = {}
         for k, v in re.findall(r"\bset\s+(\w+)\s+(\S+)", payload):
-            if k.upper() not in ("RHOSTS", "RHOST", "RPORT"):
+            if k.upper() in {o.upper() for o in runner.MSF_OPT_ALLOW}:
                 opts[k] = v
         return runner.metasploit(module, ctx.target_host, rport, opts, timeout=max(ctx.timeout, 600))
 

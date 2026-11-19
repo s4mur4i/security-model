@@ -42,10 +42,19 @@ DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
 # Network scoping (DOCKER_NETWORK) is what confines where the tool can reach.
 HARDEN = ["--rm", "--pids-limit", "512", "--memory", "2g", "--cpus", "2"]
 
-# sqlmap options we refuse to auto-run (host/target code exec, file write, eval).
-SQLMAP_DENY = ("--os-shell", "--os-cmd", "--os-pwn", "--os-smbrelay", "--os-bof",
-               "--sql-shell", "--sql-query", "--eval", "--file-write", "--file-dest",
-               "--file-read", "--priv-esc", "--reg-add", "--reg-del")
+# sqlmap runs a FIXED, safe enumeration profile — no model-supplied flags. A
+# denylist is unwinnable here: sqlmap resolves optparse prefix abbreviations
+# (--os-sh -> --os-shell) and has many exec/file/target-selector flags. So the
+# model only ever chooses the (scope-validated) target URL; everything else is
+# this constant. Deeper sqlmap usage is an operator action.
+SQLMAP_SAFE_PROFILE = ["--batch", "--disable-coloring", "--technique=BEUSTQ",
+                       "--level=1", "--risk=1", "--threads=4", "--dbs"]
+
+# metasploit: only these option KEYS may be set from the model. None of them
+# redirect the connection target (RHOSTS/RPORT are forced by us); connection/
+# pivot/listener options (PROXIES, SRVHOST, URIPATH, VHOST, RHOST, …) are refused.
+MSF_OPT_ALLOW = {"TARGETURI", "SSL", "THREADS", "VERBOSE", "CONNECTTIMEOUT",
+                 "HttpUsername", "HttpPassword", "HttpClientTimeout"}
 _MODULE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_/]*$")
 _SETVAL_RE = re.compile(r"^[A-Za-z0-9_.:/+=-]+$")
 # RHOSTS must be ONE host literal — no '/' (CIDR), no space/comma (list/range).
@@ -85,16 +94,11 @@ def run_in_container(image, argv, timeout=300, network=None, extra=None):
 # --------------------------------------------------------------------------
 # Tool wrappers. Each takes already-scope-validated inputs from dispatch.
 # --------------------------------------------------------------------------
-def sqlmap(url, opts=None, timeout=600):
-    """Run sqlmap against an in-scope URL. `opts` are extra flags (validated);
-    dangerous RCE/file flags are refused."""
-    opts = opts or []
-    for o in opts:
-        tok = o.split("=", 1)[0]
-        if tok in SQLMAP_DENY:
-            return (f"[sqlmap: option '{tok}' is disabled in the autonomous runner "
-                    f"(unattended host/target code exec). Run it manually if authorized.]")
-    argv = ["-u", url, "--batch", "--disable-coloring"] + list(opts)
+def sqlmap(url, timeout=600):
+    """Run sqlmap against an in-scope URL with the FIXED safe profile. No
+    model-supplied flags — the only attacker-influenced input is `url`, and the
+    caller (dispatch) has already validated it against scope."""
+    argv = ["-u", url] + SQLMAP_SAFE_PROFILE
     return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout)
 
 
@@ -112,8 +116,11 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
             return f"[metasploit: invalid RPORT '{rport}']"
         script.append(f"set RPORT {rport}")
     for k, v in (options or {}).items():
-        if not _MODULE_RE.match(str(k)) or not _SETVAL_RE.match(str(v)):
-            return f"[metasploit: invalid option {k}={v}]"
+        if str(k).upper() not in {o.upper() for o in MSF_OPT_ALLOW}:
+            return (f"[metasploit: option '{k}' not allowed (only non-target tuning "
+                    f"options may be set: {sorted(MSF_OPT_ALLOW)}). RHOSTS/RPORT are forced.]")
+        if not _SETVAL_RE.match(str(v)) or "://" in str(v):
+            return f"[metasploit: invalid value for {k}: '{v}']"
         script.append(f"set {k} {v}")
     script += ["run", "exit"]
     resource = "; ".join(script)
