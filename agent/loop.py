@@ -107,7 +107,7 @@ def load_model(use_adapter=True):
     return load(MODEL, **kw)
 
 
-def generate_turn(model, tok, prompt, max_tokens=512, temp=0.0):
+def generate_turn(model, tok, prompt, max_tokens=900, temp=0.0):
     """Generate one assistant turn, stopping as soon as the turn ends
     (<|im_end|>) or a tool call is closed (</tool_call>) — so the model never
     hallucinates its own tool_response."""
@@ -154,10 +154,27 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     last_call = None
     err_streak = same_name_streak = 0
     prev_name = None
+    malformed = 0
     for step in range(1, max_steps + 1):
         out = generate_turn(model, tok, render_prompt(messages))
         call = parse_tool_call(out)
         if call is None:
+            # An opening <tool_call> with no parseable call = a truncated/malformed
+            # call (e.g. the model stuffed a huge payload into a field and hit the
+            # token limit before </tool_call>). Don't silently treat it as the
+            # final answer — nudge the model to reissue it concisely.
+            if "<tool_call>" in out:
+                malformed += 1
+                print(f"[{step}] (malformed/truncated tool call — asking to reissue)", flush=True)
+                if malformed >= 2:
+                    print("    (repeated malformed calls — stopping)", flush=True)
+                    break
+                messages.append({"role": "assistant", "content": TOOLCALL_RE.sub("", out).strip()})
+                messages.append({"role": "tool", "content":
+                    "[your last tool call was malformed or too long — reissue it as a single "
+                    "compact <tool_call> with short argument values (do not paste long payloads "
+                    "into report fields)]"})
+                continue
             messages.append({"role": "assistant", "content": out})
             print(f"[{step}] FINAL:\n{out}\n", flush=True)
             break
