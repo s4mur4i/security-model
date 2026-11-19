@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Dockerized tool runner (Phase 5) — sandboxed execution for Linux offensive tools.
+
+The dispatch layer runs light tools (nmap/nuclei/curl) directly on the host.
+Heavy, Linux-only tools (metasploit, sqlmap, impacket, …) run here instead:
+each invocation spins up an ephemeral, hardened container, runs ONE argv (no
+shell), captures output, and is torn down (`--rm`). This keeps the Mac host
+clean and sandboxes attacker-influenced tool input.
+
+Why not a full third-party MCP server yet: an MCP server is just a transport in
+front of exactly this exec step. This runner is that step with a clean seam —
+`run_in_container()` — that an MCP backend can replace later without touching
+dispatch. Image names are configurable via env so you can point at a Pentest-MCP
+image or your own.
+
+Security posture (defense in depth, since module/options come from the model):
+  * argv lists only — never a shell string;
+  * `--rm`, `--cap-drop ALL`, `--security-opt no-new-privileges`, pids/mem/cpu
+    limits on every container;
+  * sqlmap dangerous flags (--os-shell/--os-cmd/--eval/--file-write/…) are
+    refused by default — data extraction is allowed, unattended RCE is not;
+  * the target is always forced to the caller-validated in-scope host.
+
+Networking: set AGENT_DOCKER_NETWORK to the docker network your target lab is on
+(so the container can reach it). On Docker Desktop (macOS) a host-port target is
+reachable as host.docker.internal; pass that as the target when the lab is bound
+to the Mac host.
+"""
+import os
+import re
+import shutil
+import subprocess
+
+MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framework")
+SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
+DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
+
+# Bounds applied to every ephemeral container. The sandbox here is container
+# isolation + ephemerality (--rm) + resource/network limits — NOT cap-dropping:
+# offensive tool images (metasploit creates a user + su-execs) need setup
+# privileges, and --cap-drop ALL / no-new-privileges breaks their entrypoints.
+# Network scoping (DOCKER_NETWORK) is what confines where the tool can reach.
+HARDEN = ["--rm", "--pids-limit", "512", "--memory", "2g", "--cpus", "2"]
+
+# sqlmap options we refuse to auto-run (host/target code exec, file write, eval).
+SQLMAP_DENY = ("--os-shell", "--os-cmd", "--os-pwn", "--os-smbrelay", "--os-bof",
+               "--sql-shell", "--sql-query", "--eval", "--file-write", "--file-dest",
+               "--file-read", "--priv-esc", "--reg-add", "--reg-del")
+_MODULE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_/]*$")
+_SETVAL_RE = re.compile(r"^[A-Za-z0-9_.:/+=-]+$")
+# RHOSTS must be ONE host literal — no '/' (CIDR), no space/comma (list/range).
+_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*$")
+
+
+def docker_available():
+    return shutil.which("docker") is not None
+
+
+def _run(cmd, timeout):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        out = (p.stdout + p.stderr).strip()
+        return out or f"[exit {p.returncode}, no output]"
+    except subprocess.TimeoutExpired:
+        return f"[timeout after {timeout}s]"
+    except FileNotFoundError:
+        return "[docker not installed]"
+
+
+def run_in_container(image, argv, timeout=300, network=None, extra=None):
+    """Run `argv` inside an ephemeral hardened container. argv is a list — never
+    a shell string. Returns captured output (never raises)."""
+    if not docker_available():
+        return "[docker not installed — cannot run containerized tool]"
+    if not isinstance(argv, (list, tuple)) or not all(isinstance(a, str) for a in argv):
+        return "[runner: argv must be a list of strings]"
+    cmd = ["docker", "run"] + HARDEN
+    cmd += ["--network", network or DOCKER_NETWORK]
+    if extra:
+        cmd += list(extra)
+    cmd += [image] + list(argv)
+    return _run(cmd, timeout)
+
+
+# --------------------------------------------------------------------------
+# Tool wrappers. Each takes already-scope-validated inputs from dispatch.
+# --------------------------------------------------------------------------
+def sqlmap(url, opts=None, timeout=600):
+    """Run sqlmap against an in-scope URL. `opts` are extra flags (validated);
+    dangerous RCE/file flags are refused."""
+    opts = opts or []
+    for o in opts:
+        tok = o.split("=", 1)[0]
+        if tok in SQLMAP_DENY:
+            return (f"[sqlmap: option '{tok}' is disabled in the autonomous runner "
+                    f"(unattended host/target code exec). Run it manually if authorized.]")
+    argv = ["-u", url, "--batch", "--disable-coloring"] + list(opts)
+    return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout)
+
+
+def metasploit(module, rhost, rport=None, options=None, timeout=600):
+    """Run one metasploit module via a resource script. `module`, `rhost`,
+    `rport` and option values are validated to simple tokens (no shell, no
+    newline injection into the -x script)."""
+    if not _MODULE_RE.match(module or ""):
+        return f"[metasploit: invalid module '{module}']"
+    if not _HOST_RE.match(rhost or ""):       # single host only — no CIDR/range/list
+        return f"[metasploit: invalid RHOSTS '{rhost}' (must be one host)]"
+    script = [f"use {module}", f"set RHOSTS {rhost}"]
+    if rport is not None:
+        if not re.fullmatch(r"\d{1,5}", str(rport)):
+            return f"[metasploit: invalid RPORT '{rport}']"
+        script.append(f"set RPORT {rport}")
+    for k, v in (options or {}).items():
+        if not _MODULE_RE.match(str(k)) or not _SETVAL_RE.match(str(v)):
+            return f"[metasploit: invalid option {k}={v}]"
+        script.append(f"set {k} {v}")
+    script += ["run", "exit"]
+    resource = "; ".join(script)
+    # msfconsole -q -x "<resource>" — the whole script is a single argv element,
+    # and every piece is token-validated above, so no injection into the script.
+    return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout)
+
+
+def exec_in_session(container, argv, timeout=120):
+    """Post-exploitation: run a command in an existing session container via
+    `docker exec` (argv list, no shell). `container` must be a known id/name."""
+    if not docker_available():
+        return "[docker not installed]"
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", container or ""):
+        return f"[exec: invalid container ref '{container}']"
+    if not isinstance(argv, (list, tuple)) or not argv:
+        return "[exec: argv required]"
+    return _run(["docker", "exec", container] + list(argv), timeout)

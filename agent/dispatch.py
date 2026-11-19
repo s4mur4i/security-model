@@ -33,6 +33,9 @@ from dataclasses import dataclass, field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROMA_DIR = os.path.join(REPO_ROOT, "data/processed/rag/chroma")
+# `python -I` strips the script's own dir from sys.path; re-add it so the lazy
+# `import runner` works whether dispatch is run standalone or imported by loop.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # --------------------------------------------------------------------------
 # Strict target canonicalization. The SAME function feeds the scope gate and
@@ -311,9 +314,33 @@ def h_run_exploit(args, ctx):
         if url is None:
             return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
         return _sh(["curl", "-s", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
-    # metasploit / sqlmap / command: stubbed to a plan, executed via MCP later.
-    return f"[run_exploit: method '{method}' routes to the Dockerized tool runner " \
-           f"(not wired yet). Planned payload:\n{payload[:500]}]"
+
+    if method == "sqlmap":
+        import runner
+        toks = _URL_TOKEN.findall(payload)
+        url = ctx.scope_url(toks[0].rstrip(".,);'\"")) if toks else ctx.scope_url(target)
+        if url is None:
+            return f"[refused: sqlmap target URL is outside scope ({ctx.target_host}) or missing]"
+        opts = [t for t in payload.split() if t.startswith("-") and _URL_TOKEN.match(t) is None]
+        return runner.sqlmap(url, opts, timeout=max(ctx.timeout, 600))
+
+    if method == "metasploit":
+        import runner
+        m = re.search(r"\buse\s+(\S+)", payload)
+        module = (m.group(1) if m else payload.split()[0] if payload.split() else "")
+        try:
+            rport = urllib.parse.urlparse(target).port
+        except ValueError:
+            rport = None
+        # extra `set KEY VALUE` pairs, minus the ones we force (RHOSTS/RPORT)
+        opts = {}
+        for k, v in re.findall(r"\bset\s+(\w+)\s+(\S+)", payload):
+            if k.upper() not in ("RHOSTS", "RHOST", "RPORT"):
+                opts[k] = v
+        return runner.metasploit(module, ctx.target_host, rport, opts, timeout=max(ctx.timeout, 600))
+
+    return f"[run_exploit: unknown method '{method}' (use http|sqlmap|metasploit). " \
+           f"Recorded payload:\n{payload[:500]}]"
 
 
 def h_run_command(args, ctx):
@@ -322,8 +349,14 @@ def h_run_command(args, ctx):
     sid = args.get("session") or ""
     if sid not in ctx.sessions:
         return f"[run_command: no active session '{sid}'. Gain one via run_exploit first.]"
-    # Real session plumbing lands with the MCP tool runner; refuse arbitrary exec for now.
-    return f"[run_command: session '{sid}' exec not wired yet; command recorded: {args.get('command','')[:200]}]"
+    cmd = args.get("command") or ""
+    if not cmd.strip():
+        return "[run_command: 'command' required]"
+    # ctx.sessions[sid] is the container id/name of the compromised host. Running
+    # a shell there is the intended post-exploit action (operator already owns
+    # the box); it is still gated by active mode + a known session.
+    import runner
+    return runner.exec_in_session(ctx.sessions[sid], ["sh", "-c", cmd])
 
 
 def _cap(s, n):

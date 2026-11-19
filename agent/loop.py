@@ -58,10 +58,13 @@ def _strip(s, tokens):
 
 
 def _neutralize(s, tokens, cap=6000):
-    s = _strip(s, tokens)
+    # cap FIRST so the fixpoint strip only ever runs on a bounded string
+    # (a huge/deeply-nested payload can't make the loop expensive); truncation
+    # at a fixed boundary cannot re-form a delimiter.
+    s = s or ""
     if len(s) > cap:
         s = s[:cap] + " …[truncated]"
-    return s
+    return _strip(s, tokens)
 
 
 # --- prompt rendering (mirror of the training format, but open-ended) -------

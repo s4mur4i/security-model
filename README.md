@@ -498,8 +498,13 @@ Current runtime: `agent/dispatch.py` (tool-dispatch layer) + `agent/loop.py`
 - [x] Tool-call loop: LLM → `<tool_call>` → dispatch → `<tool_response>` → LLM —
   `agent/loop.py`, verified end-to-end against the fine-tuned adapter
 - [x] Single-tool calls verified (`python -I agent/dispatch.py <tool> <json>`)
-- [ ] Stand up MCP execution layer: Dockerized tool server(s), SecLists mounted;
-  route `run_exploit` method=metasploit/sqlmap + `run_command` sessions through it
+- [x] Dockerized tool runner — `agent/runner.py`: ephemeral hardened containers
+  (`--rm`, pids/mem/cpu limits, network-scoped), argv-only (no shell). Wired into
+  dispatch: `run_exploit` method=`sqlmap`/`metasploit` + `run_command` sessions.
+  sqlmap RCE/file flags refused by default; metasploit RHOSTS pinned to the
+  single in-scope host; images configurable via env (MSF_IMAGE/SQLMAP_IMAGE/
+  AGENT_DOCKER_NETWORK). Seam (`run_in_container`) ready for an MCP backend.
+- [ ] Mount SecLists into tool containers as a shared volume (wordlist resource)
 - [ ] Sandboxed code runner (Docker) for generated exploit code
 - [ ] Multi-tool chain against a live Vulhub lab (real target, `--active`)
 
