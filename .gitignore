@@ -28,3 +28,8 @@ feedback/reports/
 feedback/confirmed/findings.jsonl
 feedback/needs_review/findings.jsonl
 feedback/false_positives/findings.jsonl
+
+feedback/runs/
+feedback/decisions.jsonl
+data/processed/mlx_feedback/
+training/checkpoints/CURRENT

@@ -688,13 +688,26 @@ Monthly (or 500+ new examples): trigger fine-tune run
 New model version deployed → loop continues
 ```
 
-- [ ] Write feedback collector: saves agent run + outcome to `feedback/`
-- [ ] Write training example generator: converts confirmed findings → JSONL pairs
-- [ ] Write false positive pairs: teach model what it got wrong + why
-- [ ] Write trigger script: when queue > N examples, kick off fine-tune
-- [ ] Version model checkpoints: `security-llm-v1`, `v2`, etc.
-- [ ] Track metrics: false positive rate, confirmed rate per model version
-- [ ] Write eval suite: fixed test set of known vulns in lab → check model still finds them
+Run with `make phase8` (after a human has approved findings). It is **gated on
+human/OOB trust** — only approved outcomes train the model — and **eval-gated** —
+a new adapter is promoted only if it doesn't regress.
+
+- [x] Feedback collector — every `loop.py` engagement saves its full trajectory +
+  classified report to `feedback/runs/<ts>.json`; the verifier routes findings to
+  `feedback/{confirmed,needs_review,false_positives}/`
+- [x] Trust gate (prevents self-poisoning) — `training/scripts/approve_findings.py`:
+  a human (or an OOB attestation) approves/rejects `needs_review` findings →
+  `feedback/decisions.jsonl`. The agent **cannot** self-approve. **Only approved
+  outcomes become positive training signal.**
+- [x] Training example generator — `build_feedback_dataset.py`: renders approved
+  engagements to MLX ChatML, **mixed with the full base set** and capped at
+  `MAX_FEEDBACK_FRAC` (anti-collapse); refuses if fewer than `--min-new` approvals
+- [x] Retrain trigger + versioning — `phase8_feedback.sh`: retrains `pentest-lora-v{N+1}`
+- [x] Eval gate — planning eval current vs candidate; promotes (writes `CURRENT`,
+  which `loop.py` reads) **only if it doesn't regress**, else discards
+- [ ] Negative-signal trajectories from rejected findings (teach restraint) —
+  currently rejected findings are recorded but not yet synthesized into corrections
+- [ ] Per-version metric tracking (FP rate / confirmed rate over time)
 
 **Self-improvement data format:**
 ```jsonl

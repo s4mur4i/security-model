@@ -31,7 +31,23 @@ from dispatch import AgentContext, dispatch                   # noqa: E402
 from trajectories_to_mlx import render_system                 # noqa: E402
 
 MODEL = "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
-ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora-v4")
+_CKPT = os.path.join(REPO_ROOT, "training/checkpoints")
+
+
+def _current_adapter():
+    """The promoted adapter: training/checkpoints/CURRENT names it (Phase 8 eval-
+    gate writes it on a successful promotion); default to v4."""
+    try:
+        name = open(os.path.join(_CKPT, "CURRENT")).read().strip()
+        p = os.path.join(_CKPT, name)
+        if name and os.path.isdir(p):
+            return p
+    except Exception:
+        pass
+    return os.path.join(_CKPT, "pentest-lora-v4")
+
+
+ADAPTER = _current_adapter()
 TOOLCALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
@@ -270,6 +286,21 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     if report.get("_report_path"):
         print(f"\nReport → {report['_report_path']}", flush=True)
     print(f"Raw findings → {ctx.report_path}", flush=True)
+
+    # Phase 8: persist the full engagement (trajectory + classified report) so the
+    # self-improving loop can build training pairs from verified outcomes.
+    try:
+        import time as _t
+        rundir = os.path.join(REPO_ROOT, "feedback/runs")
+        os.makedirs(rundir, exist_ok=True)
+        rp = os.path.join(rundir, _t.strftime("%Y%m%d-%H%M%S") + ".json")
+        with open(rp, "w") as fh:
+            json.dump({"target": url, "mode": mode,
+                       "adapter": os.path.basename(ADAPTER) if use_adapter else "base",
+                       "messages": messages, "report": report}, fh, ensure_ascii=False)
+        print(f"Run saved → {rp}", flush=True)
+    except Exception as e:
+        print(f"[run not saved: {e}]", flush=True)
     return messages
 
 
