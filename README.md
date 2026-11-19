@@ -195,7 +195,14 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
   pre-pulls the agent's runner images (metasploit, sqlmap, alpine — names from
   `agent/runner.py`) so Phase 5 never blocks on a download. `AGENT_SKIP_IMAGE_PULL=1` to skip
 - [x] Extended Mac tools auto-installed by `make phase0` (sqlmap, ffuf, gobuster, amass, feroxbuster, rustscan) — brew-installs any missing (idempotent; `INSTALL_TOOLS=0` to skip). Their docs feed Phase 1
-- [ ] *(optional)* full offensive toolchain — **not installed natively**; see the [Recommended toolchain](#recommended-toolchain-by-category) table. Most are Linux-only and run through Dockerized MCP in Phase 5, not on the Mac host
+- [x] Full offensive toolchain — **19 verified Docker images** pre-pulled by `make phase0`
+  (registry in `agent/runner.py` `TOOL_IMAGES`; set `AGENT_SKIP_TOOLCHAIN_PULL=1` to skip the
+  multi-GB set). Covers recon (masscan, theHarvester, dnstwist), web (whatweb, nikto), AD/exploit
+  (impacket, netexec, hydra), cloud/SAST (trivy, prowler, checkov, syft, grype, semgrep, gitleaks,
+  trufflehog), OSINT (phoneinfoga, sherlock), yara. Driven headless via `runner.run_in_container`.
+  Excluded by design: GUI (Maltego/BloodHound), interactive RE (Ghidra/radare2/IDA/Frida/angr),
+  GPU (hashcat), interactive forensics (Volatility/binwalk), routersploit (no stable image).
+  *(Wiring each as a first-class agent tool — schema + dispatch branch — is follow-up.)*
 - [x] Verify GPU access: MPS True (torch 2.14.1)
   ```bash
   # macOS Apple Silicon (MPS)
@@ -228,7 +235,8 @@ Everything lands in `data/raw/` (gitignored); `data/raw/MANIFEST.txt` lists sour
 - [x] CVE PoC repos (trickest/cve) → `data/raw/exploits/trickest-cve`
 - [x] **CISA KEV** catalog — actively-exploited flag, single JSON, no token → `data/raw/cve/kev/` (feeds `exploitation.known_exploited` + `ransomware` in Phase 1.5)
 - [x] **EPSS** scores — exploit-probability per CVE, FIRST.org gz CSV → `data/raw/cve/epss/` (adds the `epss` field in Phase 1.5)
-- [ ] *(optional)* aggregated HF datasets (exploit-db, cve↔cwe) — **evaluate NVD overlap first**
+- [x] *(evaluated — skip)* aggregated HF datasets — **~100% redundant** with our store
+  (see [Additional datasets](#additional-datasets-evaluated) for the overlap analysis)
 
 #### Tool Documentation
 - [x] nmap man page + local NSE scripts → `data/raw/tools/nmap/`
@@ -738,18 +746,31 @@ installs; most tools here are Linux-only).
 **Docker mega-toolchains** (alternative to per-tool installs): T3MP3ST, Ghostwire,
 pwndocker.
 
-### Additional datasets (optional enrichment)
+### Additional datasets (evaluated)
 
-Beyond the Phase 1 sources, these could feed the Phase 1.5 CVE store or add
-training signal — evaluate for overlap before ingesting:
+Overlap measured against our store: **402,626 CVEs — 85% with CWE, 32% with an
+exploit link (24,946 ExploitDB), EPSS on 99.95%, nuclei on 4,754, KEV 1,782.**
+Verdict: **skip all** — the obvious HF sets are fully redundant, and the
+complementary ones add narrow fields at a high join cost for a web-app agent.
 
-- Exploit-DB packaged on Hugging Face (`darkknight25/Exploit_Database_Dataset`)
-- `stasvinokur/cve-and-cwe-dataset-1999-2025` (CVE↔CWE)
-- Secure Chain Open Dataset (~270K vulns / ~260K exploits)
-- OSSVul (NVD + GitHub commits/PRs), BinPool (binary CVEs), CyberAlert-25
+| Dataset | Size | Overlap vs our store | Verdict |
+|---|---|---|---|
+| `stasvinokur/cve-and-cwe-dataset-1999-2025` | ~281K | **~100%** — it *is* NVD CVE↔CWE; we already take CWE from NVD (85% covered) | **skip** (zero new signal) |
+| `darkknight25/Exploit_Database_Dataset` | ExploitDB repack | **~100%** — same upstream as our `files_exploits.csv` (24,946 linked) | **skip** (duplicate) |
+| Secure Chain Open Dataset | ~270K vuln / ~260K exploit | partial — adds package dependency/exploit graph, different schema | low ROI — heavy join, supply-chain-specific |
+| OSSVul (NVD + GitHub commits/PRs) | — | marginal — fix-commit/PR links; we already capture `patch_refs` from NVD refs | marginal |
+| BinPool (binary CVEs) | — | out of domain — binary-level, not web-app pentest | **skip** |
+| CyberAlert-25 | — | alert feed, not CVE enrichment | **skip** |
 
-**Phase 1 gaps worth closing** (high-signal, noted in Phase 1.5 schema): CISA
-**KEV** (actively-exploited flag) and **EPSS** (exploit-probability score).
+**Why skip:** our NVD + GHSA + ExploitDB + trickest + nuclei + KEV + EPSS join
+already covers identification, exploitation, detection, remediation and
+prioritization. Ingesting Secure Chain / OSSVul would mean fetching GBs, parsing
+a new schema, joining by CVE id, extending `enrich_cve.py`, then re-enriching all
+402K records + rebuilding corpus/index — roughly a day's work for a few niche
+fields. Revisit only if the agent's scope expands to supply-chain / binary CVEs.
+
+**Already closed** (were the real gaps): CISA **KEV** (actively-exploited) and
+**EPSS** (exploit-probability) — both ingested in Phase 1 and joined in Phase 1.5.
 
 ---
 

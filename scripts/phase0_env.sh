@@ -63,16 +63,22 @@ fi
 # Pre-pull the agent's tool-runner images so Phase 5 never blocks on a multi-GB
 # download mid-engagement. Image names come from agent/runner.py (single source
 # of truth). Set AGENT_SKIP_IMAGE_PULL=1 to skip (CI / offline / slow link).
+# Core runner images are always pulled; the broader toolchain (recon/web/AD/
+# cloud/SAST tool containers) is pulled too unless AGENT_SKIP_TOOLCHAIN_PULL=1.
+# The toolchain set is many GB total — skip it on a slow link and Phase 5 will
+# pull each on first use.
 pull_agent_images() {
-    local imgs img
-    imgs=$("$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import runner; print(runner.MSF_IMAGE); print(runner.SQLMAP_IMAGE); print('alpine')" 2>/dev/null)
+    local imgs img inc="True"
+    [ "${AGENT_SKIP_TOOLCHAIN_PULL:-0}" = "1" ] && inc="False"
+    imgs=$("$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import runner; print('\n'.join(runner.prepull_images(include_toolchain=$inc)))" 2>/dev/null)
     [ -z "$imgs" ] && { warn "could not read runner image list — skipping pre-pull"; return; }
+    [ "$inc" = "False" ] && info "AGENT_SKIP_TOOLCHAIN_PULL=1 — pulling core images only."
     while IFS= read -r img; do
         [ -z "$img" ] && continue
         if docker image inspect "$img" &>/dev/null; then
             log "image present: $img"
         else
-            info "docker pull $img (one-time; metasploit image is large)..."
+            info "docker pull $img ..."
             docker pull "$img" || warn "pull failed for $img (continuing; Phase 5 will pull on first use)"
         fi
     done <<< "$imgs"

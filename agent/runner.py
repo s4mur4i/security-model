@@ -35,6 +35,57 @@ MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framewor
 SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
 DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
 
+# Core images the runner already drives (pulled by default in Phase 0).
+CORE_IMAGES = [MSF_IMAGE, SQLMAP_IMAGE, "alpine"]
+
+# Verified Docker images for the recommended toolchain (each manifest-checked as
+# pullable). These are the headless, CLI-automatable tools an agent can drive;
+# Phase 0 pre-pulls them so Phase 5 never blocks on a download. Wiring each as a
+# first-class agent tool (schema + dispatch branch) is follow-up work — the
+# images being local is the prerequisite.
+TOOL_IMAGES = {
+    # recon / OSINT
+    "masscan":     "ilyaglow/masscan",
+    "theharvester": "secsi/theharvester",
+    "dnstwist":    "elceef/dnstwist",
+    "phoneinfoga": "sundowndev/phoneinfoga",
+    "sherlock":    "theyahya/sherlock",
+    # web
+    "whatweb":     "secsi/whatweb",
+    "nikto":       "ghcr.io/sullo/nikto",
+    # exploitation / AD / passwords
+    "impacket":    "rflathers/impacket",
+    "netexec":     "parrotsec/netexec",
+    "hydra":       "vanhauser/hydra",
+    # cloud / container / supply-chain / SAST
+    "trivy":       "aquasec/trivy",
+    "prowler":     "toniblyx/prowler",
+    "checkov":     "bridgecrew/checkov",
+    "syft":        "anchore/syft",
+    "grype":       "anchore/grype",
+    "semgrep":     "semgrep/semgrep",
+    "gitleaks":    "zricethezav/gitleaks",
+    "trufflehog":  "trufflesecurity/trufflehog",
+    "yara":        "blacktop/yara",
+}
+# Deliberately NOT containerized for the agent (reason): routersploit (no stable
+# maintained image); ghidra/radare2/cutter/ida/frida/angr (interactive RE, not
+# headless); maltego/bloodhound (GUI apps); hashcat (GPU passthrough, impractical
+# on Mac); volatility3/binwalk (interactive forensics). Add later per engagement.
+
+
+def prepull_images(include_toolchain=True):
+    """Image list Phase 0 pre-pulls: core always, toolchain optionally."""
+    imgs = list(CORE_IMAGES)
+    if include_toolchain:
+        imgs += list(TOOL_IMAGES.values())
+    # de-dup, preserve order
+    seen, out = set(), []
+    for i in imgs:
+        if i not in seen:
+            seen.add(i); out.append(i)
+    return out
+
 # Bounds applied to every ephemeral container. The sandbox here is container
 # isolation + ephemerality (--rm) + resource/network limits — NOT cap-dropping:
 # offensive tool images (metasploit creates a user + su-execs) need setup
