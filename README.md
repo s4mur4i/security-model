@@ -105,21 +105,27 @@ model/
 │   │   └── exploits/            ← PoC code, metasploit modules
 │   ├── processed/
 │   │   ├── cve/<year>/          ← enriched per-CVE store (Phase 1.5) — backbone
-│   │   ├── rag/                 ← retrieval corpus (jsonl: id, text, metadata)
-│   │   ├── trajectories/        ← fine-tune agent trajectories (jsonl)
+│   │   ├── rag/                 ← retrieval corpora + index (Phase 4)
+│   │   │   ├── cve_corpus.jsonl        ← ~402K CVE retrieval docs
+│   │   │   ├── knowledge_corpus.jsonl  ← ~31K technique/tool/guide docs
+│   │   │   └── chroma/                 ← persistent ChromaDB (collections: cve, knowledge)
+│   │   ├── trajectories/        ← fine-tune agent trajectories (synthetic.jsonl, live.jsonl)
 │   │   └── *.jsonl              ← legacy flat per-source sets (knowledge converters)
 │   └── embeddings/              ← pre-computed vectors for RAG
 │
 ├── training/
 │   ├── configs/                 ← axolotl YAML configs
-│   ├── scripts/                 ← data prep, training launch scripts
+│   ├── scripts/
+│   │   ├── trajectory_schema.py        ← agent tool surface + system prompt + validate
+│   │   ├── gen_trajectories.py         ← synthetic grounded trajectories (Vulhub + CVE)
+│   │   └── gen_trajectories_vulhub.py  ← gold live trajectories (real tools, Docker)
 │   └── checkpoints/             ← model weights (gitignored)
 │
 ├── rag/
-│   ├── build_corpus.py          ← enriched store + docs → data/processed/rag/
-│   ├── build_index.py           ← embed corpus → vectordb/
-│   ├── vectordb/                ← ChromaDB persistent storage
-│   └── indexer/                 ← scripts to embed + index data
+│   ├── build_corpus.py           ← enriched CVE store → cve_corpus.jsonl
+│   ├── build_knowledge_corpus.py ← tools/techniques/guides → knowledge_corpus.jsonl
+│   ├── build_index.py            ← embed corpora → chroma/ (build | query | stats)
+│   └── indexer/                  ← (reserved) extra embed/index helpers
 │
 ├── agent/
 │   ├── tools/                   ← tool definitions (nmap, nuclei, httpx...)
@@ -331,10 +337,20 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
 > planning, prioritization — in ReAct / function-calling format. Facts come from
 > RAG at inference, not weights.
 
-- [ ] Trajectory dataset → `data/processed/trajectories/*.jsonl` (multi-turn tool-use traces)
-  - [ ] `training/scripts/gen_trajectories.py` — synthesize traces from the enriched CVE store (service→CVE→exploit→fix segments)
-  - [ ] `training/scripts/gen_trajectories_vulhub.py` — **real** traces: drive `agent/` tools (via MCP) against Vulhub lab containers, capture the loop. Grounded > synthetic
-  - [ ] Quality filter + dedup trajectories (a few thousand correct traces beats bulk)
+- [x] Trajectory schema → `training/scripts/trajectory_schema.py` — shared agent tool
+  surface (function-calling: recon_http, port_scan, web_enum, **cve_lookup**,
+  **knowledge_lookup**, run_exploit, run_command, write_report), the 6-phase system
+  prompt, ChatML message builders, and a structural `validate()`.
+- [x] Trajectory dataset → `data/processed/trajectories/*.jsonl` (multi-turn tool-use traces)
+  - [x] `training/scripts/gen_trajectories.py` — **synthetic, grounded**: joins each
+    Vulhub lab (real exploit payload + ports) with its enriched CVE record and emits a
+    full 6-phase episode; tool outputs templated from real data, the analysis turn
+    returns the same intel the RAG index would. **332 episodes, 264 CVE-grounded, no Docker.**
+  - [x] `training/scripts/gen_trajectories_vulhub.py` — **gold, live**: `docker compose up`
+    each lab, runs real nmap/nuclei/curl + the real RAG index for the analysis turn,
+    tears down. Opt-in (`--run`); plan-only by default. Grounded > synthetic.
+  - [x] Quality filter: every trajectory passes `validate()` before write; ids deduped.
+  - [ ] Convert trajectories → MLX chat format and run the LoRA fine-tune (command below)
 - [ ] Write axolotl config: `training/configs/security-7b-qlora.yaml`
 - [ ] Test run: 100 steps on small batch, verify loss drops
 - [ ] Full training run (~10-20 hours on 2x A100 for 7B)
@@ -400,15 +416,32 @@ RAG is the agent's **knowledge layer** (see [Agent Architecture](#agent-architec
 Built in two stages: **corpus** (`rag/build_corpus.py`) renders sources into
 retrieval docs with metadata; **index** (`rag/build_index.py`) embeds them.
 
+Run the whole phase with `make phase4` (builds both corpora, then embeds both
+collections). Each step is idempotent — `FORCE=1` rebuilds.
+
 - [x] Corpus builder: enriched CVE store → `data/processed/rag/cve_corpus.jsonl`
-  (self-contained text + metadata: cvss, severity, kev, epss, cwes, ecosystems,
-  has_exploit, has_detection) — `rag/build_corpus.py`
-- [ ] Corpus builder: knowledge sources (tool docs, nuclei, books, MITRE) → `rag/*_corpus.jsonl`
-- [ ] Index: embed corpus into ChromaDB, metadata preserved for filtering
-- [ ] Retrieval function: query → top-K; **filterable by KEV/EPSS/severity/ecosystem** for loop-phase 3 prioritization
-- [ ] Test retrieval: "Apache Log4j RCE 2021" → CVE-2021-44228; "actively exploited critical in maven" → KEV-filtered hits
-- [ ] Integrate into agent context injection (loop phase 3)
+  (~402K docs; self-contained text + metadata: cvss, severity, kev, epss, cwes,
+  ecosystems, has_exploit, has_detection) — `rag/build_corpus.py`
+- [x] Corpus builder: knowledge sources → `data/processed/rag/knowledge_corpus.jsonl`
+  (~31K docs — MITRE ATT&CK techniques, nuclei detections, metasploit modules,
+  nmap NSE, testing guides; CVE ids cross-linked in metadata) — `rag/build_knowledge_corpus.py`
+- [x] Index: embed both corpora into one persistent ChromaDB (collections `cve`
+  + `knowledge`), metadata flattened for filtering — `rag/build_index.py build`
+- [x] Retrieval function: `rag/build_index.py query` → top-K; **filterable by
+  KEV/min-CVSS/severity/year**; `stats` for coverage. Model `all-MiniLM-L6-v2`, cosine.
+- [ ] Integrate into agent context injection (loop phase 3) — the `cve_lookup` /
+  `knowledge_lookup` tools in `trajectory_schema.py` are the call surface
 - [ ] Periodic re-index cron (NVD/KEV/EPSS update daily)
+
+```bash
+# after `make phase4` (or the two build_index calls), smoke-test retrieval:
+.venv/bin/python -I rag/build_index.py query data/processed/rag/chroma "log4j rce 2021" --k 3
+.venv/bin/python -I rag/build_index.py query data/processed/rag/chroma \
+    "actively exploited critical rce" --kev --min-cvss 9
+.venv/bin/python -I rag/build_index.py query data/processed/rag/chroma \
+    "ognl injection struts" --collection knowledge      # metasploit/nuclei/guides
+.venv/bin/python -I rag/build_index.py stats data/processed/rag/chroma
+```
 
 ```python
 # rag/indexer/embed_cves.py skeleton
