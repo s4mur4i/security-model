@@ -169,7 +169,11 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
                 if malformed >= 2:
                     print("    (repeated malformed calls — stopping)", flush=True)
                     break
-                messages.append({"role": "assistant", "content": TOOLCALL_RE.sub("", out).strip()})
+                # the malformed call is UNCLOSED, so TOOLCALL_RE (closed pairs)
+                # won't remove it — strip the bare delimiters too so a dangling
+                # '<tool_call>' can't corrupt the re-rendered ChatML structure
+                salvaged = _strip(TOOLCALL_RE.sub("", out), ("<tool_call>", "</tool_call>"))
+                messages.append({"role": "assistant", "content": salvaged.strip()})
                 messages.append({"role": "tool", "content":
                     "[your last tool call was malformed or too long — reissue it as a single "
                     "compact <tool_call> with short argument values (do not paste long payloads "
