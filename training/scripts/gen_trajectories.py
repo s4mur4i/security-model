@@ -156,6 +156,25 @@ def build(lab, repo):
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
 
+    # 2b. containerized tool (run_tool) — deterministically vary across the
+    # scoped web-appropriate tools so the model learns to call them.
+    tool = ["whatweb", "nikto", "masscan"][sum(map(ord, slug)) % 3]
+    if tool == "whatweb":
+        t_thought = "Fingerprint the web stack in detail with whatweb."
+        t_args = {"tool": "whatweb", "target": url}
+        t_out = f"{url} [200 OK] HTTPServer[{server}], Title[{product}], X-Powered-By[{product}]"
+    elif tool == "nikto":
+        t_thought = "Scan the web server for known issues with nikto."
+        t_args = {"tool": "nikto", "target": url}
+        t_out = (f"+ Server: {server}\n+ /: headers may expose the version\n"
+                 f"+ {product}: version may be vulnerable (see {cve or 'advisories'})")
+    else:
+        t_thought = "Sweep ports quickly with masscan to confirm exposure."
+        t_args = {"tool": "masscan", "target": TARGET_HOST}
+        t_out = f"Discovered open port {port}/tcp on {TARGET_HOST} (timestamp)"
+    msgs.append(assistant_call(t_thought, "run_tool", t_args, "c2b"))
+    msgs.append(tool_result("c2b", t_out))
+
     # 3. enum
     phases.append("enum")
     nuclei_id = None
