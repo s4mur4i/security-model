@@ -21,8 +21,10 @@ Run one tool by hand (no model needed) to test:
   python -I agent/dispatch.py cve_lookup '{"query":"log4shell jndi"}'
   python -I agent/dispatch.py port_scan '{"host":"127.0.0.1","ports":"80"}' --target 127.0.0.1
 """
+import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,6 +33,42 @@ from dataclasses import dataclass, field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROMA_DIR = os.path.join(REPO_ROOT, "data/processed/rag/chroma")
+
+# --------------------------------------------------------------------------
+# Strict target canonicalization. The SAME function feeds the scope gate and
+# the tool argv, so a value that passes the gate is byte-for-byte what the tool
+# receives — no validator/consumer differential. Rejects CIDR, ranges, lists,
+# ports-as-host, paths, credentials, whitespace: anything that would let one
+# "in-scope" string expand to several hosts (e.g. 10.0.0.1/24, 10.0.0.1-50,
+# "a,b", a@b). Our authorized scope is exactly one host.
+# --------------------------------------------------------------------------
+_HOSTLABEL = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_OCTET_RANGE = re.compile(r"^\d+-\d+$")
+_URL_TOKEN = re.compile(r"https?://[^\s'\"<>]+")
+
+
+def canonical_host(value):
+    """Return the canonical single-host string, or None if `value` is not a
+    strict single IP/hostname literal."""
+    v = (value or "").strip().rstrip(".")
+    if not v or any(c in v for c in " \t\r\n,/\\%?#@"):
+        return None
+    # one optional :port — strip it (rejects IPv6-with-colons too, which we
+    # don't target; add explicit IPv6 handling later if needed)
+    if v.count(":") == 1:
+        v = v.split(":", 1)[0]
+    elif ":" in v:
+        return None
+    try:
+        return str(ipaddress.ip_address(v))        # canonical IP form
+    except ValueError:
+        pass
+    labels = v.split(".")
+    if not all(_HOSTLABEL.match(lb) for lb in labels):
+        return None
+    if any(_OCTET_RANGE.match(lb) for lb in labels):  # nmap octet range 1-50
+        return None
+    return v.lower()
 
 
 # --------------------------------------------------------------------------
@@ -97,16 +135,35 @@ class AgentContext:
         if self.retriever is None:
             self.retriever = Retriever(self.chroma_dir)
 
-    def in_scope(self, target: str) -> bool:
-        """True if a URL/host argument refers to the authorized host."""
-        if not self.target_host:
-            return False
-        host = target
-        if "://" in target:
-            host = urllib.parse.urlparse(target).hostname or ""
-        else:
-            host = target.split(":", 1)[0].split("/", 1)[0]
-        return host == self.target_host
+    def scope_host(self, value: str):
+        """Return the canonical host if `value` is the single authorized host,
+        else None. Callers MUST pass the returned value to the tool (not the raw
+        input) so the gate and the sink can never diverge."""
+        want = canonical_host(self.target_host)
+        got = canonical_host(value)
+        if want is None or got is None or got != want:
+            return None
+        return got
+
+    def scope_url(self, value: str):
+        """Return a rebuilt, in-scope http(s) URL (canonical host, creds dropped)
+        or None. Validates the URL's OWN host — not a separate 'target' arg — so
+        a payload can't point somewhere off-scope (SSRF)."""
+        try:
+            u = urllib.parse.urlparse(value.strip())
+        except Exception:
+            return None
+        if u.scheme not in ("http", "https") or not u.hostname:
+            return None
+        host = self.scope_host(u.hostname)
+        if host is None:
+            return None
+        try:
+            port = u.port
+        except ValueError:
+            return None
+        netloc = host + (f":{port}" if port else "")
+        return urllib.parse.urlunparse((u.scheme, netloc, u.path, u.params, u.query, u.fragment))
 
 
 # --------------------------------------------------------------------------
@@ -181,9 +238,9 @@ def _fmt_hits(res, kind):
 
 
 def h_recon_http(args, ctx):
-    url = (args.get("url") or "").strip()
-    if not ctx.in_scope(url):
-        return f"[refused: {url} is outside the authorized scope ({ctx.target_host})]"
+    url = ctx.scope_url(args.get("url") or "")
+    if url is None:
+        return f"[refused: url outside the authorized scope ({ctx.target_host}) or malformed]"
     tool = _recon_httpx_path()
     if tool and tool.endswith("curl"):
         return _sh([tool, "-sI", "-m", "15", url], timeout=20)
@@ -193,43 +250,67 @@ def h_recon_http(args, ctx):
     return "[no httpx/curl available for recon]"
 
 
+def _valid_ports(spec):
+    """Allow only nmap port specs made of digits, commas and hyphens (port
+    ranges), not host/shell metacharacters. Returns the spec or None."""
+    s = str(spec).strip()
+    return s if re.fullmatch(r"[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*", s) else None
+
+
 def h_port_scan(args, ctx):
-    host = (args.get("host") or "").strip()
-    if not ctx.in_scope(host):
-        return f"[refused: {host} is outside the authorized scope ({ctx.target_host})]"
+    host = ctx.scope_host(args.get("host") or "")   # canonical single host
+    if host is None:
+        return f"[refused: host outside the authorized scope ({ctx.target_host}) or not a single host]"
     ports = args.get("ports") or "top"
     cmd = ["nmap", "-sV", "-Pn"]
-    cmd += ["-F"] if ports == "top" else ["-p", str(ports)]
-    cmd += [host]
+    if ports == "top":
+        cmd += ["-F"]
+    else:
+        ps = _valid_ports(ports)
+        if ps is None:
+            return f"[refused: invalid port spec '{ports}']"
+        cmd += ["-p", ps]
+    cmd += [host]                                   # same canonical value as the gate
     return _sh(cmd, timeout=ctx.timeout)
 
 
 def h_web_enum(args, ctx):
-    url = (args.get("url") or "").strip()
-    if not ctx.in_scope(url):
-        return f"[refused: {url} is outside the authorized scope ({ctx.target_host})]"
+    url = ctx.scope_url(args.get("url") or "")
+    if url is None:
+        return f"[refused: url outside the authorized scope ({ctx.target_host}) or malformed]"
     cmd = ["nuclei", "-u", url, "-silent"]
     if args.get("nuclei_id"):
-        cmd += ["-id", str(args["nuclei_id"])]
+        nid = str(args["nuclei_id"])
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", nid):
+            return f"[refused: invalid nuclei_id '{nid}']"
+        cmd += ["-id", nid]
     return _sh(cmd, timeout=ctx.timeout)
 
 
 def h_run_exploit(args, ctx):
-    target = (args.get("target") or "").strip()
     if ctx.mode != "active":
         return "[refused: exploitation disabled — ctx.mode is 'safe'. " \
                "Enumerate and analyze first; enable active mode to exploit.]"
-    if not ctx.in_scope(target):
-        return f"[refused: {target} is outside the authorized scope ({ctx.target_host})]"
+    # The `target` arg is the schema-required anchor; require it in scope too.
+    target = args.get("target") or ""
+    if ctx.scope_url(target) is None and ctx.scope_host(target) is None:
+        return f"[refused: target '{target}' is outside the authorized scope ({ctx.target_host})]"
     method = (args.get("method") or "").lower()
     payload = args.get("payload") or ""
     if method == "http":
-        first = payload.strip().splitlines()[0].strip()
-        if first.startswith("curl "):
-            return _sh(["bash", "-lc", first], timeout=ctx.timeout)
-        if first.startswith(("http://", "https://")):
-            return _sh(["curl", "-s", "-m", str(ctx.timeout), first], timeout=ctx.timeout + 5)
-        return f"[run_exploit: cannot auto-run this http payload; operator must execute:\n{payload[:500]}]"
+        # Auto-run ONLY a single well-formed, in-scope GET URL — never a shell.
+        # The URL is pulled from the payload itself and re-validated against
+        # scope, so the gate matches what actually executes (no SSRF, no
+        # command injection from the surrounding text).
+        tokens = _URL_TOKEN.findall(payload)
+        if len(tokens) != 1:
+            return ("[run_exploit: provide exactly one http(s) URL to auto-run; "
+                    "payloads needing POST/headers/body must go through the tool "
+                    f"runner. Recorded:\n{payload[:500]}]")
+        url = ctx.scope_url(tokens[0].rstrip(".,);'\""))
+        if url is None:
+            return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
+        return _sh(["curl", "-s", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
     # metasploit / sqlmap / command: stubbed to a plan, executed via MCP later.
     return f"[run_exploit: method '{method}' routes to the Dockerized tool runner " \
            f"(not wired yet). Planned payload:\n{payload[:500]}]"
