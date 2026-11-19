@@ -127,7 +127,7 @@ def _run(cmd, timeout):
         return "[docker not installed]"
 
 
-def run_in_container(image, argv, timeout=300, network=None, extra=None):
+def run_in_container(image, argv, timeout=300, network=None, extra=None, platform=None):
     """Run `argv` inside an ephemeral hardened container. argv is a list — never
     a shell string. Returns captured output (never raises)."""
     if not docker_available():
@@ -135,11 +135,59 @@ def run_in_container(image, argv, timeout=300, network=None, extra=None):
     if not isinstance(argv, (list, tuple)) or not all(isinstance(a, str) for a in argv):
         return "[runner: argv must be a list of strings]"
     cmd = ["docker", "run"] + HARDEN
+    if platform:                                  # amd64-only images on Apple Silicon
+        cmd += ["--platform", platform]
     cmd += ["--network", network or DOCKER_NETWORK]
     if extra:
         cmd += list(extra)
     cmd += [image] + list(argv)
     return _run(cmd, timeout)
+
+
+# --------------------------------------------------------------------------
+# Callable toolchain. Each spec: image, input kind, whether the target must be
+# in network scope, a FIXED argv template (deny-by-default — the only variable
+# is the one validated target), timeout, and optional platform pin. Only tools
+# that take a target/identifier and run headless WITHOUT a host-path mount are
+# here; mount/cred tools (semgrep/gitleaks/checkov/yara/prowler/impacket/hydra)
+# and phoneinfoga (crashes under qemu emulation) are intentionally excluded.
+TOOL_SPECS = {
+    # scoped — hit the in-scope target host/url
+    "masscan":   {"image": TOOL_IMAGES["masscan"], "input": "host", "scoped": True,
+                  "argv": lambda t: ["-p1-1000", "--rate", "1000", t],
+                  "timeout": 300, "platform": "linux/amd64"},
+    "nikto":     {"image": TOOL_IMAGES["nikto"], "input": "url", "scoped": True,
+                  "argv": lambda t: ["-h", t], "timeout": 600},
+    "whatweb":   {"image": TOOL_IMAGES["whatweb"], "input": "url", "scoped": True,
+                  "argv": lambda t: ["--no-errors", t], "timeout": 120},
+    "netexec":   {"image": TOOL_IMAGES["netexec"], "input": "host", "scoped": True,
+                  "argv": lambda t: ["smb", t], "timeout": 300},
+    # external — OSINT / supply-chain; reach beyond the host (active-gated in dispatch)
+    "theharvester": {"image": TOOL_IMAGES["theharvester"], "input": "domain", "scoped": False,
+                     "argv": lambda t: ["-d", t, "-b", "duckduckgo,bing,crtsh,otx"], "timeout": 300},
+    "dnstwist":  {"image": TOOL_IMAGES["dnstwist"], "input": "domain", "scoped": False,
+                  "argv": lambda t: ["--registered", t], "timeout": 300, "platform": "linux/amd64"},
+    "sherlock":  {"image": TOOL_IMAGES["sherlock"], "input": "username", "scoped": False,
+                  "argv": lambda t: [t], "timeout": 300, "platform": "linux/amd64"},
+    "trivy":     {"image": TOOL_IMAGES["trivy"], "input": "imageref", "scoped": False,
+                  "argv": lambda t: ["image", "--quiet", "--scanners", "vuln", t], "timeout": 600},
+    "grype":     {"image": TOOL_IMAGES["grype"], "input": "imageref", "scoped": False,
+                  "argv": lambda t: [t], "timeout": 600},
+    "syft":      {"image": TOOL_IMAGES["syft"], "input": "imageref", "scoped": False,
+                  "argv": lambda t: [t], "timeout": 600},
+    "trufflehog": {"image": TOOL_IMAGES["trufflehog"], "input": "giturl", "scoped": False,
+                   "argv": lambda t: ["git", t], "timeout": 600},
+}
+
+
+def run_tool(name, target, timeout=None):
+    """Run a TOOL_SPECS tool against an already-validated target. The caller
+    (dispatch) is responsible for scope/format validation of `target`."""
+    spec = TOOL_SPECS.get(name)
+    if not spec:
+        return f"[run_tool: '{name}' is not a callable tool]"
+    return run_in_container(spec["image"], spec["argv"](target),
+                            timeout=timeout or spec["timeout"], platform=spec.get("platform"))
 
 
 # --------------------------------------------------------------------------

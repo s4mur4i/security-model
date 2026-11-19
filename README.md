@@ -521,6 +521,16 @@ Current runtime: `agent/dispatch.py` (tool-dispatch layer) + `agent/loop.py`
   sqlmap RCE/file flags refused by default; metasploit RHOSTS pinned to the
   single in-scope host; images configurable via env (MSF_IMAGE/SQLMAP_IMAGE/
   AGENT_DOCKER_NETWORK). Seam (`run_in_container`) ready for an MCP backend.
+- [x] **`run_tool`** — 11 containerized tools callable by the model via one
+  spec-driven handler (`runner.TOOL_SPECS`), each a FIXED argv (deny-by-default):
+  scoped to the in-scope host — masscan, nikto, whatweb, netexec; external
+  (active-mode) — theharvester, dnstwist, sherlock (OSINT), trivy, grype, syft,
+  trufflehog (image/git scan). Target validated per input kind (host/url/domain/
+  username/image-ref/git-url); amd64-only images run `--platform linux/amd64`.
+  *Not wired (reason):* mount-needing tools (semgrep/gitleaks/checkov/yara) — a
+  model-chosen host mount is a path-traversal/secret risk; cred/complex tools
+  (prowler/impacket/hydra); phoneinfoga (crashes under qemu emulation). These
+  stay runnable via `run_in_container` for an operator.
 - [ ] Mount SecLists into tool containers as a shared volume (wordlist resource)
 - [ ] Sandboxed code runner (Docker) for generated exploit code
 - [ ] Multi-tool chain against a live Vulhub lab (real target, `--active`)

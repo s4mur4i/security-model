@@ -369,6 +369,61 @@ def _cap(s, n):
     return s[:n] + (" …[truncated]" if len(s) > n else "")
 
 
+_EXT_DOMAIN_RE = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+_EXT_USER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_EXT_IMAGEREF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,200}$")
+
+
+def _validate_ext(kind, value):
+    """Validate an external (non-scoped) tool target by kind. Returns the clean
+    value or None. No shell metachars can pass (argv anyway), and the shape is
+    pinned per kind so a payload can't smuggle extra args."""
+    v = (value or "").strip()
+    if kind == "domain":
+        return v.lower() if _EXT_DOMAIN_RE.match(v) else None
+    if kind == "username":
+        return v if _EXT_USER_RE.match(v) else None
+    if kind == "imageref":
+        return v if _EXT_IMAGEREF_RE.match(v) else None
+    if kind == "giturl":
+        try:
+            u = urllib.parse.urlparse(v)
+        except Exception:
+            return None
+        if u.scheme in ("http", "https") and u.hostname and " " not in v:
+            return v
+        return None
+    return None
+
+
+def h_run_tool(args, ctx):
+    """Generic containerized-tool call. Scoped tools (masscan/nikto/whatweb/
+    netexec) hit the in-scope host and run in any mode; external tools
+    (theharvester/dnstwist/sherlock/trivy/grype/syft/trufflehog) reach beyond
+    the host and require active mode. Each runs a FIXED argv — the model only
+    supplies the one validated target."""
+    import runner
+    name = (args.get("tool") or "").strip()
+    spec = runner.TOOL_SPECS.get(name)
+    if not spec:
+        return (f"[run_tool: '{name}' not callable. Available: "
+                f"{', '.join(sorted(runner.TOOL_SPECS))}]")
+    target = args.get("target") or ""
+    ik = spec["input"]
+    if spec["scoped"]:
+        tgt = ctx.scope_host(target) if ik == "host" else ctx.scope_url(target) if ik == "url" else None
+        if tgt is None:
+            return f"[refused: {name} target outside scope ({ctx.target_host}) or malformed]"
+    else:
+        if ctx.mode != "active":
+            return (f"[refused: '{name}' reaches beyond the in-scope host "
+                    f"({ik}); enable active mode for external recon]")
+        tgt = _validate_ext(ik, target)
+        if tgt is None:
+            return f"[refused: invalid {ik} '{target}' for {name}]"
+    return runner.run_tool(name, tgt)
+
+
 def h_write_report(args, ctx):
     # Fields are model-supplied (attacker-influenced). Cap each, stamp
     # provenance so injected content is attributable, and mark the source.
@@ -408,6 +463,7 @@ HANDLERS = {
     "run_exploit": h_run_exploit,
     "run_command": h_run_command,
     "write_report": h_write_report,
+    "run_tool": h_run_tool,
 }
 
 

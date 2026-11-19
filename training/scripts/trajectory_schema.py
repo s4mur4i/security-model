@@ -91,6 +91,21 @@ AGENT_TOOLS = [
             "command": {"type": "string"}},
             "required": ["session", "command"]}}},
     {"type": "function", "function": {
+        "name": "run_tool",
+        "description": "Run a containerized security tool against a target. Scoped tools hit "
+                       "the in-scope host: masscan (host port sweep), nikto (web server), "
+                       "whatweb (web fingerprint), netexec (SMB enum). External tools (active "
+                       "mode) reach wider: theharvester/dnstwist (domain OSINT), sherlock "
+                       "(username), trivy/grype/syft (scan a container image ref), trufflehog "
+                       "(secrets in a git URL).",
+        "parameters": {"type": "object", "properties": {
+            "tool": {"type": "string",
+                     "enum": ["masscan", "nikto", "whatweb", "netexec", "theharvester",
+                              "dnstwist", "sherlock", "trivy", "grype", "syft", "trufflehog"]},
+            "target": {"type": "string",
+                       "description": "host/URL for scoped tools; domain/username/image-ref/git-URL for external"}},
+            "required": ["tool", "target"]}}},
+    {"type": "function", "function": {
         "name": "write_report",
         "description": "Record a finding: vulnerability, evidence, impact, remediation.",
         "parameters": {"type": "object", "properties": {
