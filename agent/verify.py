@@ -50,10 +50,12 @@ def classify_finding(finding, attested=False):
     `attested` MUST be passed by the caller from the verifier channel, not read
     from the finding dict (which the model controls)."""
     ev = (finding.get("evidence", "") or "").strip()
+    # Trusted channel first: a verifier attestation can never be overridden by
+    # the absence of model-controlled evidence.
+    if attested:
+        return "confirmed", "verified out-of-band (callback + execution signal)"
     if not ev:
         return "false_positive", "no evidence recorded"
-    if attested:
-        return "confirmed", "verified out-of-band (target-initiated callback)"
     return "needs_review", "claimed by the agent — requires out-of-band verification"
 
 
@@ -84,9 +86,13 @@ def oob_probe(finding):
 
 
 def oob_confirmed(token):
-    """True iff the collaborator observed an interaction carrying token — i.e.
-    the target actually executed and connected out. Read from the OOB log the
-    collaborator writes (a channel the target cannot write to)."""
+    """True iff the collaborator logged an interaction carrying token. NOTE: the
+    token travels inside the request, so a non-executing intermediary that
+    fetches URLs (an SSRF scanner, a link-preview bot, a WAF) could also trigger
+    the callback. On its own this is therefore NOT proof of execution — the
+    caller must also require an execution-only signal (see the loop: OOB callback
+    AND the in-band computed result). Read from the collaborator's log, a channel
+    the target cannot write to."""
     if not OOB_LOG or not token or not os.path.exists(OOB_LOG):
         return False
     try:

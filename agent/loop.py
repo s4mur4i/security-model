@@ -231,25 +231,35 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     # is forgeable, and findings feed training data, so it never earns 'confirmed'.
     from verify import generate_report, oob_probe, oob_confirmed, rce_probe, inband_rce_signal
     attested_idx = set()        # TRUSTED channel — only OOB confirmation writes here
+    def _fire(f):
+        """In-band execution signal: did the target actually COMPUTE expr's sum?
+        A URL-fetcher/reflector can't. Returns True on a genuine exec signal."""
+        pr = rce_probe(f)
+        if not pr:
+            return False
+        purl, expected = pr
+        res = dispatch("run_exploit", {"target": url, "method": "http", "payload": purl}, ctx)
+        return inband_rce_signal(purl, expected, res)
+
     if mode == "active":
         for i, f in enumerate(findings):
+            exec_sig = _fire(f)                   # execution-only signal (not forgeable by a URL-fetcher)
             oob = oob_probe(f)
-            if oob:                              # sound path (collaborator configured)
+            if oob:                               # collaborator configured → sound confirmation
                 probe_url, token = oob
                 dispatch("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
-                if oob_confirmed(token):
+                callback = oob_confirmed(token)
+                # require BOTH: the outbound callback AND real command execution,
+                # so an intermediary that merely fetches the URL cannot confirm
+                if callback and exec_sig:
                     attested_idx.add(i)
-                    print(f"  [confirmed] {f.get('title','')[:50]} — OOB callback received", flush=True)
+                    print(f"  [confirmed] {f.get('title','')[:50]} — OOB callback + execution signal", flush=True)
                 else:
-                    print(f"  [needs_review] {f.get('title','')[:50]} — no OOB callback yet", flush=True)
-                continue
-            probe = rce_probe(f)                 # advisory in-band signal (never confirms)
-            if probe:
-                probe_url, expected = probe
-                res = dispatch("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
-                if inband_rce_signal(probe_url, expected, res):
-                    print(f"  [in-band evidence] {f.get('title','')[:50]} — RCE reproduced; "
-                          f"set AGENT_OOB_HOST to confirm out-of-band", flush=True)
+                    print(f"  [needs_review] {f.get('title','')[:50]} — "
+                          f"callback={callback} exec={exec_sig}", flush=True)
+            elif exec_sig:                        # no collaborator → advisory only, never confirms
+                print(f"  [in-band evidence] {f.get('title','')[:50]} — RCE reproduced; "
+                      f"set AGENT_OOB_HOST to confirm out-of-band", flush=True)
     report = generate_report(findings, url, mode, attested_idx=attested_idx)
     t = report["totals"]
     print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
