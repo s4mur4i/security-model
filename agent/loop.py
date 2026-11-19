@@ -35,20 +35,39 @@ ADAPTER = os.path.join(REPO_ROOT, "training/checkpoints/pentest-lora")
 TOOLCALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
+# ChatML / tool delimiters an untrusted turn must never be able to inject.
+# Tool content comes from the target (HTTP responses) and the RAG store — both
+# attacker-influenced — so stripping these before interpolation stops a payload
+# from forging a turn boundary or a fake <tool_response>. <tool_call> is NOT
+# stripped from assistant turns: that is the model's own legitimate action.
+_CTRL = ("<|im_start|>", "<|im_end|>", "<tool_response>", "</tool_response>")
+
+
+def _neutralize(s, cap=6000):
+    s = s or ""
+    for t in _CTRL:
+        s = s.replace(t, "")
+    if len(s) > cap:
+        s = s[:cap] + " …[truncated]"
+    return s
+
+
 # --- prompt rendering (mirror of the training format, but open-ended) -------
 def render_prompt(messages):
     """System+tools block, the turns so far, then an open assistant turn for
-    the model to continue. Matches trajectories_to_mlx.render exactly so the
-    model sees inference inputs shaped like its training data."""
+    the model to continue. Every message body is neutralized so untrusted text
+    (tool output, retrieved docs, echoed model tokens) cannot break the ChatML
+    turn structure."""
     parts = [render_system()]
     for m in messages:
         role = m["role"]
+        body = _neutralize(m["content"])
         if role == "user":
-            parts.append(f"<|im_start|>user\n{m['content']}<|im_end|>")
+            parts.append(f"<|im_start|>user\n{body}<|im_end|>")
         elif role == "assistant":
-            parts.append(f"<|im_start|>assistant\n{m['content']}<|im_end|>")
+            parts.append(f"<|im_start|>assistant\n{body}<|im_end|>")
         elif role == "tool":
-            parts.append(f"<|im_start|>tool\n<tool_response>{m['content']}</tool_response><|im_end|>")
+            parts.append(f"<|im_start|>tool\n<tool_response>{body}</tool_response><|im_end|>")
     parts.append("<|im_start|>assistant\n")
     return "\n".join(parts)
 
@@ -88,13 +107,20 @@ def generate_turn(model, tok, prompt, max_tokens=512, temp=0.0):
     text = ""
     for resp in stream:
         text += resp.text
-        if "</tool_call>" in text or "<|im_end|>" in text:
+        # stop at turn end, a closed tool call, or any attempt to OPEN a new
+        # turn (a model that emits <|im_start|> is trying to forge a role)
+        if "</tool_call>" in text or "<|im_end|>" in text or "<|im_start|>" in text:
             break
-    text = text.split("<|im_end|>", 1)[0]
+    # cut at the first turn boundary the model produced, in either direction
+    text = text.split("<|im_end|>", 1)[0].split("<|im_start|>", 1)[0]
     # keep a closed tool_call intact; trim anything after it
     cut = text.find("</tool_call>")
     if cut != -1:
         text = text[:cut + len("</tool_call>")]
+    # strip any residual control/tool-response tokens the model echoed; the
+    # legitimate <tool_call>/</tool_call> pair is preserved
+    for t in _CTRL:
+        text = text.replace(t, "")
     return text.strip()
 
 

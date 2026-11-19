@@ -326,12 +326,26 @@ def h_run_command(args, ctx):
     return f"[run_command: session '{sid}' exec not wired yet; command recorded: {args.get('command','')[:200]}]"
 
 
+def _cap(s, n):
+    """Length-cap a model-supplied field; drop control chars that would corrupt
+    the jsonl line or downstream parsing."""
+    s = ("".join(ch for ch in str(s) if ch == " " or ch >= " "))
+    return s[:n] + (" …[truncated]" if len(s) > n else "")
+
+
 def h_write_report(args, ctx):
+    # Fields are model-supplied (attacker-influenced). Cap each, stamp
+    # provenance so injected content is attributable, and mark the source.
+    # NOTE: feedback/findings.jsonl is UNTRUSTED input anywhere it is later
+    # consumed (training / RAG) — treat it like any other model output.
     finding = {
-        "title": args.get("title", ""),
-        "severity": args.get("severity", ""),
-        "evidence": args.get("evidence", ""),
-        "remediation": args.get("remediation", ""),
+        "title": _cap(args.get("title", ""), 200),
+        "severity": _cap(args.get("severity", ""), 32),
+        "evidence": _cap(args.get("evidence", ""), 2000),
+        "remediation": _cap(args.get("remediation", ""), 1000),
+        "target": ctx.target_host,
+        "mode": ctx.mode,
+        "source": "agent-report",
     }
     if not finding["title"]:
         return "[write_report: 'title' required]"
