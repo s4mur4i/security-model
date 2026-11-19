@@ -23,7 +23,6 @@ Idempotent: skips when out exists and is non-empty unless FORCE=1.
 Env: BOOK_CHUNK_MAX (chars kept per section, default 6000),
      BOOK_MIN_SECTION (min body chars to keep, default 200).
 """
-import glob
 import json
 import os
 import re
@@ -46,24 +45,52 @@ def slug(s):
     return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60]
 
 
-def iter_files(root, pattern, recursive=False):
-    """Glob under root, but refuse symlinks and any path whose resolved target
-    escapes root. data/raw holds untrusted third-party git repos; a planted
-    symlink (e.g. x.md -> ~/.ssh/id_rsa) must not get read into the corpus."""
-    root_real = os.path.realpath(root) + os.sep
-    for path in glob.glob(os.path.join(root, pattern), recursive=recursive):
-        if os.path.islink(path):
-            continue
-        if not (os.path.realpath(path) + ("" if os.path.isdir(path) else "")).startswith(root_real):
-            continue
-        yield path
+def iter_files(anchor, start, suffix):
+    """Yield regular files ending in `suffix` under `start`, never following a
+    symlink at any level.
+
+    data/raw holds untrusted third-party git repos; a repo can commit a symlink
+    anywhere in its tree (a file, a subdir, or even its own top-level dir like
+    `modules`) that points outside the repo (e.g. -> / or -> ~/.ssh). The
+    boundary is therefore anchored at `anchor` — a trusted directory our fetch
+    scripts create and the repo cannot control (pass the data/raw root) — not at
+    a subpath inside the repo. os.walk(followlinks=False) won't descend symlinked
+    dirs; we also prune them, skip symlinked files, and require each file's
+    realpath to stay under realpath(anchor)."""
+    anchor_real = os.path.realpath(anchor) + os.sep
+    if os.path.islink(start) or not (os.path.realpath(start) + os.sep).startswith(anchor_real):
+        return
+    for dirpath, dirnames, filenames in os.walk(start, followlinks=False):
+        # prune symlinked and hidden dirs (.git, .github, …) — matches glob's
+        # default of not descending dotdirs, and avoids ingesting repo metadata
+        dirnames[:] = [d for d in dirnames
+                       if not d.startswith(".") and not os.path.islink(os.path.join(dirpath, d))]
+        for fn in filenames:
+            if fn.startswith(".") or not fn.endswith(suffix):
+                continue
+            p = os.path.join(dirpath, fn)
+            if os.path.islink(p) or not os.path.realpath(p).startswith(anchor_real):
+                continue
+            yield p
 
 
-def safe_open_under(root, path):
-    """True if path is a regular file resolving inside root (no symlink escape)."""
+def safe_open_under(anchor, path):
+    """True if `path` is a regular file whose realpath stays inside `anchor`
+    (a trusted dir the untrusted repo cannot control) and is not a symlink."""
     if os.path.islink(path):
         return False
-    return os.path.realpath(path).startswith(os.path.realpath(root) + os.sep)
+    return os.path.realpath(path).startswith(os.path.realpath(anchor) + os.sep)
+
+
+def read_text(path):
+    """Read a file refusing to follow a final-component symlink (O_NOFOLLOW
+    closes the TOCTOU window after the islink check). Returns '' on failure."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return ""
+    with os.fdopen(fd, "r", errors="ignore") as f:
+        return f.read()
 
 
 # --- MITRE ATT&CK ----------------------------------------------------------
@@ -78,7 +105,7 @@ def extract_mitre(raw):
     path = os.path.join(raw, "cve/mitre/enterprise-attack.json")
     if not os.path.exists(path) or not safe_open_under(raw, path):
         return
-    bundle = json.load(open(path))
+    bundle = json.loads(read_text(path) or "{}")
     objs = bundle["objects"]
     by_id = {o["id"]: o for o in objs}
     mitigations = {}
@@ -129,9 +156,9 @@ def extract_mitre(raw):
 # --- nuclei detection templates --------------------------------------------
 def extract_nuclei(raw):
     import yaml
-    for path in iter_files(os.path.join(raw, "tools/nuclei-templates"), "**/*.yaml", recursive=True):
+    for path in iter_files(raw, os.path.join(raw, "tools/nuclei-templates"), ".yaml"):
         try:
-            doc = yaml.safe_load(open(path))
+            doc = yaml.safe_load(read_text(path))
         except Exception:
             continue
         if not isinstance(doc, dict):
@@ -179,10 +206,9 @@ def extract_nuclei(raw):
 # --- metasploit modules ----------------------------------------------------
 def extract_metasploit(raw):
     base = os.path.join(raw, "tools/metasploit/modules")
-    for path in iter_files(base, "**/*.rb", recursive=True):
-        try:
-            src = open(path, errors="ignore").read()
-        except Exception:
+    for path in iter_files(raw, base, ".rb"):
+        src = read_text(path)
+        if not src:
             continue
         nm, dm = MSF_NAME.search(src), MSF_DESC.search(src)
         if not nm or not dm:
@@ -228,8 +254,8 @@ def extract_metasploit(raw):
 # --- nmap NSE scripts + man ------------------------------------------------
 def extract_nmap(raw):
     nmap_dir = os.path.join(raw, "tools/nmap")
-    for path in iter_files(nmap_dir, "*.nse"):
-        src = open(path, errors="ignore").read()
+    for path in iter_files(raw, nmap_dir, ".nse"):
+        src = read_text(path)
         dm = NSE_DESC.search(src)
         if not dm:
             continue
@@ -257,8 +283,8 @@ def extract_nmap(raw):
         }
 
     man = os.path.join(nmap_dir, "nmap-man.txt")
-    if os.path.exists(man) and safe_open_under(nmap_dir, man):
-        text = open(man, errors="ignore").read().strip()
+    if os.path.exists(man) and safe_open_under(raw, man):
+        text = read_text(man).strip()
         if text:
             yield {"id": "nmap:manual", "type": "reference",
                    "text": "nmap reference manual\n\n" + text[:16000],
@@ -271,12 +297,11 @@ def extract_books(raw):
     min_section = int(os.environ.get("BOOK_MIN_SECTION", "200"))
     for source in ("wstg", "hacktricks", "PayloadsAllTheThings"):
         root = os.path.join(raw, "books", source)
-        for path in iter_files(root, "**/*.md", recursive=True):
+        for path in iter_files(raw, root, ".md"):
             if SKIP_FILES.search(path):
                 continue
-            try:
-                text = open(path, errors="ignore").read()
-            except Exception:
+            text = read_text(path)
+            if not text:
                 continue
             rel = os.path.relpath(path, root)
             heads = list(HEADING.finditer(text))
