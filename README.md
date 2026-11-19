@@ -608,10 +608,12 @@ scope.txt
   automatically at loop end.
 - [x] Label outcome + route — findings go to `feedback/{confirmed,needs_review,
   false_positives}/` for Phase 8; structured report in `feedback/reports/`.
-- [ ] Code-gen verifier: for `needs_review` findings, model writes a verification
-  script and runs it sandboxed (via `runner.run_in_container`) → re-classify.
-  *(Next: deepens the heuristic classifier with an actual re-test.)*
-- [ ] Reusable PoC templates in `verification/code_templates/` keyed by CVE/class
+- [x] Out-of-band re-test verifier — `verify.rce_probe()` + the loop's active-mode
+  verification pass: re-fires an RCE finding with `echo <random-nonce>`; only a
+  real RCE echoes the unpredictable nonce, so a target forging `uid=0` cannot earn
+  `attested=True`. **Proven live**: nonce echoed by the struts2 lab → confirmed.
+- [ ] Generalize beyond `cmd=`-style RCE (SQLi/LFI/SSRF nonce probes); reusable
+  PoC templates in `verification/code_templates/` keyed by CVE/class
 
 **Verification prompt pattern:**
 ```

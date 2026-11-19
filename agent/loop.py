@@ -219,8 +219,23 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     else:
         print(f"[reached max_steps={max_steps}]", flush=True)
 
-    # Phase 6/7: verify the findings this engagement produced + write a report.
-    from verify import generate_report
+    # Phase 7: out-of-band verification. Re-fire any RCE finding with a random
+    # nonce (echo <nonce>); only a real RCE echoes it, so a target that forged
+    # 'uid=0' in its response cannot earn a 'confirmed'. Active mode only.
+    from verify import generate_report, rce_probe
+    if mode == "active":
+        for f in findings:
+            probe = rce_probe(f)
+            if not probe:
+                continue
+            probe_url, nonce = probe
+            res = dispatch("run_exploit", {"target": url, "method": "http",
+                                           "payload": probe_url}, ctx)
+            if nonce in res:
+                f["attested"] = True
+                print(f"  [verified] {f.get('title','')[:50]} — nonce echoed, real RCE", flush=True)
+            else:
+                print(f"  [unverified] {f.get('title','')[:50]} — nonce not echoed", flush=True)
     report = generate_report(findings, url, mode)
     t = report["totals"]
     print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)

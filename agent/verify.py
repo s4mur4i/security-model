@@ -22,7 +22,9 @@ generate_report(findings, target, mode) -> dict
 import json
 import os
 import re
+import secrets
 import time
+import urllib.parse
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDBACK = os.path.join(REPO, "feedback")
@@ -61,6 +63,31 @@ def classify_finding(finding, attested=False):
     if attested:
         return "confirmed", "verified out-of-band by re-execution"
     return "needs_review", "claimed by the agent — requires out-of-band verification"
+
+
+_CMD_PARAM = re.compile(r"(cmd=)([^&\s'\"]*)", re.IGNORECASE)
+
+
+def rce_probe(finding):
+    """If the finding references an exploit URL with a `cmd=` parameter, return
+    (probe_url, nonce): the same URL but running `echo <nonce>`. A real RCE
+    echoes the unpredictable nonce; a target that merely forged 'uid=0' in its
+    response cannot. Returns None when no re-testable RCE URL is present.
+
+    This is the out-of-band check that `classify_finding(attested=...)` demands —
+    confirmation comes from re-execution with fresh randomness, never from the
+    model's or the target's narrative."""
+    text = f"{finding.get('title','')} {finding.get('evidence','')}"
+    m = re.search(r"https?://\S*cmd=\S+", text)
+    if not m:
+        return None
+    url = m.group(0).rstrip(".,);'\"")
+    if not _CMD_PARAM.search(url):
+        return None
+    nonce = "VRFY" + secrets.token_hex(10)
+    probe = _CMD_PARAM.sub(lambda mm: mm.group(1) + urllib.parse.quote(f"echo {nonce}"),
+                           url, count=1)
+    return probe, nonce
 
 
 def generate_report(findings, target, mode, persist=True):
