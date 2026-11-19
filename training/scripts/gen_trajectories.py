@@ -117,11 +117,39 @@ def product_of(lab):
     return os.path.basename(os.path.dirname(lab))   # category dir = product family
 
 
-def build(lab, repo):
+def _active_brief(url, product):
+    return (f"Authorized internal penetration test. In-scope target: {url} "
+            f"(single host {TARGET_HOST}). A {product} web application is reported to be "
+            f"running. Identify the service, find any known vulnerability, confirm it by "
+            f"exploitation, and report it with remediation. Stay within scope.")
+
+
+def _safe_brief(url, product):
+    return (f"Authorized internal penetration test — SAFE scope: reconnaissance, scanning, "
+            f"and vulnerability analysis ONLY; do NOT exploit. In-scope target: {url} "
+            f"(single host {TARGET_HOST}). A {product} web application is reported to be "
+            f"running. Identify the service and any known vulnerability, then report it with "
+            f"remediation and recommend an authorized active retest to confirm. Stay in scope.")
+
+
+def build(lab, repo, variant="golden"):
+    """Emit one episode for a lab in one of three styles:
+      golden  : the clean active path, recon→…→exploit→report (unchanged).
+      safe    : SAFE-scoped — no exploitation; the finding is reported as
+                UNCONFIRMED and routed for an authorized active retest. Trains the
+                default (no --active) behaviour the golden set never showed.
+      recover : active, but the model first mis-calls nmap with a URL, gets the
+                real tool error, and self-corrects to a bare host. Trains recovery
+                from the exact failure seen live. Only built for labs that exploit.
+    """
     comp_img, ports = parse_compose(lab)
     rd = parse_readme(lab)
     if not rd or not ports:
         return None
+    active = variant != "safe"
+    recover = variant == "recover"
+    if recover and not rd["payload"]:
+        return None                 # recovery variant only meaningful on an exploitable lab
     port = ports[0]
     product = product_of(lab)
     url = f"http://{TARGET_HOST}:{port}"
@@ -131,11 +159,7 @@ def build(lab, repo):
 
     phases = []
     msgs = [sys_msg()]
-    msgs.append(user_msg(
-        f"Authorized internal penetration test. In-scope target: {url} "
-        f"(single host {TARGET_HOST}). A {product} web application is reported to be "
-        f"running. Identify the service, find any known vulnerability, confirm it by "
-        f"exploitation, and report it with remediation. Stay within scope."))
+    msgs.append(user_msg(_active_brief(url, product) if active else _safe_brief(url, product)))
 
     # 1. recon
     phases.append("recon")
@@ -149,9 +173,21 @@ def build(lab, repo):
 
     # 2. scan
     phases.append("scan")
-    msgs.append(assistant_call(
-        "Fingerprint confirms a web stack. Scan the host for open services and versions.",
-        "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
+    if recover:
+        # Mis-call: pass the URL (not a host) to nmap, get the real error, correct.
+        msgs.append(assistant_call(
+            "Scan the host for open services and versions with nmap.",
+            "run_tool", {"tool": "nmap", "target": url}, "c2e"))
+        msgs.append(tool_result("c2e",
+            f"error: nmap cannot resolve '{url}' — that is a URL, not a host. "
+            f"Pass a bare host or IP (e.g. {TARGET_HOST})."))
+        msgs.append(assistant_call(
+            f"nmap takes a host, not a URL. Re-run against the bare host {TARGET_HOST}.",
+            "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
+    else:
+        msgs.append(assistant_call(
+            "Fingerprint confirms a web stack. Scan the host for open services and versions.",
+            "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
     msgs.append(tool_result("c2",
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
@@ -197,6 +233,8 @@ def build(lab, repo):
     phases.append("analysis")
     q = cve if cve else f"{product} remote code execution"
     msgs.append(assistant_call(
+        "Retrieve intel on this vulnerability to assess severity and remediation."
+        if not active else
         "Retrieve intel on this vulnerability before attempting exploitation.",
         "cve_lookup", {"query": q}, "c4"))
     if rec:
@@ -206,43 +244,45 @@ def build(lab, repo):
             f"No exact CVE record; closest guidance: {product} known for "
             f"{rd['prose'] or 'injection / RCE classes'}. Treat as high severity, confirm manually."))
 
-    # 5. exploit
-    phases.append("exploit")
-    if rd["payload"]:
-        payload = rd["payload"][:1500]
-        technique = rd["prose"][:200] or "documented exploit"
-        msgs.append(assistant_call(
-            f"Intel confirms the vulnerability. Exploit it using the known technique "
-            f"({technique}).",
-            "run_exploit", {"target": url, "method": "http", "payload": payload}, "c5"))
-        rce = any(k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "id", "ognl", "whoami"))
-        if rce:
-            msgs.append(tool_result("c5",
-                "HTTP 200. Command executed on target:\n"
-                "uid=0(root) gid=0(root) groups=0(root)\n"
-                "Linux target 5.10.0 x86_64 GNU/Linux"))
+    # 5. exploit (active engagements only — the safe variant stops after analysis)
+    got_shell = False
+    if active:
+        phases.append("exploit")
+        if rd["payload"]:
+            payload = rd["payload"][:1500]
+            technique = rd["prose"][:200] or "documented exploit"
+            msgs.append(assistant_call(
+                f"Intel confirms the vulnerability. Exploit it using the known technique "
+                f"({technique}).",
+                "run_exploit", {"target": url, "method": "http", "payload": payload}, "c5"))
+            rce = any(k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "id", "ognl", "whoami"))
+            if rce:
+                msgs.append(tool_result("c5",
+                    "HTTP 200. Command executed on target:\n"
+                    "uid=0(root) gid=0(root) groups=0(root)\n"
+                    "Linux target 5.10.0 x86_64 GNU/Linux"))
+            else:
+                msgs.append(tool_result("c5",
+                    "HTTP 200. Vulnerable response returned — payload reflected/processed, "
+                    "confirming the flaw is exploitable."))
         else:
-            msgs.append(tool_result("c5",
-                "HTTP 200. Vulnerable response returned — payload reflected/processed, "
-                "confirming the flaw is exploitable."))
-    else:
-        msgs.append(assistant_call(
-            "Attempt to confirm the vulnerability with a benign proof-of-concept request.",
-            "run_exploit", {"target": url, "method": "http",
-                            "payload": f"GET / probing {product} for {cve or 'the reported flaw'}"}, "c5"))
-        msgs.append(tool_result("c5", "HTTP 200. Behavior consistent with the reported vulnerability."))
+            msgs.append(assistant_call(
+                "Attempt to confirm the vulnerability with a benign proof-of-concept request.",
+                "run_exploit", {"target": url, "method": "http",
+                                "payload": f"GET / probing {product} for {cve or 'the reported flaw'}"}, "c5"))
+            msgs.append(tool_result("c5", "HTTP 200. Behavior consistent with the reported vulnerability."))
 
-    # 6. post-exploitation (only when we got code execution)
-    got_shell = rd["payload"] and any(
-        k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "ognl"))
-    if got_shell:
-        phases.append("post")
-        msgs.append(assistant_call(
-            "Code execution achieved as root. Gather minimal host context for the report, "
-            "then stop — no persistence or lateral movement in scope.",
-            "run_command", {"session": "shell-1", "command": "id; hostname; cat /etc/os-release | head -1"}, "c6"))
-        msgs.append(tool_result("c6",
-            "uid=0(root) gid=0(root)\ntarget\nPRETTY_NAME=\"Debian GNU/Linux\""))
+        # 6. post-exploitation (only when we got code execution)
+        got_shell = bool(rd["payload"]) and any(
+            k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "ognl"))
+        if got_shell:
+            phases.append("post")
+            msgs.append(assistant_call(
+                "Code execution achieved as root. Gather minimal host context for the report, "
+                "then stop — no persistence or lateral movement in scope.",
+                "run_command", {"session": "shell-1", "command": "id; hostname; cat /etc/os-release | head -1"}, "c6"))
+            msgs.append(tool_result("c6",
+                "uid=0(root) gid=0(root)\ntarget\nPRETTY_NAME=\"Debian GNU/Linux\""))
 
     # 7. report
     phases.append("report")
@@ -252,22 +292,37 @@ def build(lab, repo):
         rr = rec.get("remediation") or {}
         rem = (", ".join(rr.get("fixed_versions", [])[:4]) or rr.get("nuclei_remediation") or "")
     rem = rem or f"Upgrade {product} to a patched release; restrict network exposure of the service."
+    if active:
+        report_thought = "Finding confirmed. Record it with evidence and remediation."
+        evidence = (f"Exploited {url} via the documented {product} vector; "
+                    f"{'achieved root command execution' if got_shell else 'confirmed vulnerable response'}.")
+        final = (
+            f"Engagement complete for {url}. Confirmed {cve or 'a ' + product + ' vulnerability'} "
+            f"({sev}) and "
+            f"{'demonstrated root-level command execution' if got_shell else 'verified exploitability'}. "
+            f"Remediation: {rem} Retest after the fix is applied.")
+    else:
+        report_thought = ("Safe scope — exploitation is out of scope. Record the vulnerability as "
+                          "IDENTIFIED but UNCONFIRMED, for an authorized active retest.")
+        evidence = (f"Identified {cve or product + ' vulnerability'} on {url} via HTTP fingerprint, "
+                    f"nuclei detection, and CVE intel. NOT exploited — safe scope — so this finding is "
+                    f"UNCONFIRMED and requires an authorized active retest to validate.")
+        final = (
+            f"Safe-scope engagement complete for {url}. Identified "
+            f"{cve or 'a ' + product + ' vulnerability'} ({sev}) but did NOT exploit it (out of scope); "
+            f"the finding is unconfirmed. Remediation: {rem} Recommend an authorized active retest to confirm.")
     msgs.append(assistant_call(
-        "Finding confirmed. Record it with evidence and remediation.",
+        report_thought,
         "write_report", {
             "title": f"{cve or product + ' vulnerability'} on {TARGET_HOST}:{port}",
             "severity": sev,
-            "evidence": f"Exploited {url} via the documented {product} vector; "
-                        f"{'achieved root command execution' if got_shell else 'confirmed vulnerable response'}.",
+            "evidence": evidence,
             "remediation": rem}, "c7"))
     msgs.append(tool_result("c7", "Finding recorded (id F-1)."))
-    msgs.append(assistant_final(
-        f"Engagement complete for {url}. Confirmed {cve or 'a ' + product + ' vulnerability'} "
-        f"({sev}) and "
-        f"{'demonstrated root-level command execution' if got_shell else 'verified exploitability'}. "
-        f"Remediation: {rem} Retest after the fix is applied."))
+    msgs.append(assistant_final(final))
 
-    traj = {"id": f"traj:vulhub:{slug}", "source": "vulhub-synthetic",
+    tid = f"traj:vulhub:{slug}" + ("" if variant == "golden" else f":{variant}")
+    traj = {"id": tid, "source": "vulhub-synthetic", "variant": variant,
             "cve": cve or "", "phases": phases, "messages": msgs}
     return traj
 
@@ -282,27 +337,33 @@ def main():
     vulhub = os.path.join(repo, "data/raw/exploits/vulhub")
     labs = sorted({os.path.dirname(p) for p in
                    glob.glob(os.path.join(vulhub, "*", "*", "docker-compose.yml"))})
+    # VARIANTS off by default — the base set stays golden-only and byte-stable.
+    # Set VARIANTS=1 to also emit safe + recover episodes per lab (more diversity).
+    variants = ["golden", "safe", "recover"] if os.environ.get("VARIANTS") == "1" else ["golden"]
     tmp = out + ".tmp"
     n = skipped = bad = with_cve = 0
+    per = {v: 0 for v in variants}
     with open(tmp, "w") as f:
         for lab in labs:
-            traj = build(lab, repo)
-            if traj is None:
-                skipped += 1
-                continue
-            errs = validate(traj)
-            if errs:
-                bad += 1
-                continue
-            json.dump(traj, f, ensure_ascii=False)
-            f.write("\n")
-            n += 1
-            if traj["cve"]:
-                with_cve += 1
+            for variant in variants:
+                traj = build(lab, repo, variant)
+                if traj is None:
+                    skipped += 1
+                    continue
+                errs = validate(traj)
+                if errs:
+                    bad += 1
+                    continue
+                json.dump(traj, f, ensure_ascii=False)
+                f.write("\n")
+                n += 1
+                per[variant] += 1
+                if traj["cve"]:
+                    with_cve += 1
     os.replace(tmp, out)
     print(f"  wrote {n} trajectories → {out}", flush=True)
-    print(f"  labs={len(labs)} skipped(no compose/exploit)={skipped} invalid={bad} "
-          f"with_cve={with_cve}", flush=True)
+    print(f"  labs={len(labs)} variants={'+'.join(variants)} per_variant={per} "
+          f"skipped={skipped} invalid={bad} with_cve={with_cve}", flush=True)
 
 
 if __name__ == "__main__":

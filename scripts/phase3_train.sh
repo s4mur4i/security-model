@@ -16,8 +16,11 @@ if [ ! -d "$ENRICHED" ]; then
     exit 1
 fi
 
-info "Generating synthetic agent trajectories from Vulhub labs..."
-"$PY" -I "$REPO_ROOT/training/scripts/gen_trajectories.py" "$REPO_ROOT" "$SYNTH"
+info "Generating synthetic agent trajectories from Vulhub labs (golden + safe + recover variants)..."
+# VARIANTS=1 adds safe-scope + error-recovery episodes per lab for diversity.
+# Override with TRAIN_VARIANTS=0 to train on the golden-only set.
+VARIANTS="${TRAIN_VARIANTS:-1}" FORCE="${FORCE:-1}" \
+    "$PY" -I "$REPO_ROOT/training/scripts/gen_trajectories.py" "$REPO_ROOT" "$SYNTH"
 
 if [ -f "$SYNTH" ]; then
     n=$(wc -l < "$SYNTH" | tr -d ' ')
@@ -26,7 +29,9 @@ fi
 
 info "Rendering trajectories into MLX training text (Hermes-3 ChatML)..."
 MLX_DATA="$REPO_ROOT/data/processed/mlx"
-"$PY" -I "$REPO_ROOT/training/scripts/trajectories_to_mlx.py" "$TRAJ_DIR" "$MLX_DATA"
+# Force re-render too: the trajectory set above was just (re)generated, so a
+# stale mlx/ from a previous variant setting must not be reused.
+FORCE="${FORCE:-1}" "$PY" -I "$REPO_ROOT/training/scripts/trajectories_to_mlx.py" "$TRAJ_DIR" "$MLX_DATA"
 
 cat <<EOF
 
