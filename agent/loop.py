@@ -36,17 +36,29 @@ TOOLCALL_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
 
 
 # ChatML / tool delimiters an untrusted turn must never be able to inject.
-# Tool content comes from the target (HTTP responses) and the RAG store — both
-# attacker-influenced — so stripping these before interpolation stops a payload
-# from forging a turn boundary or a fake <tool_response>. <tool_call> is NOT
-# stripped from assistant turns: that is the model's own legitimate action.
-_CTRL = ("<|im_start|>", "<|im_end|>", "<tool_response>", "</tool_response>")
+# Tool content (target HTTP responses, RAG docs) and user content are untrusted,
+# so ALL delimiters — including <tool_call> — are stripped from them: a tool
+# response must not be able to inject a fake action. Assistant turns legitimately
+# contain <tool_call>, so only turn/tool-response delimiters are stripped there.
+_CTRL_UNTRUSTED = ("<|im_start|>", "<|im_end|>", "<tool_response>",
+                   "</tool_response>", "<tool_call>", "</tool_call>")
+_CTRL_ASSISTANT = ("<|im_start|>", "<|im_end|>", "<tool_response>", "</tool_response>")
 
 
-def _neutralize(s, cap=6000):
+def _strip(s, tokens):
+    """Remove every token, repeatedly, until the string stops changing — so a
+    split-up delimiter (e.g. '<|im_<|im_start|>start|>') cannot re-form one."""
     s = s or ""
-    for t in _CTRL:
-        s = s.replace(t, "")
+    prev = None
+    while prev != s:
+        prev = s
+        for t in tokens:
+            s = s.replace(t, "")
+    return s
+
+
+def _neutralize(s, tokens, cap=6000):
+    s = _strip(s, tokens)
     if len(s) > cap:
         s = s[:cap] + " …[truncated]"
     return s
@@ -61,13 +73,12 @@ def render_prompt(messages):
     parts = [render_system()]
     for m in messages:
         role = m["role"]
-        body = _neutralize(m["content"])
         if role == "user":
-            parts.append(f"<|im_start|>user\n{body}<|im_end|>")
+            parts.append(f"<|im_start|>user\n{_neutralize(m['content'], _CTRL_UNTRUSTED)}<|im_end|>")
         elif role == "assistant":
-            parts.append(f"<|im_start|>assistant\n{body}<|im_end|>")
+            parts.append(f"<|im_start|>assistant\n{_neutralize(m['content'], _CTRL_ASSISTANT)}<|im_end|>")
         elif role == "tool":
-            parts.append(f"<|im_start|>tool\n<tool_response>{body}</tool_response><|im_end|>")
+            parts.append(f"<|im_start|>tool\n<tool_response>{_neutralize(m['content'], _CTRL_UNTRUSTED)}</tool_response><|im_end|>")
     parts.append("<|im_start|>assistant\n")
     return "\n".join(parts)
 
@@ -117,10 +128,9 @@ def generate_turn(model, tok, prompt, max_tokens=512, temp=0.0):
     cut = text.find("</tool_call>")
     if cut != -1:
         text = text[:cut + len("</tool_call>")]
-    # strip any residual control/tool-response tokens the model echoed; the
-    # legitimate <tool_call>/</tool_call> pair is preserved
-    for t in _CTRL:
-        text = text.replace(t, "")
+    # strip any residual control/tool-response tokens the model echoed (to a
+    # fixpoint); the legitimate <tool_call>/</tool_call> pair is preserved
+    text = _strip(text, _CTRL_ASSISTANT)
     return text.strip()
 
 
