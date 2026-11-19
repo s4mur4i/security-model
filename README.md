@@ -599,10 +599,13 @@ scope.txt
 
 ### Phase 7 — Verification + Code Generation
 
-- [x] Evidence-based classifier — `agent/verify.py` `classify_finding()`: labels
-  each finding confirmed / needs_review / false_positive from its evidence
-  (concrete command output/file read → confirmed; "may be vulnerable" → review;
-  tool failure/empty → false positive). Runs automatically at loop end.
+- [x] Finding triage — `agent/verify.py` `classify_finding()`. The evidence field
+  is model-authored from target-controlled output, so it is **never trusted as
+  proof**: default verdict is `needs_review`; `false_positive` only when evidence
+  is empty or the whole string is a trusted runner-error token; **`confirmed`
+  requires `attested=True`** (an out-of-band re-test, not model text). Fields are
+  sanitized before report/persist so a target can't forge verdict markers. Runs
+  automatically at loop end.
 - [x] Label outcome + route — findings go to `feedback/{confirmed,needs_review,
   false_positives}/` for Phase 8; structured report in `feedback/reports/`.
 - [ ] Code-gen verifier: for `needs_review` findings, model writes a verification

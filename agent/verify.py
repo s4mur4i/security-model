@@ -27,36 +27,40 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDBACK = os.path.join(REPO, "feedback")
 
-# Concrete proof of code execution / data access — real compromise.
-_STRONG = [
-    r"uid=\d+\(", r"\bgid=\d+", r"root:.*:0:0:", r"/etc/passwd",
-    r"/bin/(?:ba)?sh\b", r"\b[0-9a-f]{32}\b.*(?:reflected|echoed)",
-    r"command executed", r"groups=\d+\(",
-]
-# The tool didn't actually run or returned nothing.
-_FAILED = [
-    r"^\[refused", r"^\[timeout", r"^\[tool not installed", r"^\[exit \d+, no output",
-    r"^\[docker not", r"no output", r"\bconnection refused\b",
-]
-# Plausible but unproven language.
-_WEAK = [
-    "may be vulnerable", "potentially", "could be", "version may", "appears to",
-    "possible", "might be", "likely vulnerable", "manual analysis", "advised",
-]
+# A runner/dispatch error token — these are emitted by OUR code (trusted), and
+# only recognised when the WHOLE evidence is exactly one such bracketed token.
+# A target can't use these to suppress a real finding because we never match a
+# substring, only the entire evidence string.
+_RUNNER_ERR = re.compile(
+    r"^\[(?:refused|timeout|tool not installed|exit \d+, no output|docker not"
+    r"[^\]]*|unknown tool|invalid[^\]]*|missing required[^\]]*|[^\]]*crashed)[^\]]*\]$")
 
 
-def classify_finding(finding):
+def _clean(s, cap=400):
+    """Collapse to a single safe line: drop control chars + newlines and the
+    markdown-structural characters an attacker-influenced string could use to
+    forge report headings/verdict markers. For display and for the stored copy."""
+    s = "".join(ch for ch in str(s or "") if ch == " " or (ch >= " " and ch != "\x7f"))
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.lstrip("#>*`-| ").replace("```", "")
+    return s[:cap]
+
+
+def classify_finding(finding, attested=False):
+    """Verdict from a finding. IMPORTANT: the `evidence` field is written by the
+    model from tool output that the TARGET partly controls, so it is never
+    trusted as proof. Default is needs_review; 'confirmed' is only returned when
+    `attested` is True — i.e. an out-of-band re-test (the code-gen verifier)
+    produced the proof, not the model's narrative. 'false_positive' is used only
+    when there is no evidence or the whole evidence is a trusted runner error."""
     ev = (finding.get("evidence", "") or "").strip()
-    low = ev.lower()
     if not ev:
         return "false_positive", "no evidence recorded"
-    if any(re.search(p, low, re.MULTILINE) for p in _STRONG):
-        return "confirmed", "evidence shows concrete command execution / data access"
-    if any(re.search(p, low, re.MULTILINE) for p in _FAILED):
-        return "false_positive", "tool failed or returned no evidence"
-    if any(w in low for w in _WEAK):
-        return "needs_review", "plausible but unproven — speculative evidence"
-    return "needs_review", "no concrete proof of exploitation in evidence"
+    if _RUNNER_ERR.match(ev):
+        return "false_positive", "tool failed (runner error) — no evidence produced"
+    if attested:
+        return "confirmed", "verified out-of-band by re-execution"
+    return "needs_review", "claimed by the agent — requires out-of-band verification"
 
 
 def generate_report(findings, target, mode, persist=True):
@@ -64,11 +68,21 @@ def generate_report(findings, target, mode, persist=True):
     counts = {"confirmed": 0, "false_positive": 0, "needs_review": 0}
     sev_counts = {}
     for f in findings:
-        verdict, reason = classify_finding(f)
+        verdict, reason = classify_finding(f, attested=bool(f.get("attested")))
         counts[verdict] += 1
-        sev = (f.get("severity") or "unknown").lower()
+        sev = _clean(f.get("severity") or "unknown", 24).lower()
         sev_counts[sev] = sev_counts.get(sev, 0) + 1
-        classified.append({**f, "verdict": verdict, "verdict_reason": reason})
+        # store sanitized, strongly-shaped fields so target-controlled free text
+        # can't forge verdict markers or structure downstream (report / Phase 8)
+        classified.append({
+            "title": _clean(f.get("title"), 160),
+            "severity": sev,
+            "evidence": _clean(f.get("evidence"), 500),
+            "remediation": _clean(f.get("remediation"), 300),
+            "target": _clean(f.get("target"), 80),
+            "verdict": verdict,
+            "verdict_reason": reason,
+        })
 
     report = {
         "target": target,
