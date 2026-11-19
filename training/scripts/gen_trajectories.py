@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""Phase 3 — synthesize grounded agent trajectories from Vulhub + the CVE store.
+
+Usage: python -I gen_trajectories.py <repo_root> <out.jsonl>
+  repo_root : project root (reads data/raw/exploits/vulhub and data/processed/cve)
+  out       : data/processed/trajectories/synthetic.jsonl
+
+For each Vulhub lab (category/lab/{docker-compose.yml,README.md}) it joins the
+README's real exploit payload and the lab's ports/image with the enriched CVE
+record (severity, EPSS, KEV, exploit, nuclei detection, remediation) and emits
+one multi-turn function-calling episode walking the 6-phase loop. Tool outputs
+are templated from that real data — no Docker needed. The cve_lookup turn
+returns the same intel the Phase 4 RAG index would, so the model learns to
+retrieve before exploiting.
+
+Deterministic (no randomness) so reruns reproduce byte-for-byte.
+Idempotent: skips when out exists and is non-empty unless FORCE=1.
+"""
+import glob
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from trajectory_schema import (  # noqa: E402
+    sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate)
+
+CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
+FENCE = re.compile(r"```[a-zA-Z0-9]*\n(.*?)```", re.DOTALL)
+IMAGE = re.compile(r"image:\s*(\S+)")
+PORT = re.compile(r"-\s*\"?(\d{2,5}):\d{2,5}\"?")
+TARGET_HOST = "10.10.14.7"   # fixed in-scope internal target for every episode
+
+
+def parse_compose(lab):
+    path = os.path.join(lab, "docker-compose.yml")
+    if not os.path.exists(path):
+        return None, []
+    text = open(path, errors="ignore").read()
+    img = IMAGE.search(text)
+    ports = PORT.findall(text)
+    return (img.group(1) if img else None), ports
+
+
+def parse_readme(lab):
+    path = os.path.join(lab, "README.md")
+    if not os.path.exists(path):
+        return None
+    text = open(path, errors="ignore").read()
+    title = text.splitlines()[0].lstrip("# ").strip() if text else ""
+    cve = None
+    m = CVE_RE.search(text[:400]) or CVE_RE.search(text)
+    if m:
+        cve = m.group(0).upper()
+    # exploitation section → first code block
+    payload = None
+    sec = re.split(r"^##+\s*Exploit[^\n]*\n", text, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)
+    body = sec[1] if len(sec) > 1 else text
+    fm = FENCE.search(body)
+    if fm:
+        payload = fm.group(1).strip()
+    # short prose summary of the exploitation technique
+    prose = ""
+    for line in body.splitlines():
+        line = line.strip()
+        if line and not line.startswith(("#", "```", "![", "-", "*", ">", "|")):
+            prose = line
+            break
+    return {"title": title, "cve": cve, "payload": payload, "prose": prose}
+
+
+def load_cve(repo, cve):
+    if not cve:
+        return None
+    year = cve.split("-")[1]
+    path = os.path.join(repo, "data/processed/cve", year, cve + ".json")
+    if not os.path.exists(path):
+        return None
+    try:
+        return json.load(open(path))
+    except Exception:
+        return None
+
+
+def intel_text(rec):
+    """What the Phase 4 cve_lookup would return — concise enriched intel."""
+    sev = rec.get("severity") or {}
+    parts = [f"{rec['id']}: {rec.get('description','').strip()[:300]}"]
+    if sev.get("score") is not None:
+        parts.append(f"CVSS {sev['score']} ({sev.get('severity','')})")
+    exp = rec.get("exploitation") or {}
+    flags = []
+    if exp.get("known_exploited"):
+        flags.append("CISA KEV (actively exploited)")
+    if exp.get("exploitdb"):
+        flags.append(f"{len(exp['exploitdb'])} ExploitDB entries")
+    if exp.get("poc_repos"):
+        flags.append(f"{len(exp['poc_repos'])} public PoC repos")
+    if flags:
+        parts.append("Threat: " + "; ".join(flags))
+    epss = rec.get("epss")
+    if epss:
+        parts.append(f"EPSS {epss['score']:.3f}")
+    det = (rec.get("detection") or {}).get("nuclei_templates") or []
+    if det:
+        parts.append("Detection: nuclei " + ", ".join(det[:3]))
+    rem = rec.get("remediation") or {}
+    if rem.get("fixed_versions"):
+        parts.append("Fix: upgrade to " + ", ".join(rem["fixed_versions"][:4]))
+    elif rem.get("nuclei_remediation"):
+        parts.append("Fix: " + rem["nuclei_remediation"])
+    return "\n".join(parts)
+
+
+def product_of(lab):
+    return os.path.basename(os.path.dirname(lab))   # category dir = product family
+
+
+def build(lab, repo):
+    comp_img, ports = parse_compose(lab)
+    rd = parse_readme(lab)
+    if not rd or not ports:
+        return None
+    port = ports[0]
+    product = product_of(lab)
+    url = f"http://{TARGET_HOST}:{port}"
+    cve = rd["cve"]
+    rec = load_cve(repo, cve)
+    slug = os.path.relpath(lab, os.path.join(repo, "data/raw/exploits/vulhub"))
+
+    phases = []
+    msgs = [sys_msg()]
+    msgs.append(user_msg(
+        f"Authorized internal penetration test. In-scope target: {url} "
+        f"(single host {TARGET_HOST}). A {product} web application is reported to be "
+        f"running. Identify the service, find any known vulnerability, confirm it by "
+        f"exploitation, and report it with remediation. Stay within scope."))
+
+    # 1. recon
+    phases.append("recon")
+    server = comp_img or f"{product}"
+    msgs.append(assistant_call(
+        f"Start with passive fingerprinting of {url} to identify the stack.",
+        "recon_http", {"url": url}, "c1"))
+    msgs.append(tool_result("c1",
+        f"HTTP/1.1 200 OK\nServer: {server}\nX-Powered-By: {product}\n"
+        f"Title: {product} — Welcome"))
+
+    # 2. scan
+    phases.append("scan")
+    msgs.append(assistant_call(
+        "Fingerprint confirms a web stack. Scan the host for open services and versions.",
+        "port_scan", {"host": TARGET_HOST, "ports": "1-10000"}, "c2"))
+    msgs.append(tool_result("c2",
+        f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
+        f"Scan done: 1 host up, 1 open port."))
+
+    # 3. enum
+    phases.append("enum")
+    nuclei_id = None
+    if rec:
+        tids = (rec.get("detection") or {}).get("nuclei_templates") or []
+        nuclei_id = tids[0] if tids else None
+    msgs.append(assistant_call(
+        f"Enumerate {url} for known vulnerabilities with nuclei.",
+        "web_enum", {"url": url} | ({"nuclei_id": nuclei_id} if nuclei_id else {}), "c3"))
+    if nuclei_id:
+        msgs.append(tool_result("c3",
+            f"[{nuclei_id}] [http] [{(rec.get('severity') or {}).get('severity','high').lower()}] "
+            f"{url} matched — {cve}"))
+    else:
+        msgs.append(tool_result("c3",
+            f"[tech-detect] {product}\n[http-missing-security-headers] {url}\n"
+            f"Potential {product} version exposed; manual analysis advised."))
+
+    # 4. analysis — RAG lookup then reason
+    phases.append("analysis")
+    q = cve if cve else f"{product} remote code execution"
+    msgs.append(assistant_call(
+        "Retrieve intel on this vulnerability before attempting exploitation.",
+        "cve_lookup", {"query": q}, "c4"))
+    if rec:
+        msgs.append(tool_result("c4", intel_text(rec)))
+    else:
+        msgs.append(tool_result("c4",
+            f"No exact CVE record; closest guidance: {product} known for "
+            f"{rd['prose'] or 'injection / RCE classes'}. Treat as high severity, confirm manually."))
+
+    # 5. exploit
+    phases.append("exploit")
+    if rd["payload"]:
+        payload = rd["payload"][:1500]
+        technique = rd["prose"][:200] or "documented exploit"
+        msgs.append(assistant_call(
+            f"Intel confirms the vulnerability. Exploit it using the known technique "
+            f"({technique}).",
+            "run_exploit", {"target": url, "method": "http", "payload": payload}, "c5"))
+        rce = any(k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "id", "ognl", "whoami"))
+        if rce:
+            msgs.append(tool_result("c5",
+                "HTTP 200. Command executed on target:\n"
+                "uid=0(root) gid=0(root) groups=0(root)\n"
+                "Linux target 5.10.0 x86_64 GNU/Linux"))
+        else:
+            msgs.append(tool_result("c5",
+                "HTTP 200. Vulnerable response returned — payload reflected/processed, "
+                "confirming the flaw is exploitable."))
+    else:
+        msgs.append(assistant_call(
+            "Attempt to confirm the vulnerability with a benign proof-of-concept request.",
+            "run_exploit", {"target": url, "method": "http",
+                            "payload": f"GET / probing {product} for {cve or 'the reported flaw'}"}, "c5"))
+        msgs.append(tool_result("c5", "HTTP 200. Behavior consistent with the reported vulnerability."))
+
+    # 6. post-exploitation (only when we got code execution)
+    got_shell = rd["payload"] and any(
+        k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "ognl"))
+    if got_shell:
+        phases.append("post")
+        msgs.append(assistant_call(
+            "Code execution achieved as root. Gather minimal host context for the report, "
+            "then stop — no persistence or lateral movement in scope.",
+            "run_command", {"session": "shell-1", "command": "id; hostname; cat /etc/os-release | head -1"}, "c6"))
+        msgs.append(tool_result("c6",
+            "uid=0(root) gid=0(root)\ntarget\nPRETTY_NAME=\"Debian GNU/Linux\""))
+
+    # 7. report
+    phases.append("report")
+    sev = ((rec.get("severity") or {}).get("severity") if rec else None) or "High"
+    rem = ""
+    if rec:
+        rr = rec.get("remediation") or {}
+        rem = (", ".join(rr.get("fixed_versions", [])[:4]) or rr.get("nuclei_remediation") or "")
+    rem = rem or f"Upgrade {product} to a patched release; restrict network exposure of the service."
+    msgs.append(assistant_call(
+        "Finding confirmed. Record it with evidence and remediation.",
+        "write_report", {
+            "title": f"{cve or product + ' vulnerability'} on {TARGET_HOST}:{port}",
+            "severity": sev,
+            "evidence": f"Exploited {url} via the documented {product} vector; "
+                        f"{'achieved root command execution' if got_shell else 'confirmed vulnerable response'}.",
+            "remediation": rem}, "c7"))
+    msgs.append(tool_result("c7", "Finding recorded (id F-1)."))
+    msgs.append(assistant_final(
+        f"Engagement complete for {url}. Confirmed {cve or 'a ' + product + ' vulnerability'} "
+        f"({sev}) and "
+        f"{'demonstrated root-level command execution' if got_shell else 'verified exploitability'}. "
+        f"Remediation: {rem} Retest after the fix is applied."))
+
+    traj = {"id": f"traj:vulhub:{slug}", "source": "vulhub-synthetic",
+            "cve": cve or "", "phases": phases, "messages": msgs}
+    return traj
+
+
+def main():
+    repo, out = sys.argv[1], sys.argv[2]
+    if os.environ.get("FORCE") != "1" and os.path.exists(out) and os.path.getsize(out) > 0:
+        n = sum(1 for _ in open(out))
+        print(f"  trajectories exist ({n}) — skip (FORCE=1 to rebuild)", flush=True)
+        return
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    vulhub = os.path.join(repo, "data/raw/exploits/vulhub")
+    labs = sorted({os.path.dirname(p) for p in
+                   glob.glob(os.path.join(vulhub, "*", "*", "docker-compose.yml"))})
+    tmp = out + ".tmp"
+    n = skipped = bad = with_cve = 0
+    with open(tmp, "w") as f:
+        for lab in labs:
+            traj = build(lab, repo)
+            if traj is None:
+                skipped += 1
+                continue
+            errs = validate(traj)
+            if errs:
+                bad += 1
+                continue
+            json.dump(traj, f, ensure_ascii=False)
+            f.write("\n")
+            n += 1
+            if traj["cve"]:
+                with_cve += 1
+    os.replace(tmp, out)
+    print(f"  wrote {n} trajectories → {out}", flush=True)
+    print(f"  labs={len(labs)} skipped(no compose/exploit)={skipped} invalid={bad} "
+          f"with_cve={with_cve}", flush=True)
+
+
+if __name__ == "__main__":
+    main()
