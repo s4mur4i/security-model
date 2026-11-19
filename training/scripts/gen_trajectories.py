@@ -141,8 +141,8 @@ def build(lab, repo):
     phases.append("recon")
     server = comp_img or f"{product}"
     msgs.append(assistant_call(
-        f"Start with passive fingerprinting of {url} to identify the stack.",
-        "recon_http", {"url": url}, "c1"))
+        f"Start with an HTTP fingerprint of {url} to identify the stack.",
+        "run_tool", {"tool": "httpx", "target": url}, "c1"))
     msgs.append(tool_result("c1",
         f"HTTP/1.1 200 OK\nServer: {server}\nX-Powered-By: {product}\n"
         f"Title: {product} — Welcome"))
@@ -151,7 +151,7 @@ def build(lab, repo):
     phases.append("scan")
     msgs.append(assistant_call(
         "Fingerprint confirms a web stack. Scan the host for open services and versions.",
-        "port_scan", {"host": TARGET_HOST, "ports": "1-10000"}, "c2"))
+        "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
     msgs.append(tool_result("c2",
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
@@ -183,7 +183,7 @@ def build(lab, repo):
         nuclei_id = tids[0] if tids else None
     msgs.append(assistant_call(
         f"Enumerate {url} for known vulnerabilities with nuclei.",
-        "web_enum", {"url": url} | ({"nuclei_id": nuclei_id} if nuclei_id else {}), "c3"))
+        "run_tool", {"tool": "nuclei", "target": url}, "c3"))
     if nuclei_id:
         msgs.append(tool_result("c3",
             f"[{nuclei_id}] [http] [{(rec.get('severity') or {}).get('severity','high').lower()}] "

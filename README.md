@@ -355,9 +355,10 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
 > RAG at inference, not weights.
 
 - [x] Trajectory schema → `training/scripts/trajectory_schema.py` — shared agent tool
-  surface (function-calling: recon_http, port_scan, web_enum, **cve_lookup**,
-  **knowledge_lookup**, run_exploit, run_command, write_report), the 6-phase system
-  prompt, ChatML message builders, and a structural `validate()`.
+  surface (6 function-calling tools: **run_tool** (single recon/scan/enum surface —
+  httpx/nmap/nuclei/masscan/nikto/whatweb/netexec + OSINT/image scanners),
+  **cve_lookup**, **knowledge_lookup**, run_exploit, run_command, write_report), the
+  6-phase system prompt, ChatML message builders, and a structural `validate()`.
 - [x] Trajectory dataset → `data/processed/trajectories/*.jsonl` (multi-turn tool-use traces)
   - [x] `training/scripts/gen_trajectories.py` — **synthetic, grounded**: joins each
     Vulhub lab (real exploit payload + ports) with its enriched CVE record and emits a
@@ -503,9 +504,11 @@ Current runtime: `agent/dispatch.py` (tool-dispatch layer) + `agent/loop.py`
 (model driver). Run with `python -I agent/loop.py --target <IP> [--active]`;
 `make phase5` sanity-checks the pieces and prints usage. Findings → `feedback/findings.jsonl`.
 
-- [x] Tool schemas defined — `training/scripts/trajectory_schema.py` (8 tools:
-  recon_http, port_scan, web_enum, cve_lookup, knowledge_lookup, run_exploit,
-  run_command, write_report); single source of truth for prompt, training + dispatch
+- [x] Tool schemas defined — `training/scripts/trajectory_schema.py` (6 tools:
+  **run_tool** (unified recon/scan/enum: httpx/nmap/nuclei on host +
+  masscan/nikto/whatweb/netexec/OSINT/image scanners in containers),
+  cve_lookup, knowledge_lookup, run_exploit, run_command, write_report); single
+  source of truth for prompt, training + dispatch. One surface = no tool-name ambiguity
 - [x] Tool executor with timeout + output handling — `agent/dispatch.py`;
   handlers never raise (errors become tool-responses)
 - [x] Scope + safety enforced in code: strict single-host canonicalization,

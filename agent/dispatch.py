@@ -240,54 +240,23 @@ def _fmt_hits(res, kind):
     return "\n".join(lines)
 
 
-def h_recon_http(args, ctx):
-    url = ctx.scope_url(args.get("url") or "")
-    if url is None:
-        return f"[refused: url outside the authorized scope ({ctx.target_host}) or malformed]"
+# Host-run tools (execute on the Mac host, not a container). Each: input kind,
+# scoped flag, and an argv builder taking the validated target. Fixed configs —
+# the model supplies only the target, so there are no model-controlled flags.
+def _httpx_argv(url):
     tool = _recon_httpx_path()
     if tool and tool.endswith("curl"):
-        return _sh([tool, "-sI", "-m", "15", url], timeout=20)
+        return [tool, "-sI", "-m", "15", url]
     if tool:
-        return _sh([tool, "-u", url, "-title", "-tech-detect", "-status-code",
-                    "-silent"], timeout=30)
-    return "[no httpx/curl available for recon]"
+        return [tool, "-u", url, "-title", "-tech-detect", "-status-code", "-silent"]
+    return None
 
 
-def _valid_ports(spec):
-    """Allow only nmap port specs made of digits, commas and hyphens (port
-    ranges), not host/shell metacharacters. Returns the spec or None."""
-    s = str(spec).strip()
-    return s if re.fullmatch(r"[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?)*", s) else None
-
-
-def h_port_scan(args, ctx):
-    host = ctx.scope_host(args.get("host") or "")   # canonical single host
-    if host is None:
-        return f"[refused: host outside the authorized scope ({ctx.target_host}) or not a single host]"
-    ports = args.get("ports") or "top"
-    cmd = ["nmap", "-sV", "-Pn"]
-    if ports == "top":
-        cmd += ["-F"]
-    else:
-        ps = _valid_ports(ports)
-        if ps is None:
-            return f"[refused: invalid port spec '{ports}']"
-        cmd += ["-p", ps]
-    cmd += [host]                                   # same canonical value as the gate
-    return _sh(cmd, timeout=ctx.timeout)
-
-
-def h_web_enum(args, ctx):
-    url = ctx.scope_url(args.get("url") or "")
-    if url is None:
-        return f"[refused: url outside the authorized scope ({ctx.target_host}) or malformed]"
-    cmd = ["nuclei", "-u", url, "-silent"]
-    if args.get("nuclei_id"):
-        nid = str(args["nuclei_id"])
-        if not re.fullmatch(r"[A-Za-z0-9._-]+", nid):
-            return f"[refused: invalid nuclei_id '{nid}']"
-        cmd += ["-id", nid]
-    return _sh(cmd, timeout=ctx.timeout)
+HOST_TOOLS = {
+    "httpx":  {"input": "url",  "scoped": True, "argv": _httpx_argv, "timeout": 30},
+    "nmap":   {"input": "host", "scoped": True, "argv": lambda t: ["nmap", "-sV", "-Pn", "-F", t], "timeout": 300},
+    "nuclei": {"input": "url",  "scoped": True, "argv": lambda t: ["nuclei", "-u", t, "-silent"], "timeout": 300},
+}
 
 
 def h_run_exploit(args, ctx):
@@ -430,17 +399,18 @@ def _validate_ext(kind, value):
 
 
 def h_run_tool(args, ctx):
-    """Generic containerized-tool call. Scoped tools (masscan/nikto/whatweb/
-    netexec) hit the in-scope host and run in any mode; external tools
-    (theharvester/dnstwist/sherlock/trivy/grype/syft/trufflehog) reach beyond
-    the host and require active mode. Each runs a FIXED argv — the model only
-    supplies the one validated target."""
+    """The single recon/scan/enum surface. Host tools (httpx/nmap/nuclei) run on
+    the Mac host; the rest run in containers (runner.TOOL_SPECS). Scoped tools
+    hit the in-scope host and run in any mode; external tools reach beyond it and
+    require active mode. Every tool runs a FIXED config — the model supplies only
+    the validated target, so there are no model-controlled flags."""
     import runner
     name = (args.get("tool") or "").strip()
-    spec = runner.TOOL_SPECS.get(name)
+    host_spec = HOST_TOOLS.get(name)
+    spec = host_spec or runner.TOOL_SPECS.get(name)
     if not spec:
-        return (f"[run_tool: '{name}' not callable. Available: "
-                f"{', '.join(sorted(runner.TOOL_SPECS))}]")
+        avail = sorted(set(HOST_TOOLS) | set(runner.TOOL_SPECS))
+        return f"[run_tool: '{name}' not callable. Available: {', '.join(avail)}]"
     target = args.get("target") or ""
     ik = spec["input"]
     if spec["scoped"]:
@@ -454,6 +424,11 @@ def h_run_tool(args, ctx):
         tgt = _validate_ext(ik, target)
         if tgt is None:
             return f"[refused: invalid {ik} '{target}' for {name}]"
+    if host_spec:
+        argv = host_spec["argv"](tgt)
+        if argv is None:
+            return f"[{name}: tool not available on host]"
+        return _sh(argv, timeout=host_spec["timeout"])
     return runner.run_tool(name, tgt)
 
 
@@ -490,9 +465,6 @@ def h_write_report(args, ctx):
 HANDLERS = {
     "cve_lookup": h_cve_lookup,
     "knowledge_lookup": h_knowledge_lookup,
-    "recon_http": h_recon_http,
-    "port_scan": h_port_scan,
-    "web_enum": h_web_enum,
     "run_exploit": h_run_exploit,
     "run_command": h_run_command,
     "write_report": h_write_report,

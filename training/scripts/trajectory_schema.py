@@ -40,26 +40,6 @@ SYSTEM_PROMPT = (
 # and knowledge_lookup are the RAG retrievers backed by the Phase 4 Chroma store.
 AGENT_TOOLS = [
     {"type": "function", "function": {
-        "name": "recon_http",
-        "description": "Fingerprint a web target: HTTP headers, server/framework, title.",
-        "parameters": {"type": "object", "properties": {
-            "url": {"type": "string", "description": "Base URL, e.g. http://10.0.0.5:8080"}},
-            "required": ["url"]}}},
-    {"type": "function", "function": {
-        "name": "port_scan",
-        "description": "TCP port + service/version scan (nmap) of a host.",
-        "parameters": {"type": "object", "properties": {
-            "host": {"type": "string"},
-            "ports": {"type": "string", "description": "e.g. '1-1000' or 'top'"}},
-            "required": ["host"]}}},
-    {"type": "function", "function": {
-        "name": "web_enum",
-        "description": "Enumerate a web service for known vulns and content (nuclei, dir brute).",
-        "parameters": {"type": "object", "properties": {
-            "url": {"type": "string"},
-            "nuclei_id": {"type": "string", "description": "optional specific template id"}},
-            "required": ["url"]}}},
-    {"type": "function", "function": {
         "name": "cve_lookup",
         "description": "Retrieve enriched CVE intel (severity, exploit, detection, remediation) "
                        "from the knowledge base by free-text query or CVE id.",
@@ -92,18 +72,21 @@ AGENT_TOOLS = [
             "required": ["session", "command"]}}},
     {"type": "function", "function": {
         "name": "run_tool",
-        "description": "Run a containerized security tool against a target. Scoped tools hit "
-                       "the in-scope host: masscan (host port sweep), nikto (web server), "
-                       "whatweb (web fingerprint), netexec (SMB enum). External tools (active "
-                       "mode) reach wider: theharvester/dnstwist (domain OSINT), sherlock "
-                       "(username), trivy/grype/syft (scan a container image ref), trufflehog "
-                       "(secrets in a git URL).",
+        "description": "Run one security tool against a target — the single surface for recon, "
+                       "scanning and enumeration. Scoped tools hit the in-scope host: "
+                       "httpx (HTTP fingerprint), nmap (port/service scan), nuclei (known-vuln "
+                       "scan), masscan (fast port sweep), nikto (web server), whatweb (web "
+                       "fingerprint), netexec (SMB enum). External tools (active mode) reach "
+                       "wider: theharvester/dnstwist (domain OSINT), sherlock (username), "
+                       "trivy/grype/syft (scan a container image ref), trufflehog (git-URL secrets). "
+                       "Each runs a safe fixed configuration; supply only the target.",
         "parameters": {"type": "object", "properties": {
             "tool": {"type": "string",
-                     "enum": ["masscan", "nikto", "whatweb", "netexec", "theharvester",
-                              "dnstwist", "sherlock", "trivy", "grype", "syft", "trufflehog"]},
+                     "enum": ["httpx", "nmap", "nuclei", "masscan", "nikto", "whatweb",
+                              "netexec", "theharvester", "dnstwist", "sherlock",
+                              "trivy", "grype", "syft", "trufflehog"]},
             "target": {"type": "string",
-                       "description": "host/URL for scoped tools; domain/username/image-ref/git-URL for external"}},
+                       "description": "host or URL for scoped tools; domain/username/image-ref/git-URL for external"}},
             "required": ["tool", "target"]}}},
     {"type": "function", "function": {
         "name": "write_report",
