@@ -66,28 +66,6 @@ def _strip(s, tokens):
     return s
 
 
-def _toolcall_names(content):
-    for m in _TC.finditer(content or ""):
-        try:
-            yield json.loads(m.group(1)).get("name", "")
-        except Exception:
-            yield None
-
-
-def run_has_unknown_tool(messages):
-    """True if any tool call (embedded in content or a structured tool_calls key)
-    names a tool not in the registry — an anomalous/poisoned run we won't train on."""
-    for m in messages:
-        if m.get("role") == "assistant":
-            for n in _toolcall_names(m.get("content", "")):
-                if n not in TOOL_NAMES:
-                    return True
-        for tc in (m.get("tool_calls") or []):
-            if (tc.get("function") or {}).get("name") not in TOOL_NAMES:
-                return True
-    return False
-
-
 def _clean_leaf(s):
     """Strip ALL control tokens (incl <tool_call>) from a decoded string leaf/key,
     then cap. Without this a control token embedded INSIDE a tool-call argument
@@ -128,34 +106,40 @@ def _clamp_toolcalls(content):
 
 
 def sanitize_run(msgs):
-    """Return sanitized messages, or None if the run is anomalous (unknown tool,
-    or an unbalanced <tool_call> the regex can't fully consume). Tool/user/system
-    bodies are raw target output — clamp hard and strip ALL delimiters incl
-    <tool_call>; assistant turns keep <tool_call> with args clamped."""
-    if run_has_unknown_tool(msgs):
-        return None
+    """Return sanitized messages, or None if the run is anomalous. ALL checks run
+    on the STRIPPED string (strip _CTRL first, then validate + clamp the same
+    string) so there is no parser differential between what's validated and what's
+    emitted. Tool/user/system bodies are raw target output — strip ALL delimiters
+    incl <tool_call>; assistant turns keep <tool_call> with args clamped."""
     out = []
     for m in msgs:
         role = m.get("role", "")
         raw = m.get("content", "") or ""
         if role == "assistant":
-            # every <tool_call> must be part of a well-formed closed pair the
-            # regex consumes — reject nested/unclosed/malformed (parser differential)
-            n_pairs = len(list(_TC.finditer(raw)))
-            if not (raw.count("<tool_call>") == raw.count("</tool_call>") == n_pairs):
+            s = _strip(raw, _CTRL)                 # strip FIRST, then validate the same string
+            # every <tool_call> must be a well-formed closed pair the regex consumes
+            if not (s.count("<tool_call>") == s.count("</tool_call>") == len(list(_TC.finditer(s)))):
                 return None
-            content = _clamp_toolcalls(_strip(raw, _CTRL))[:MSG_CAP]
+            for tc in _TC.finditer(s):             # every call names a known tool
+                try:
+                    if json.loads(tc.group(1)).get("name", "") not in TOOL_NAMES:
+                        return None
+                except Exception:
+                    return None
+            content = _clamp_toolcalls(s)[:MSG_CAP]
         else:
             cap = TOOL_CAP if role == "tool" else MSG_CAP
             content = _strip(raw, _CTRL_UNTRUSTED)[:cap]
         nm = {**m, "content": content}
-        if m.get("tool_calls"):                   # structured form (defensive)
+        if m.get("tool_calls"):                    # structured form (defensive)
+            for tc in m["tool_calls"]:
+                if (tc.get("function") or {}).get("name") not in TOOL_NAMES:
+                    return None
             nm["tool_calls"] = [
-                {**tc, "function": {"name": (tc.get("function") or {}).get("name", ""),
+                {**tc, "function": {"name": tc["function"]["name"],
                                     "arguments": json.dumps(_clamp_args(
                                         _try_json((tc.get("function") or {}).get("arguments"))))[:ARGS_CAP]}}
-                for tc in m["tool_calls"]
-                if (tc.get("function") or {}).get("name") in TOOL_NAMES]
+                for tc in m["tool_calls"]]
         out.append(nm)
     return out
 
