@@ -89,6 +89,37 @@ def _pick_device():
     return "cpu"
 
 
+_WORD_RE = re.compile(r"[a-z0-9][a-z0-9.]{1,}")
+
+
+def _rerank(query, res, k, w_sem=0.6, w_lex=0.4):
+    """Blend cosine similarity with BM25-lite lexical overlap over the candidate
+    set, then take top-k. Lexical score uses candidate-set IDF so distinctive
+    terms (a product name, a version) outweigh common words."""
+    import math
+    ids, docs = res["ids"][0], res["documents"][0]
+    metas, dists = res["metadatas"][0], res["distances"][0]
+    qterms = set(_WORD_RE.findall(query.lower()))
+    toks = [set(_WORD_RE.findall(d.lower())) for d in docs]
+    n = len(docs)
+    df = {}
+    for ts in toks:
+        for t in ts & qterms:
+            df[t] = df.get(t, 0) + 1
+    scored = []
+    denom = len(qterms) or 1
+    for i in range(n):
+        lex = sum(math.log((n + 1) / (df.get(t, 0) + 0.5)) for t in (toks[i] & qterms))
+        sem = 1.0 - dists[i]
+        scored.append((w_sem * sem + w_lex * (lex / denom), i))
+    scored.sort(reverse=True)
+    order = [i for _, i in scored[:k]]
+    return {"ids": [[ids[i] for i in order]],
+            "documents": [[docs[i] for i in order]],
+            "metadatas": [[metas[i] for i in order]],
+            "distances": [[dists[i] for i in order]]}
+
+
 class Retriever:
     """Lazy, single-load wrapper over the Phase 4 Chroma store."""
 
@@ -112,13 +143,21 @@ class Retriever:
             self._cols[name] = self._client.get_collection(name)
         return self._cols[name]
 
-    def search(self, collection, query, k=5, where=None):
+    def search(self, collection, query, k=5, where=None, rerank=False):
+        """Semantic top-k. With rerank=True, fetch a larger candidate set and
+        re-order it by a blend of cosine similarity and BM25-lite lexical overlap
+        with the query — recovers exact product/keyword matches that a general
+        embedder misses."""
         self._ensure()
         emb = self._model.encode([query], normalize_embeddings=True,
                                  convert_to_numpy=True)[0].tolist()
-        return self._col(collection).query(
-            query_embeddings=[emb], n_results=k, where=where,
+        nfetch = max(k, 40) if rerank else k
+        res = self._col(collection).query(
+            query_embeddings=[emb], n_results=nfetch, where=where,
             include=["documents", "metadatas", "distances"])
+        if not rerank or not res["ids"][0]:
+            return res
+        return _rerank(query, res, k)
 
 
 # --------------------------------------------------------------------------
@@ -202,7 +241,7 @@ def h_cve_lookup(args, ctx):
         return "[cve_lookup: 'query' required]"
     where = {"kev": True} if args.get("kev_only") else None
     try:
-        res = ctx.retriever.search("cve", q, k=5, where=where)
+        res = ctx.retriever.search("cve", q, k=5, where=where, rerank=True)
     except Exception as e:
         return f"[cve_lookup failed: {e}]"
     return _fmt_hits(res, kind="cve")
@@ -213,7 +252,7 @@ def h_knowledge_lookup(args, ctx):
     if not q:
         return "[knowledge_lookup: 'query' required]"
     try:
-        res = ctx.retriever.search("knowledge", q, k=5)
+        res = ctx.retriever.search("knowledge", q, k=5, rerank=True)
     except Exception as e:
         return f"[knowledge_lookup failed: {e}]"
     return _fmt_hits(res, kind="knowledge")

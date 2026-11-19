@@ -62,32 +62,32 @@ def build_retrieval_queries(limit=None):
     return out
 
 
+def _score(ranks):
+    n = len(ranks)
+    found = [x for x in ranks if x]
+    return {"queries": n,
+            "recall@1": round(sum(1 for x in found if x <= 1) / n, 3),
+            "recall@5": round(sum(1 for x in found if x <= 5) / n, 3),
+            "recall@10": round(sum(1 for x in found if x <= 10) / n, 3),
+            "mrr": round(sum(1 / x for x in found) / n, 3)}
+
+
 def eval_retrieval():
     from dispatch import Retriever
     r = Retriever(CHROMA)
     queries = build_retrieval_queries()
-    ranks = []
+    sem, hyb = [], []
     for q, cve in queries:
-        res = r.search("cve", q, k=10)
-        ids = res.get("ids", [[]])[0]
-        rank = ids.index(cve) + 1 if cve in ids else None
-        ranks.append(rank)
-    n = len(ranks)
-    found = [x for x in ranks if x]
-    metrics = {
-        "queries": n,
-        "recall@1": round(sum(1 for x in found if x <= 1) / n, 3),
-        "recall@5": round(sum(1 for x in found if x <= 5) / n, 3),
-        "recall@10": round(sum(1 for x in found if x <= 10) / n, 3),
-        "mrr": round(sum(1 / x for x in found) / n, 3),
-    }
+        ids = r.search("cve", q, k=10).get("ids", [[]])[0]
+        sem.append(ids.index(cve) + 1 if cve in ids else None)
+        ids_h = r.search("cve", q, k=10, rerank=True).get("ids", [[]])[0]
+        hyb.append(ids_h.index(cve) + 1 if cve in ids_h else None)
+    ms, mh = _score(sem), _score(hyb)
     print("\n=== Retrieval eval (Vulhub description → CVE) ===")
-    print(f"  queries   : {metrics['queries']}")
-    print(f"  recall@1  : {metrics['recall@1']}")
-    print(f"  recall@5  : {metrics['recall@5']}")
-    print(f"  recall@10 : {metrics['recall@10']}")
-    print(f"  MRR       : {metrics['mrr']}")
-    return metrics
+    print(f"  {'':10} {'semantic':>10} {'hybrid':>10}")
+    for key in ("recall@1", "recall@5", "recall@10", "mrr"):
+        print(f"  {key:10} {ms[key]:>10} {mh[key]:>10}")
+    return {"semantic": ms, "hybrid": mh}
 
 
 # --- planning eval ---------------------------------------------------------

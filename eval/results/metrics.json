@@ -1,9 +1,18 @@
 {
   "retrieval": {
-    "queries": 269,
-    "recall@1": 0.171,
-    "recall@5": 0.312,
-    "recall@10": 0.409,
-    "mrr": 0.235
+    "semantic": {
+      "queries": 269,
+      "recall@1": 0.171,
+      "recall@5": 0.312,
+      "recall@10": 0.409,
+      "mrr": 0.235
+    },
+    "hybrid": {
+      "queries": 269,
+      "recall@1": 0.271,
+      "recall@5": 0.435,
+      "recall@10": 0.483,
+      "mrr": 0.339
+    }
   }
 }
