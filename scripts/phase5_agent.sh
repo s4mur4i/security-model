@@ -18,11 +18,15 @@ info "Checking dispatch layer imports + a read-only tool (cve_lookup)..."
 "$PY" -I "$REPO_ROOT/agent/dispatch.py" cve_lookup '{"query":"log4shell jndi"}' \
     | head -2 || { err "dispatch smoke failed"; exit 1; }
 
-ADAPTER="$REPO_ROOT/training/checkpoints/pentest-lora"
+# Report the adapter the agent will ACTUALLY load: CURRENT (promoted by Phase 8)
+# if present, else the pentest-lora-v4 default — same resolution as loop.py.
+CKPT="$REPO_ROOT/training/checkpoints"
+ADAPTER_NAME="$(cat "$CKPT/CURRENT" 2>/dev/null || echo pentest-lora-v4)"
+ADAPTER="$CKPT/$ADAPTER_NAME"
 if [ -f "$ADAPTER/adapters.safetensors" ]; then
-    log "LoRA adapter present ($ADAPTER)."
+    log "LoRA adapter present ($ADAPTER_NAME)."
 else
-    warn "No LoRA adapter yet — run 'make phase3' + the MLX training command, or use --base."
+    warn "No LoRA adapter '$ADAPTER_NAME' yet — run 'make phase3' + the MLX training command, or use --base."
 fi
 
 cat <<EOF
