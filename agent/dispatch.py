@@ -414,7 +414,13 @@ def h_run_tool(args, ctx):
     target = args.get("target") or ""
     ik = spec["input"]
     if spec["scoped"]:
-        tgt = ctx.scope_host(target) if ik == "host" else ctx.scope_url(target) if ik == "url" else None
+        if ik == "host":
+            # tolerate a URL where a host is expected (the model often passes the
+            # full URL) — extract the hostname before the scope check
+            raw = urllib.parse.urlparse(target).hostname or target if "://" in target else target
+            tgt = ctx.scope_host(raw)
+        else:
+            tgt = ctx.scope_url(target)
         if tgt is None:
             return f"[refused: {name} target outside scope ({ctx.target_host}) or malformed]"
     else:

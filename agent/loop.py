@@ -171,12 +171,14 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             print("    (repeated identical call — stopping)", flush=True)
             break
         last_call = sig
-        # guard 2: same tool hammered with slightly different args (e.g. the
-        # model fumbling a tool name) — 3 in a row is a stall
-        same_name_streak = same_name_streak + 1 if name == prev_name else 0
-        prev_name = name
+        # guard 2: the SAME effective tool hammered 3× in a row is a stall. Use
+        # the inner tool for run_tool (every recon/scan call shares that outer
+        # name, so comparing names alone would false-trip on httpx→nmap→nuclei).
+        ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
+        same_name_streak = same_name_streak + 1 if ident == prev_name else 0
+        prev_name = ident
         if same_name_streak >= 2:
-            print(f"    (called '{name}' 3× in a row — stopping)", flush=True)
+            print(f"    (called '{ident}' 3× in a row — stopping)", flush=True)
             break
         result = dispatch(name, call_args, ctx)
         messages.append({"role": "tool", "content": result})
