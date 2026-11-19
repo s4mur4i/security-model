@@ -19,3 +19,6 @@ __pycache__/
 
 # Phase run logs (regenerable)
 logs/*.log
+
+# Agent runtime findings (regenerable)
+feedback/findings.jsonl

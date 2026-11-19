@@ -429,8 +429,8 @@ collections). Each step is idempotent — `FORCE=1` rebuilds.
   + `knowledge`), metadata flattened for filtering — `rag/build_index.py build`
 - [x] Retrieval function: `rag/build_index.py query` → top-K; **filterable by
   KEV/min-CVSS/severity/year**; `stats` for coverage. Model `all-MiniLM-L6-v2`, cosine.
-- [ ] Integrate into agent context injection (loop phase 3) — the `cve_lookup` /
-  `knowledge_lookup` tools in `trajectory_schema.py` are the call surface
+- [x] Integrate into agent context injection — `agent/dispatch.py`'s `cve_lookup`
+  / `knowledge_lookup` handlers query this store live during the loop (Phase 5)
 - [ ] Periodic re-index cron (NVD/KEV/EPSS update daily)
 
 ```bash
@@ -482,14 +482,26 @@ def index_cve(cve_id, description, cvss, cwe, affected):
 > (`ffuf -w`, `hydra -P`, nuclei); it is deliberately **not** fed into Phase 2
 > JSONL — raw payload lists teach the model nothing and only add noise.
 
-- [ ] Stand up MCP execution layer: Dockerized security-tool MCP server(s), SecLists mounted as a shared volume
-- [ ] Define tool schemas (nmap, nuclei, httpx, subfinder, curl, python_exec)
-- [ ] Write tool executor (subprocess wrapper with timeout + output truncation)
-- [ ] Write sandboxed code runner (Docker container for generated exploit code)
-- [ ] Build system prompt with tool definitions
-- [ ] Implement tool call loop: LLM → tool call → result → LLM → next step
-- [ ] Test single-tool calls work correctly
-- [ ] Test multi-tool chain: subfinder → httpx → nuclei
+Current runtime: `agent/dispatch.py` (tool-dispatch layer) + `agent/loop.py`
+(model driver). Run with `python -I agent/loop.py --target <IP> [--active]`;
+`make phase5` sanity-checks the pieces and prints usage. Findings → `feedback/findings.jsonl`.
+
+- [x] Tool schemas defined — `training/scripts/trajectory_schema.py` (8 tools:
+  recon_http, port_scan, web_enum, cve_lookup, knowledge_lookup, run_exploit,
+  run_command, write_report); single source of truth for prompt, training + dispatch
+- [x] Tool executor with timeout + output handling — `agent/dispatch.py`;
+  handlers never raise (errors become tool-responses)
+- [x] Scope + safety enforced in code: strict single-host canonicalization,
+  `--active` gate for exploitation, argv-only exec (no shell) — verified against
+  command-injection / SSRF / scope-expansion
+- [x] System prompt with tool definitions — rendered by `trajectories_to_mlx.render_system`
+- [x] Tool-call loop: LLM → `<tool_call>` → dispatch → `<tool_response>` → LLM —
+  `agent/loop.py`, verified end-to-end against the fine-tuned adapter
+- [x] Single-tool calls verified (`python -I agent/dispatch.py <tool> <json>`)
+- [ ] Stand up MCP execution layer: Dockerized tool server(s), SecLists mounted;
+  route `run_exploit` method=metasploit/sqlmap + `run_command` sessions through it
+- [ ] Sandboxed code runner (Docker) for generated exploit code
+- [ ] Multi-tool chain against a live Vulhub lab (real target, `--active`)
 
 **Tool schema example:**
 ```python
