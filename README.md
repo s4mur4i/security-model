@@ -608,13 +608,18 @@ scope.txt
   automatically at loop end.
 - [x] Label outcome + route — findings go to `feedback/{confirmed,needs_review,
   false_positives}/` for Phase 8; structured report in `feedback/reports/`.
-- [x] Out-of-band re-test verifier — `verify.rce_probe()` + `attested_by_probe()` +
-  the loop's active-mode pass: re-fires an RCE finding with `expr <a> * <b>`
-  (random factors) and requires the **computed product** back in output position
-  (reflected request stripped first). A reflector echoes the request but cannot
-  compute the product, so reflection ≠ execution — only real RCE earns
-  `confirmed`, and only via the trusted `attested_idx` channel (never model data).
-  **Proven live**: struts2 computed the product → confirmed.
+- [x] Verifier — two tiers, because in-band proof is forgeable by an adversarial
+  target (which could compute `a*b` from the request, or reflect a token) and
+  findings feed training data:
+  - **OOB confirmation (sound)** — `verify.oob_probe()` makes the target call out
+    to a collaborator (`curl <token>.$AGENT_OOB_HOST`); `oob_confirmed()` checks
+    the collaborator's log. Only an executing host initiates the callback, and the
+    token can't be derived from the request. This is the ONLY path to `confirmed`
+    (via the trusted `attested_idx`, never model data). Needs a collaborator
+    (interactsh / Burp Collaborator / self-hosted) via `AGENT_OOB_HOST`+`AGENT_OOB_LOG`.
+  - **In-band signal (advisory)** — `rce_probe()`/`inband_rce_signal()` re-fire
+    `expr <a> + <b>` and check the computed sum on an output line. Reproduces the
+    RCE for the operator but **never confirms** (derivable from the request).
 - [ ] Generalize beyond `cmd=`-style RCE (SQLi/LFI/SSRF nonce probes); reusable
   PoC templates in `verification/code_templates/` keyed by CVE/class
 
