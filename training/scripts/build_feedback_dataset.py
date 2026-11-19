@@ -21,11 +21,16 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from trajectories_to_mlx import render  # noqa: E402
+from trajectory_schema import TOOL_NAMES  # noqa: E402
+
+_TC = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DOTALL)
+ARG_CAP = 200           # clamp each string tool-call argument
 
 FEEDBACK = os.path.join(REPO, "feedback")
 DECISIONS = os.path.join(FEEDBACK, "decisions.jsonl")
@@ -59,16 +64,69 @@ def _strip(s):
     return s
 
 
+def _toolcall_names(content):
+    for m in _TC.finditer(content or ""):
+        try:
+            yield json.loads(m.group(1)).get("name", "")
+        except Exception:
+            yield None
+
+
+def run_has_unknown_tool(messages):
+    """True if any tool call (embedded in content or a structured tool_calls key)
+    names a tool not in the registry — an anomalous/poisoned run we won't train on."""
+    for m in messages:
+        if m.get("role") == "assistant":
+            for n in _toolcall_names(m.get("content", "")):
+                if n not in TOOL_NAMES:
+                    return True
+        for tc in (m.get("tool_calls") or []):
+            if (tc.get("function") or {}).get("name") not in TOOL_NAMES:
+                return True
+    return False
+
+
+def _clamp_toolcalls(content):
+    """Re-serialize each embedded <tool_call>, clamping string argument values
+    (which can carry target-reflected text) and dropping malformed/unknown ones."""
+    def repl(m):
+        try:
+            obj = json.loads(m.group(1))
+            name = obj.get("name", "")
+            if name not in TOOL_NAMES:
+                return ""
+            args = obj.get("arguments", {})
+            if isinstance(args, dict):
+                args = {k: (v[:ARG_CAP] if isinstance(v, str) else v) for k, v in args.items()}
+            return "<tool_call>" + json.dumps({"name": name, "arguments": args},
+                                              ensure_ascii=False) + "</tool_call>"
+        except Exception:
+            return ""
+    return _TC.sub(repl, content or "")
+
+
 def sanitize_messages(msgs):
     """A `tool` message body is raw target output — clamp it hard and strip
     control tokens so we never train on large attacker-controlled blobs or let
-    them forge ChatML structure. Other turns are stripped (keeping <tool_call>)
-    and capped."""
+    them forge ChatML structure. Assistant turns keep their <tool_call> but with
+    argument values clamped; a structured tool_calls key is likewise clamped."""
     out = []
     for m in msgs:
         role = m.get("role", "")
         cap = TOOL_CAP if role == "tool" else MSG_CAP
-        out.append({**m, "content": _strip(m.get("content", ""))[:cap]})
+        content = _strip(m.get("content", ""))
+        if role == "assistant":
+            content = _clamp_toolcalls(content)
+        nm = {**m, "content": content[:cap]}
+        if m.get("tool_calls"):               # structured form (defensive)
+            tcs = []
+            for tc in m["tool_calls"]:
+                fn = tc.get("function") or {}
+                if fn.get("name") in TOOL_NAMES:
+                    tcs.append({**tc, "function": {"name": fn["name"],
+                                                   "arguments": _strip(str(fn.get("arguments", "")))[:ARG_CAP]}})
+            nm["tool_calls"] = tcs
+        out.append(nm)
     return out
 
 
@@ -104,6 +162,9 @@ def main():
             continue
         rep_findings = (run.get("report") or {}).get("findings") or []
         if not any(finding_id(f) in approved for f in rep_findings):
+            continue
+        if run_has_unknown_tool(run.get("messages") or []):
+            print(f"  skip {os.path.basename(path)}: unknown tool in trajectory (anomalous)")
             continue
         key = hashlib.sha1(json.dumps(run.get("messages"), sort_keys=True).encode()).hexdigest()
         if key in seen:
