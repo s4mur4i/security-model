@@ -350,7 +350,9 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
     each lab, runs real nmap/nuclei/curl + the real RAG index for the analysis turn,
     tears down. Opt-in (`--run`); plan-only by default. Grounded > synthetic.
   - [x] Quality filter: every trajectory passes `validate()` before write; ids deduped.
-  - [ ] Convert trajectories → MLX chat format and run the LoRA fine-tune (command below)
+  - [x] Convert trajectories → MLX `text` format — `training/scripts/trajectories_to_mlx.py`
+    (Hermes-3 ChatML + `<tool_call>`/`<tool_response>`; 290 train + 42 valid)
+  - [ ] Run the LoRA fine-tune + eval the adapter (command below)
 - [ ] Write axolotl config: `training/configs/security-7b-qlora.yaml`
 - [ ] Test run: 100 steps on small batch, verify loss drops
 - [ ] Full training run (~10-20 hours on 2x A100 for 7B)
@@ -359,29 +361,27 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
 - [ ] Push quantized version to Ollama local registry
 - [ ] Run eval benchmarks before/after to measure improvement
 
-**macOS Apple Silicon (M1/M2/M3/M4) — MLX is the primary path for this build:**
+**macOS Apple Silicon (M1/M2/M3/M4) — MLX is the primary path for this build.**
+`make phase3` builds the trajectories and renders them to the MLX dataset
+(`training/scripts/trajectories_to_mlx.py` → `data/processed/mlx/{train,valid}.jsonl`,
+Hermes-3 ChatML `text` format). Then LoRA-tune the pre-quantized 4-bit model:
 ```bash
-# Convert model to MLX format + quantize
-python -m mlx_lm.convert \
-  --hf-path NousResearch/Hermes-3-Llama-3.1-8B \
-  --mlx-path training/checkpoints/hermes-mlx \
-  --quantize --q-bits 4
-
-# LoRA fine-tune on Mac (no CUDA needed)
+# LoRA fine-tune on Mac (no CUDA needed) — 4-bit model, ~4.5GB download
 python -m mlx_lm.lora \
-  --model training/checkpoints/hermes-mlx \
+  --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \
   --train \
-  --data data/processed/ \
-  --iters 1000 \
-  --batch-size 4 \
-  --lora-layers 16 \
-  --adapter-path training/checkpoints/security-lora
+  --data data/processed/mlx \
+  --iters 400 \
+  --batch-size 1 \
+  --num-layers 8 \
+  --save-every 100 \
+  --adapter-path training/checkpoints/pentest-lora
 
 # Inference with adapter
 python -m mlx_lm.generate \
-  --model training/checkpoints/hermes-mlx \
-  --adapter-path training/checkpoints/security-lora \
-  --prompt "Analyze CVE-2021-44228"
+  --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \
+  --adapter-path training/checkpoints/pentest-lora \
+  --prompt "Pentest http://10.10.14.7:8080 running struts2."
 ```
 
 **axolotl config skeleton — Linux/CUDA only, out of scope for the Mac build.** Keep for later if you move to a cloud GPU (RunPod/Lambda); on Mac use the MLX path above.

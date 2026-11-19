@@ -24,17 +24,29 @@ if [ -f "$SYNTH" ]; then
     log "Trajectory dataset: $n episodes → $SYNTH"
 fi
 
+info "Rendering trajectories into MLX training text (Hermes-3 ChatML)..."
+MLX_DATA="$REPO_ROOT/data/processed/mlx"
+"$PY" -I "$REPO_ROOT/training/scripts/trajectories_to_mlx.py" "$TRAJ_DIR" "$MLX_DATA"
+
 cat <<EOF
 
   Optional — GOLD trajectories from live labs (needs Docker + nmap/nuclei):
     $PY -I training/scripts/gen_trajectories_vulhub.py $REPO_ROOT \\
         $TRAJ_DIR/live.jsonl --run --limit 20
+    # then re-run this phase to fold them into the MLX dataset (FORCE=1)
 
-  Next — fine-tune Hermes-3 on the trajectories with MLX (Apple Silicon):
-    mlx_lm.lora --model NousResearch/Hermes-3-Llama-3.1-8B \\
-        --train --data $TRAJ_DIR --iters 600 \\
-        --adapter-path training/checkpoints/pentest-lora
-  (Convert trajectories to MLX chat format first; see README Phase 3.)
+  Next — LoRA fine-tune Hermes-3 on Apple Silicon (MLX). The dataset dir
+  $MLX_DATA holds train.jsonl / valid.jsonl in 'text' format:
+    $PY -m mlx_lm lora \\
+        --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \\
+        --train --data $MLX_DATA \\
+        --iters 400 --batch-size 1 --num-layers 8 \\
+        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora
+    # inference with the adapter:
+    $PY -m mlx_lm generate \\
+        --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \\
+        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora \\
+        --prompt 'Pentest http://10.10.14.7:8080 running struts2.'
 EOF
 
-phase_banner "Phase 3 complete (trajectory data built)"
+phase_banner "Phase 3 complete (trajectory + MLX dataset built)"
