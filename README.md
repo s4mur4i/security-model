@@ -570,12 +570,17 @@ def execute_nmap(target: str, flags: str = "-sV -sC --top-ports 1000") -> str:
 
 ### Phase 6 — Recon → Vuln → Verify Pipeline
 
-- [ ] Write recon workflow: subdomain enum → port scan → service fingerprint → HTTP probe
-- [ ] Write vuln scan workflow: select nuclei templates based on discovered services → run scans
-- [ ] Write LLM analysis step: model analyzes scan results, identifies likely vulns
-- [ ] Write verification step (see Phase 7)
-- [ ] Write report generator: structured JSON output per finding
-- [ ] Test full pipeline on local lab (Vulhub Docker targets)
+The pipeline **is** the agent loop (`agent/loop.py`) + the Phase 7 verifier;
+`make phase6` checks the pieces and prints how to run an engagement.
+
+- [x] Recon → scan → enum workflow — the loop drives `run_tool` (httpx/nmap/nuclei/…)
+- [x] Vuln scan — nuclei via `run_tool`; the model picks follow-ups from its output
+- [x] LLM analysis step — `cve_lookup`/`knowledge_lookup` (RAG) before exploitation
+- [x] Verification step — `agent/verify.py` runs at the end of every loop (Phase 7)
+- [x] Report generator — structured JSON + markdown per engagement →
+  `feedback/reports/<target>_<ts>.{json,md}`; findings routed to verdict buckets
+- [x] Tested on a local Vulhub lab — the live struts2 run produced a CONFIRMED
+  RCE finding end-to-end (see Phase 5)
 
 **Pipeline flow:**
 ```
@@ -594,12 +599,16 @@ scope.txt
 
 ### Phase 7 — Verification + Code Generation
 
-- [ ] Build verification prompt: model receives raw finding + service info → decides real or false positive
-- [ ] Build code-check step: model searches `verification/code_templates/` for existing PoC for this CVE/vuln class
-- [ ] Build code-gen step: if no template found, model writes verification script (Python/curl/etc.)
-- [ ] Build sandboxed executor: runs generated code in Docker container against target
-- [ ] Capture execution result → feed back to model for confirmation
-- [ ] Label outcome: confirmed / false_positive / needs_manual_review
+- [x] Evidence-based classifier — `agent/verify.py` `classify_finding()`: labels
+  each finding confirmed / needs_review / false_positive from its evidence
+  (concrete command output/file read → confirmed; "may be vulnerable" → review;
+  tool failure/empty → false positive). Runs automatically at loop end.
+- [x] Label outcome + route — findings go to `feedback/{confirmed,needs_review,
+  false_positives}/` for Phase 8; structured report in `feedback/reports/`.
+- [ ] Code-gen verifier: for `needs_review` findings, model writes a verification
+  script and runs it sandboxed (via `runner.run_in_container`) → re-classify.
+  *(Next: deepens the heuristic classifier with an actual re-test.)*
+- [ ] Reusable PoC templates in `verification/code_templates/` keyed by CVE/class
 
 **Verification prompt pattern:**
 ```

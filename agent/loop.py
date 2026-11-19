@@ -155,6 +155,7 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     err_streak = same_name_streak = 0
     prev_name = None
     malformed = 0
+    findings = []          # write_report calls made this engagement → verified below
     for step in range(1, max_steps + 1):
         out = generate_turn(model, tok, render_prompt(messages))
         call = parse_tool_call(out)
@@ -202,6 +203,8 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
             print(f"    (called '{ident}' 3× in a row — stopping)", flush=True)
             break
         result = dispatch(name, call_args, ctx)
+        if name == "write_report" and not result.startswith("["):
+            findings.append(call_args)
         messages.append({"role": "tool", "content": result})
         print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
               + (" …" if result.count(chr(10)) else ""), flush=True)
@@ -216,7 +219,18 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     else:
         print(f"[reached max_steps={max_steps}]", flush=True)
 
-    print(f"\nFindings written to: {ctx.report_path}", flush=True)
+    # Phase 6/7: verify the findings this engagement produced + write a report.
+    from verify import generate_report
+    report = generate_report(findings, url, mode)
+    t = report["totals"]
+    print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
+    print(f"  confirmed={t['confirmed']} needs_review={t['needs_review']} "
+          f"false_positive={t['false_positive']}", flush=True)
+    for c in report["findings"]:
+        print(f"  [{c['verdict']}] {c.get('title','')[:70]}", flush=True)
+    if report.get("_report_path"):
+        print(f"\nReport → {report['_report_path']}", flush=True)
+    print(f"Raw findings → {ctx.report_path}", flush=True)
     return messages
 
 

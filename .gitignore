@@ -22,3 +22,9 @@ logs/*.log
 
 # Agent runtime findings (regenerable)
 feedback/findings.jsonl
+
+# Agent verification output (regenerable)
+feedback/reports/
+feedback/confirmed/findings.jsonl
+feedback/needs_review/findings.jsonl
+feedback/false_positives/findings.jsonl
