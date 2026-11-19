@@ -374,25 +374,56 @@ _EXT_USER_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 _EXT_IMAGEREF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./:@-]{0,200}$")
 
 
+def _allowlist(env):
+    """Operator allowlist from an env var (comma-separated), or None if unset."""
+    raw = os.environ.get(env, "").strip()
+    return {x.strip().lower() for x in raw.split(",") if x.strip()} or None
+
+
+def _host_allowed(host, allow):
+    """host is allowed if it equals or is a subdomain of an allowlisted entry."""
+    host = (host or "").lower()
+    return any(host == a or host.endswith("." + a) for a in allow)
+
+
 def _validate_ext(kind, value):
     """Validate an external (non-scoped) tool target by kind. Returns the clean
-    value or None. No shell metachars can pass (argv anyway), and the shape is
-    pinned per kind so a payload can't smuggle extra args."""
+    value or None. Shape is pinned per kind (no arg smuggling; argv anyway), and
+    when the operator sets an allowlist env the destination must be on it —
+    otherwise external recon is unconstrained beyond these syntactic checks.
+    (External tools also run on an isolated network; see runner.EXT_NETWORK.)"""
     v = (value or "").strip()
     if kind == "domain":
-        return v.lower() if _EXT_DOMAIN_RE.match(v) else None
+        if not _EXT_DOMAIN_RE.match(v):
+            return None
+        allow = _allowlist("AGENT_OSINT_DOMAINS")
+        return v.lower() if (allow is None or _host_allowed(v, allow)) else None
     if kind == "username":
         return v if _EXT_USER_RE.match(v) else None
     if kind == "imageref":
-        return v if _EXT_IMAGEREF_RE.match(v) else None
+        if not _EXT_IMAGEREF_RE.match(v):
+            return None
+        allow = _allowlist("AGENT_IMAGE_REGISTRIES")
+        if allow is None:
+            return v
+        # a registry host exists only when there's a '/'; the head counts as the
+        # registry only if it looks like one ('.' or ':port'). Bare 'alpine:tag'
+        # (no '/') is Docker Hub ⇒ docker.io.
+        if "/" not in v:
+            reg = "docker.io"
+        else:
+            head = v.split("/", 1)[0]
+            reg = head if ("." in head or ":" in head) else "docker.io"
+        return v if _host_allowed(reg.split(":", 1)[0], allow) else None
     if kind == "giturl":
         try:
             u = urllib.parse.urlparse(v)
         except Exception:
             return None
-        if u.scheme in ("http", "https") and u.hostname and " " not in v:
-            return v
-        return None
+        if u.scheme not in ("http", "https") or not u.hostname or " " in v:
+            return None
+        allow = _allowlist("AGENT_GIT_HOSTS")
+        return v if (allow is None or _host_allowed(u.hostname, allow)) else None
     return None
 
 

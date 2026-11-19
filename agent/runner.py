@@ -34,6 +34,10 @@ import subprocess
 MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framework")
 SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
 DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
+# External tools (OSINT / image / git scanners) must NOT share the lab network —
+# otherwise a scanner could pivot to in-scope hosts or the lab could interfere.
+# They run on this separate, internet-capable network (never set this to the lab net).
+EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "bridge")
 
 # Core images the runner already drives (pulled by default in Phase 0).
 CORE_IMAGES = [MSF_IMAGE, SQLMAP_IMAGE, "alpine"]
@@ -186,7 +190,10 @@ def run_tool(name, target, timeout=None):
     spec = TOOL_SPECS.get(name)
     if not spec:
         return f"[run_tool: '{name}' is not a callable tool]"
-    return run_in_container(spec["image"], spec["argv"](target),
+    # scoped tools reach the in-scope target on the lab network; external tools
+    # run on the isolated internet network so they can never touch the lab.
+    net = DOCKER_NETWORK if spec["scoped"] else EXT_NETWORK
+    return run_in_container(spec["image"], spec["argv"](target), network=net,
                             timeout=timeout or spec["timeout"], platform=spec.get("platform"))
 
 
