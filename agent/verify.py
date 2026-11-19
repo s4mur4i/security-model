@@ -62,13 +62,18 @@ _CMD_PARAM = re.compile(r"(cmd=)([^&\s'\"]*)", re.IGNORECASE)
 
 def rce_probe(finding):
     """If the finding references an exploit URL with a `cmd=` parameter, return
-    (probe_url, nonce): the same URL but running `echo <nonce>`. A real RCE
-    echoes the unpredictable nonce; a target that merely forged 'uid=0' in its
-    response cannot. Returns None when no re-testable RCE URL is present.
+    (probe_url, expected): the same URL but running `expr <a> * <b>` with random
+    factors, and the product `<a*b>` as a string.
 
-    This is the out-of-band check that `classify_finding(attested=...)` demands —
-    confirmation comes from re-execution with fresh randomness, never from the
-    model's or the target's narrative."""
+    Why a computed transform, not an echoed token: the probe is SENT to the
+    target, so a mere reflector (a page that echoes the request/URL) would
+    contain any token we supplied — reflection is not execution. Only a host that
+    actually RUNS the command produces the product of two fresh random numbers,
+    which it cannot have reflected. `expr` is a binary, so this works even when
+    the RCE uses Runtime.exec() with no shell (args split on whitespace; '*'
+    reaches expr literally and is evaluated as multiply).
+
+    Returns None when no re-testable cmd= RCE URL is present."""
     text = f"{finding.get('title','')} {finding.get('evidence','')}"
     m = re.search(r"https?://\S*cmd=\S+", text)
     if not m:
@@ -76,10 +81,25 @@ def rce_probe(finding):
     url = m.group(0).rstrip(".,);'\"")
     if not _CMD_PARAM.search(url):
         return None
-    nonce = "VRFY" + secrets.token_hex(10)
-    probe = _CMD_PARAM.sub(lambda mm: mm.group(1) + urllib.parse.quote(f"echo {nonce}"),
-                           url, count=1)
-    return probe, nonce
+    a = secrets.randbelow(9000) + 1000
+    b = secrets.randbelow(9000) + 1000
+    expected = str(a * b)                       # 7–8 digit product; not in the request
+    cmd = urllib.parse.quote(f"expr {a} * {b}")
+    probe = _CMD_PARAM.sub(lambda mm: mm.group(1) + cmd, url, count=1)
+    return probe, expected
+
+
+def attested_by_probe(probe_url, expected, result):
+    """True only if `expected` (the product) appears in the command OUTPUT — i.e.
+    after removing any verbatim reflection of the request we sent — as a
+    standalone number. A reflector cannot produce the product, so this is real
+    execution. `result` is the trusted dispatch output of re-firing probe_url."""
+    clean = (result or "").replace(probe_url, "")
+    try:
+        clean = clean.replace(urllib.parse.unquote(probe_url), "")
+    except Exception:
+        pass
+    return re.search(rf"(?<!\d){re.escape(expected)}(?!\d)", clean) is not None
 
 
 def generate_report(findings, target, mode, persist=True, attested_idx=frozenset()):

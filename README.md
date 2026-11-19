@@ -608,10 +608,13 @@ scope.txt
   automatically at loop end.
 - [x] Label outcome + route — findings go to `feedback/{confirmed,needs_review,
   false_positives}/` for Phase 8; structured report in `feedback/reports/`.
-- [x] Out-of-band re-test verifier — `verify.rce_probe()` + the loop's active-mode
-  verification pass: re-fires an RCE finding with `echo <random-nonce>`; only a
-  real RCE echoes the unpredictable nonce, so a target forging `uid=0` cannot earn
-  `attested=True`. **Proven live**: nonce echoed by the struts2 lab → confirmed.
+- [x] Out-of-band re-test verifier — `verify.rce_probe()` + `attested_by_probe()` +
+  the loop's active-mode pass: re-fires an RCE finding with `expr <a> * <b>`
+  (random factors) and requires the **computed product** back in output position
+  (reflected request stripped first). A reflector echoes the request but cannot
+  compute the product, so reflection ≠ execution — only real RCE earns
+  `confirmed`, and only via the trusted `attested_idx` channel (never model data).
+  **Proven live**: struts2 computed the product → confirmed.
 - [ ] Generalize beyond `cmd=`-style RCE (SQLi/LFI/SSRF nonce probes); reusable
   PoC templates in `verification/code_templates/` keyed by CVE/class
 

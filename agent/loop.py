@@ -225,21 +225,21 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
     # Phase 7: out-of-band verification. Re-fire any RCE finding with a random
     # nonce (echo <nonce>); only a real RCE echoes it, so a target that forged
     # 'uid=0' in its response cannot earn a 'confirmed'. Active mode only.
-    from verify import generate_report, rce_probe
+    from verify import generate_report, rce_probe, attested_by_probe
     attested_idx = set()        # TRUSTED channel — only the verifier writes here
     if mode == "active":
         for i, f in enumerate(findings):
             probe = rce_probe(f)
             if not probe:
                 continue
-            probe_url, nonce = probe
+            probe_url, expected = probe
             res = dispatch("run_exploit", {"target": url, "method": "http",
                                            "payload": probe_url}, ctx)
-            if nonce in res:
+            if attested_by_probe(probe_url, expected, res):
                 attested_idx.add(i)
-                print(f"  [verified] {f.get('title','')[:50]} — nonce echoed, real RCE", flush=True)
+                print(f"  [verified] {f.get('title','')[:50]} — computed result returned, real RCE", flush=True)
             else:
-                print(f"  [unverified] {f.get('title','')[:50]} — nonce not echoed", flush=True)
+                print(f"  [unverified] {f.get('title','')[:50]} — no computed result (reflection ≠ execution)", flush=True)
     report = generate_report(findings, url, mode, attested_idx=attested_idx)
     t = report["totals"]
     print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
