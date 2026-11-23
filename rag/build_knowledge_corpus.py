@@ -84,12 +84,15 @@ def safe_open_under(anchor, path):
 
 def read_text(path):
     """Read a file refusing to follow a final-component symlink (O_NOFOLLOW
-    closes the TOCTOU window after the islink check). Returns '' on failure."""
+    closes the TOCTOU window after the islink check on POSIX). Returns '' on failure."""
+    if os.path.islink(path):
+        return ""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(path, flags)
     except OSError:
         return ""
-    with os.fdopen(fd, "r", errors="ignore") as f:
+    with os.fdopen(fd, "r", encoding="utf-8", errors="ignore") as f:
         return f.read()
 
 

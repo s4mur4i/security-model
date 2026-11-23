@@ -33,9 +33,17 @@ else
         pip_install torch torchvision torchaudio || \
         pip_install --pre torch torchvision torchaudio \
             --index-url https://download.pytorch.org/whl/nightly/cpu
-    elif is_linux; then
-        pip_install torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/cu121
+    elif is_linux || is_windows; then
+        if command -v nvidia-smi &>/dev/null; then
+            info "NVIDIA GPU detected — installing CUDA PyTorch (cu124)..."
+            pip_install torch torchvision torchaudio \
+                --index-url https://download.pytorch.org/whl/cu124 || \
+            pip_install torch torchvision torchaudio \
+                --index-url https://download.pytorch.org/whl/cu121
+        else
+            info "No NVIDIA GPU detected — installing CPU PyTorch..."
+            pip_install torch torchvision torchaudio
+        fi
     fi
 fi
 
@@ -51,10 +59,16 @@ fi
 if is_mac && is_arm; then
     info "Installing MLX for Apple Silicon training..."
     pip_install mlx mlx-lm
-    log "MLX available: $PY -m mlx_lm.lora --help"
+    log "MLX available: $PY -m mlx_lm lora --help"
 elif is_linux; then
     info "Linux — installing CUDA training stack..."
     [ -f "$REPO_ROOT/requirements-training.txt" ] && pip_install -r "$REPO_ROOT/requirements-training.txt"
+elif is_windows; then
+    info "Windows — installing PEFT/TRL training stack..."
+    pip_install "peft>=0.14.0" "trl>=0.8.0"
+    if command -v nvidia-smi &>/dev/null; then
+        pip_install "bitsandbytes>=0.43.0" || warn "bitsandbytes optional install skipped (bf16/fp16 still supported)"
+    fi
 else
     warn "macOS Intel — CPU only, no training stack. Use cloud GPU for fine-tuning."
 fi
@@ -135,7 +149,7 @@ brew_install_missing() {
     done
 }
 phase_banner "Security Tools"
-if [ "${INSTALL_TOOLS:-1}" = "1" ]; then
+if [ "${INSTALL_TOOLS:-1}" = "1" ] && ! is_windows; then
     brew_install_missing "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"
 fi
 missing=0
@@ -143,12 +157,16 @@ for entry in "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"; do
     IFS='|' read -r tool flag hint <<< "$entry"
     check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
 done
-[ "$missing" -gt 0 ] && warn "$missing tool(s) still missing (see hints above; need brew or manual install)." || log "All security tools present."
+if is_windows; then
+    [ "$missing" -gt 0 ] && warn "$missing tool(s) missing natively on Windows (install via scoop/choco/go, or run containerized via Docker Desktop)." || log "All security tools present."
+else
+    [ "$missing" -gt 0 ] && warn "$missing tool(s) still missing (see hints above; need brew or manual install)." || log "All security tools present."
+fi
 
 # httpx collision guard — pip's httpx CLI shadows ProjectDiscovery httpx in venv.
-if [ -x "$VENV_DIR/bin/httpx" ]; then
-    warn "pip 'httpx' CLI at $VENV_DIR/bin/httpx shadows the ProjectDiscovery recon tool when venv is active."
-    warn "Agent must call recon httpx by absolute path (e.g. \$(command -v -a httpx | grep -v .venv | head -1))."
+if [ -x "$VENV_DIR/bin/httpx" ] || [ -x "$VENV_DIR/Scripts/httpx.exe" ]; then
+    warn "pip 'httpx' CLI in .venv shadows the ProjectDiscovery recon tool when venv is active."
+    warn "Agent resolves recon httpx outside .venv automatically via platform_env.which_outside_venv."
 fi
 
 # --- secrets / direnv ------------------------------------------------------

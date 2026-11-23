@@ -4,13 +4,30 @@
 
 set -euo pipefail
 
+# --- platform --------------------------------------------------------------
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+is_mac()     { [ "$OS" = "Darwin" ]; }
+is_linux()   { [ "$OS" = "Linux" ]; }
+is_windows() {
+    case "$OS" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+is_arm()     { [ "$ARCH" = "arm64" ] || [ "$ARCH" = "aarch64" ]; }
+
 # --- paths -----------------------------------------------------------------
 # Repo root = parent of this scripts/ dir, regardless of caller cwd.
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$LIB_DIR/.." && pwd)"
 VENV_DIR="$REPO_ROOT/.venv"
 STATE_DIR="$REPO_ROOT/.state"
-PY="$VENV_DIR/bin/python"
+if is_windows; then
+    PY="$VENV_DIR/Scripts/python.exe"
+else
+    PY="$VENV_DIR/bin/python"
+fi
 
 # --- secrets ---------------------------------------------------------------
 # Load .env.local (KEY=VALUE) so phases get tokens even when the calling shell
@@ -37,19 +54,16 @@ warn() { printf '  \033[33m[!!]\033[0m %s\n' "$*" >&2; }
 err()  { printf '  \033[31m[xx]\033[0m %s\n' "$*" >&2; }
 phase_banner() { printf '\n=== %s ===\n' "$*"; }
 
-# --- platform --------------------------------------------------------------
-OS="$(uname -s)"
-ARCH="$(uname -m)"
-is_mac()   { [ "$OS" = "Darwin" ]; }
-is_linux() { [ "$OS" = "Linux" ]; }
-is_arm()   { [ "$ARCH" = "arm64" ]; }
-
 # --- python / venv ---------------------------------------------------------
 # Echo first compatible python (3.9–3.12; PyTorch has no 3.13+ wheels yet).
 detect_python() {
     local c
-    for c in python3.12 python3.11 python3.10 python3.9; do
-        if command -v "$c" &>/dev/null; then echo "$c"; return 0; fi
+    for c in python3.12 python3.11 python3.10 python3.9 python3 python; do
+        if command -v "$c" &>/dev/null; then
+            if "$c" -c 'import sys; raise SystemExit(0 if (3,9) <= sys.version_info[:2] <= (3,12) else 1)' 2>/dev/null; then
+                echo "$c"; return 0
+            fi
+        fi
     done
     return 1
 }
@@ -59,12 +73,18 @@ ensure_venv() {
     local pybin
     pybin="$(detect_python || true)"
     if [ -z "$pybin" ]; then
-        err "No compatible Python (3.9–3.12) found. Install python@3.12 (brew install python@3.12) and re-run."
+        if is_windows; then
+            err "No compatible Python (3.9–3.12) found. Install Python 3.12 (winget install Python.Python.3.12) and re-run."
+        else
+            err "No compatible Python (3.9–3.12) found. Install python@3.12 (brew install python@3.12) and re-run."
+        fi
         return 1
     fi
     info "Creating venv in $VENV_DIR ($("$pybin" --version))"
     "$pybin" -m venv "$VENV_DIR"
-    chmod +x "$VENV_DIR/bin/"* 2>/dev/null || true
+    if ! is_windows; then
+        chmod +x "$VENV_DIR/bin/"* 2>/dev/null || true
+    fi
     "$PY" -m pip install --quiet --upgrade pip
 }
 

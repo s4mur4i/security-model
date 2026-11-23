@@ -2,7 +2,7 @@
 """Agent tool-dispatch layer (Phase 5) — model-agnostic.
 
 The LLM only emits text; this module is what turns a parsed tool call
-  {"name": "port_scan", "arguments": {"host": "10.10.14.7"}}
+  {"name": "run_tool", "arguments": {"tool": "nmap", "target": "10.10.14.7"}}
 into a real action and returns a string to feed back as <tool_response>.
 
 Design contracts (the important bits):
@@ -19,23 +19,29 @@ Design contracts (the important bits):
 
 Run one tool by hand (no model needed) to test:
   python -I agent/dispatch.py cve_lookup '{"query":"log4shell jndi"}'
-  python -I agent/dispatch.py port_scan '{"host":"127.0.0.1","ports":"80"}' --target 127.0.0.1
+  python -I agent/dispatch.py run_tool '{"tool":"httpx","target":"http://127.0.0.1"}' --target 127.0.0.1
 """
+import http.client
 import ipaddress
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 from dataclasses import dataclass, field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CHROMA_DIR = os.path.join(REPO_ROOT, "data/processed/rag/chroma")
+FTS_DB = os.path.join(REPO_ROOT, "data/processed/rag/fts.sqlite")
 # `python -I` strips the script's own dir from sys.path; re-add it so the lazy
 # `import runner` works whether dispatch is run standalone or imported by loop.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from platform_env import detect_torch_device, which_outside_venv  # noqa: E402
 
 # --------------------------------------------------------------------------
 # Strict target canonicalization. The SAME function feeds the scope gate and
@@ -75,21 +81,20 @@ def canonical_host(value):
 
 
 # --------------------------------------------------------------------------
-# Shared, expensive resources: the RAG retriever (embedder + Chroma) loaded once.
+# Shared, expensive resources: the RAG retriever (embedder + Chroma + FTS5)
+# loaded once. Supports:
+#   1. Exact CVE-ID fast path (col.get / FTS lookup) when CVE-YYYY-NNNN appears
+#   2. True Hybrid RRF (SQLite FTS5 BM25 + Chroma dense cosine) when fts.sqlite
+#      is present — recovers exact product/version terms outside dense top-40
+#   3. Fallback BM25-lite lexical rerank over top-40 dense candidates if no FTS
 # --------------------------------------------------------------------------
-def _pick_device():
-    try:
-        import torch
-        if torch.backends.mps.is_available():
-            return "mps"
-        if torch.cuda.is_available():
-            return "cuda"
-    except Exception:
-        pass
-    return "cpu"
-
-
+_CVE_ID_RE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
+_FTS_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{1,}")
 _WORD_RE = re.compile(r"[a-z0-9][a-z0-9.]{1,}")
+
+
+def _pick_device():
+    return detect_torch_device()
 
 
 def _rerank(query, res, k, w_sem=0.6, w_lex=0.4):
@@ -120,17 +125,65 @@ def _rerank(query, res, k, w_sem=0.6, w_lex=0.4):
             "distances": [[dists[i] for i in order]]}
 
 
-class Retriever:
-    """Lazy, single-load wrapper over the Phase 4 Chroma store."""
+def _rrf_fuse(dense_res, fts_rows, k, rrf_k=60):
+    """Reciprocal Rank Fusion over Chroma dense hits + SQLite FTS5 BM25 hits."""
+    scores = {}
+    payload = {}
 
-    def __init__(self, chroma_dir=CHROMA_DIR, model_name="all-MiniLM-L6-v2"):
+    if dense_res and dense_res.get("ids") and dense_res["ids"][0]:
+        d_ids = dense_res["ids"][0]
+        d_docs = dense_res["documents"][0]
+        d_metas = dense_res["metadatas"][0]
+        d_dists = dense_res["distances"][0]
+        for rank, cid in enumerate(d_ids, 1):
+            scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+            payload[cid] = (d_docs[rank - 1], d_metas[rank - 1] or {}, d_dists[rank - 1])
+
+    for rank, (cid, doc, meta) in enumerate(fts_rows, 1):
+        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+        if cid not in payload:
+            payload[cid] = (doc, meta or {}, 1.0)
+
+    ranked = sorted(scores.items(), key=lambda kv: kv[1], reverse=True)[:k]
+    return {
+        "ids": [[cid for cid, _ in ranked]],
+        "documents": [[payload[cid][0] for cid, _ in ranked]],
+        "metadatas": [[payload[cid][1] for cid, _ in ranked]],
+        "distances": [[payload[cid][2] for cid, _ in ranked]],
+    }
+
+
+def _fts_query_str(query: str) -> str:
+    """Turn free text into a safe FTS5 OR query (quoting tokens with dots/hyphens)."""
+    toks = []
+    seen = set()
+    for t in _FTS_TOKEN_RE.findall(query or ""):
+        tl = t.lower()
+        if tl in seen or tl in ("and", "or", "not", "near"):
+            continue
+        seen.add(tl)
+        toks.append('"' + t.replace('"', "") + '"')
+        if len(toks) >= 16:
+            break
+    return " OR ".join(toks)
+
+
+class Retriever:
+    """Lazy, single-load wrapper over the Phase 4 Chroma + optional FTS5 store."""
+
+    def __init__(self, chroma_dir=CHROMA_DIR, model_name="all-MiniLM-L6-v2", fts_db=None):
         self.chroma_dir = chroma_dir
         self.model_name = model_name
+        if fts_db is not None:
+            self.fts_db = fts_db
+        else:
+            self.fts_db = os.path.join(os.path.dirname(os.path.abspath(chroma_dir)), "fts.sqlite")
         self._model = None
         self._client = None
         self._cols = {}
+        self._fts = None
 
-    def _ensure(self):
+    def _ensure_chroma(self):
         if self._model is None:
             from sentence_transformers import SentenceTransformer
             self._model = SentenceTransformer(self.model_name, device=_pick_device())
@@ -138,26 +191,135 @@ class Retriever:
             import chromadb
             self._client = chromadb.PersistentClient(path=self.chroma_dir)
 
+    def _ensure(self):
+        self._ensure_chroma()
+
     def _col(self, name):
         if name not in self._cols:
             self._cols[name] = self._client.get_collection(name)
         return self._cols[name]
 
+    def _ensure_fts(self):
+        if self._fts is not None:
+            return self._fts
+        if self.fts_db and os.path.exists(self.fts_db):
+            conn = sqlite3.connect(self.fts_db, check_same_thread=False)
+            self._fts = conn
+            return conn
+        return None
+
+    def _fts_search(self, collection, query, limit=40, where=None):
+        conn = self._ensure_fts()
+        if conn is None or collection not in ("cve", "knowledge"):
+            return []
+        qstr = _fts_query_str(query)
+        if not qstr:
+            return []
+        tbl = f"{collection}_fts"
+        meta_tbl = f"{collection}_meta"
+        try:
+            sql = (f"SELECT f.id, f.text, m.meta_json FROM {tbl} f "
+                   f"LEFT JOIN {meta_tbl} m ON f.id = m.id "
+                   f"WHERE {tbl} MATCH ? ")
+            params = [qstr]
+            if where and where.get("kev") is True:
+                sql += "AND m.kev = 1 "
+            sql += "ORDER BY bm25(" + tbl + ") LIMIT ?"
+            params.append(limit)
+            rows = []
+            for cid, doc, mjson in conn.execute(sql, params):
+                meta = json.loads(mjson) if mjson else {}
+                rows.append((cid, doc, meta))
+            return rows
+        except Exception:
+            return []
+
+    def exact_lookup(self, collection, ids):
+        """Fetch exact document ids from FTS meta table or Chroma without vector search."""
+        ids = [i.upper() for i in ids if i]
+        if not ids:
+            return []
+        found = {}
+        conn = self._ensure_fts()
+        if conn is not None and collection in ("cve", "knowledge"):
+            try:
+                placeholders = ",".join("?" for _ in ids)
+                sql = (f"SELECT m.id, f.text, m.meta_json FROM {collection}_meta m "
+                       f"JOIN {collection}_fts f ON m.id = f.id "
+                       f"WHERE m.id IN ({placeholders})")
+                for cid, doc, mjson in conn.execute(sql, ids):
+                    found[cid] = (cid, doc, json.loads(mjson) if mjson else {})
+            except Exception:
+                pass
+        missing = [i for i in ids if i not in found]
+        if missing and os.path.isdir(self.chroma_dir):
+            try:
+                if self._client is None:
+                    import chromadb
+                    self._client = chromadb.PersistentClient(path=self.chroma_dir)
+                got = self._col(collection).get(ids=missing, include=["documents", "metadatas"])
+                for cid, doc, meta in zip(got.get("ids") or [], got.get("documents") or [], got.get("metadatas") or []):
+                    found[cid] = (cid, doc, meta or {})
+            except Exception:
+                pass
+        return [found[i] for i in ids if i in found]
+
     def search(self, collection, query, k=5, where=None, rerank=False):
-        """Semantic top-k. With rerank=True, fetch a larger candidate set and
-        re-order it by a blend of cosine similarity and BM25-lite lexical overlap
-        with the query — recovers exact product/keyword matches that a general
-        embedder misses."""
-        self._ensure()
-        emb = self._model.encode([query], normalize_embeddings=True,
-                                 convert_to_numpy=True)[0].tolist()
-        nfetch = max(k, 40) if rerank else k
-        res = self._col(collection).query(
-            query_embeddings=[emb], n_results=nfetch, where=where,
-            include=["documents", "metadatas", "distances"])
-        if not rerank or not res["ids"][0]:
-            return res
-        return _rerank(query, res, k)
+        """Semantic / hybrid top-k.
+        * If `collection == 'cve'` and the query names explicit CVE IDs, exact
+          records are fetched directly and pinned to the top.
+        * With `rerank=True` and an FTS5 index present, fuses Chroma dense hits
+          and SQLite FTS5 BM25 hits via Reciprocal Rank Fusion (RRF).
+        * Otherwise falls back to dense-only or BM25-lite rerank over top-40.
+        """
+        exact_rows = []
+        if collection == "cve":
+            explicit_ids = list(dict.fromkeys(m.upper() for m in _CVE_ID_RE.findall(query or "")))
+            if explicit_ids:
+                exact_rows = self.exact_lookup("cve", explicit_ids)
+                if where and where.get("kev") is True:
+                    exact_rows = [r for r in exact_rows if (r[2] or {}).get("kev")]
+
+        fts_rows = self._fts_search(collection, query, limit=max(k * 4, 40), where=where) if rerank else []
+
+        dense_res = None
+        if os.path.isdir(self.chroma_dir):
+            self._ensure_chroma()
+            emb = self._model.encode([query], normalize_embeddings=True,
+                                     convert_to_numpy=True)[0].tolist()
+            nfetch = max(k, 40) if rerank else k
+            dense_res = self._col(collection).query(
+                query_embeddings=[emb], n_results=nfetch, where=where,
+                include=["documents", "metadatas", "distances"])
+
+        if rerank and fts_rows:
+            merged = _rrf_fuse(dense_res, fts_rows, k=k)
+        elif dense_res is not None:
+            merged = _rerank(query, dense_res, k) if (rerank and dense_res["ids"][0]) else dense_res
+        elif exact_rows:
+            merged = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+        else:
+            return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+
+        if exact_rows:
+            out_ids, out_docs, out_metas, out_dists = [], [], [], []
+            seen = set()
+            for cid, doc, meta in exact_rows:
+                seen.add(cid)
+                out_ids.append(cid); out_docs.append(doc); out_metas.append(meta); out_dists.append(0.0)
+            for cid, doc, meta, dist in zip(merged["ids"][0], merged["documents"][0],
+                                            merged["metadatas"][0], merged["distances"][0]):
+                if cid in seen:
+                    continue
+                seen.add(cid)
+                out_ids.append(cid); out_docs.append(doc); out_metas.append(meta); out_dists.append(dist)
+            return {
+                "ids": [out_ids[:k]],
+                "documents": [out_docs[:k]],
+                "metadatas": [out_metas[:k]],
+                "distances": [out_dists[:k]],
+            }
+        return merged
 
 
 # --------------------------------------------------------------------------
@@ -176,6 +338,11 @@ class AgentContext:
     def __post_init__(self):
         if self.retriever is None:
             self.retriever = Retriever(self.chroma_dir)
+
+    def register_session(self, sid: str, container_ref: str):
+        """Record an active post-exploitation container session."""
+        if sid and container_ref:
+            self.sessions[str(sid)] = str(container_ref)
 
     def scope_host(self, value: str):
         """Return the canonical host if `value` is the single authorized host,
@@ -225,9 +392,9 @@ def _sh(cmd, timeout=120):
 
 def _recon_httpx_path():
     """Prefer the ProjectDiscovery recon httpx, not pip's httpx CLI in the venv."""
-    for p in (shutil.which("httpx"),):
-        if p and ".venv" not in p:
-            return p
+    p = which_outside_venv("httpx")
+    if p:
+        return p
     return shutil.which("curl")  # fall back to curl for fingerprinting
 
 
@@ -298,6 +465,57 @@ HOST_TOOLS = {
 }
 
 
+_HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _exec_http_spec(spec: dict, ctx: AgentContext) -> str:
+    """Execute a structured HTTP request (GET/POST/headers/body) strictly inside
+    scope with redirects disabled (prevents off-scope redirect SSRF) and no shell."""
+    method = str(spec.get("method") or "GET").upper().strip()
+    if method not in _HTTP_METHODS:
+        return f"[refused: unsupported HTTP method '{method}']"
+    raw_url = str(spec.get("url") or "").strip()
+    url = ctx.scope_url(raw_url)
+    if url is None:
+        return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
+    headers = {}
+    raw_hdrs = spec.get("headers") or {}
+    if isinstance(raw_hdrs, dict):
+        for k, v in list(raw_hdrs.items())[:25]:
+            ks = str(k).replace("\r", "").replace("\n", "").strip()
+            vs = str(v).replace("\r", "").replace("\n", "").strip()
+            if ks and ks.lower() != "host":
+                headers[ks[:120]] = vs[:1000]
+    body = spec.get("body")
+    data = None
+    if body is not None:
+        data = body.encode("utf-8", errors="ignore") if isinstance(body, str) else json.dumps(body).encode("utf-8")
+        if len(data) > 65536:
+            return "[refused: HTTP exploit body exceeds 64KB limit]"
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with opener.open(req, timeout=min(ctx.timeout, 60)) as resp:
+            status = resp.status
+            resp_hdrs = "\n".join(f"{k}: {v}" for k, v in list(resp.headers.items())[:20])
+            text = resp.read(8192).decode("utf-8", errors="replace")
+            return f"HTTP {status}\n{resp_hdrs}\n\n{text}".strip()
+    except urllib.error.HTTPError as e:
+        text = ""
+        try:
+            text = e.read(8192).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        return f"HTTP {e.code} {e.reason}\n\n{text}".strip()
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
+        return f"[http error: {e}]"
+
+
 def h_run_exploit(args, ctx):
     if ctx.mode != "active":
         return "[refused: exploitation disabled — ctx.mode is 'safe'. " \
@@ -309,19 +527,28 @@ def h_run_exploit(args, ctx):
     method = (args.get("method") or "").lower()
     payload = args.get("payload") or ""
     if method == "http":
-        # Auto-run ONLY a single well-formed, in-scope GET URL — never a shell.
-        # The URL is pulled from the payload itself and re-validated against
-        # scope, so the gate matches what actually executes (no SSRF, no
-        # command injection from the surrounding text).
+        # Support either:
+        #   1) A structured JSON HTTP spec: {"method":"POST","url":"...","headers":{...},"body":"..."}
+        #   2) A single well-formed, in-scope GET URL (classic curl path, with --max-redirs 0)
+        if isinstance(payload, dict):
+            return _exec_http_spec(payload, ctx)
+        stripped = payload.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                spec = json.loads(stripped)
+                if isinstance(spec, dict) and "url" in spec:
+                    return _exec_http_spec(spec, ctx)
+            except Exception:
+                pass
         tokens = _URL_TOKEN.findall(payload)
         if len(tokens) != 1:
-            return ("[run_exploit: provide exactly one http(s) URL to auto-run; "
-                    "payloads needing POST/headers/body must go through the tool "
-                    f"runner. Recorded:\n{payload[:500]}]")
+            return ("[run_exploit: provide either one http(s) GET URL or a JSON spec "
+                    '{"method":"POST","url":"http://...","headers":{},"body":"..."}. '
+                    f"Recorded:\n{payload[:500]}]")
         url = ctx.scope_url(tokens[0].rstrip(".,);'\""))
         if url is None:
             return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
-        return _sh(["curl", "-s", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
+        return _sh(["curl", "-s", "--max-redirs", "0", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
 
     if method == "sqlmap":
         import runner

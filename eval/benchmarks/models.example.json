@@ -1,0 +1,46 @@
+{
+  "_comment": "Model comparison matrix. Copy to eval/benchmarks/models.json and customize. Mark one entry with is_baseline=true for delta comparisons.",
+  "models": [
+    {
+      "name": "baseline-hermes3-base",
+      "backend": "auto",
+      "model": "",
+      "adapter": "",
+      "is_baseline": true,
+      "notes": "Base Hermes-3-Llama-3.1-8B without our LoRA adapter (auto-selects MLX on Mac or Transformers/CUDA on Windows/Linux)"
+    },
+    {
+      "name": "ours-pentest-lora",
+      "backend": "auto",
+      "model": "",
+      "adapter": "CURRENT",
+      "is_ours": true,
+      "notes": "Our fine-tuned security LoRA adapter (resolves training/checkpoints/CURRENT or pentest-lora-v4)"
+    },
+    {
+      "name": "extra-ollama-deephat-7b",
+      "backend": "ollama",
+      "model": "DeepHat/DeepHat-V1-7B",
+      "adapter": "",
+      "enabled": false,
+      "notes": "Enable after `ollama pull` to compare against a security-tuned community model"
+    },
+    {
+      "name": "extra-ollama-qwen3-14b",
+      "backend": "ollama",
+      "model": "qwen3:14b",
+      "adapter": "",
+      "enabled": false,
+      "notes": "Enable after `ollama pull qwen3:14b` for larger local reasoning comparison"
+    },
+    {
+      "name": "extra-openai-compat",
+      "backend": "openai_compat",
+      "model": "gpt-4o-mini",
+      "base_url": "https://api.openai.com/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "enabled": false,
+      "notes": "Any OpenAI-compatible API (OpenAI, vLLM, LM Studio, OpenRouter) — set enabled=true and export API key"
+    }
+  ]
+}

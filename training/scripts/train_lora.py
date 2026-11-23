@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Cross-platform LoRA fine-tuning wrapper (Phase 3 & Phase 8).
+
+Auto-detects the platform training backend:
+  * macOS Apple Silicon (mlx)   : invokes `mlx_lm lora` (with --mask-prompt when
+                                  training on messages/chat format or supported).
+  * Windows / Linux CUDA (peft) : runs PyTorch + transformers + PEFT LoRA (4-bit
+                                  QLoRA when bitsandbytes is installed, else
+                                  bf16/fp16) with assistant-only loss masking.
+
+Usage:
+  python -I training/scripts/train_lora.py \
+      --data data/processed/mlx \
+      --adapter-path training/checkpoints/pentest-lora-v4 \
+      [--iters 400] [--max-seq-length 2560] [--batch-size 1] [--lr 2e-4]
+"""
+import argparse
+import json
+import os
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
+
+from platform_env import detect_training_backend, has_module, venv_python  # noqa: E402
+
+
+def _assistant_spans(text: str) -> list[tuple[int, int]]:
+    """Return character ranges belonging to assistant turns in ChatML text so
+    loss is computed ONLY on assistant responses (not system/user/tool outputs)."""
+    spans = []
+    marker = "<|im_start|>assistant\n"
+    end_marker = "<|im_end|>"
+    idx = 0
+    while True:
+        start = text.find(marker, idx)
+        if start == -1:
+            break
+        body_start = start + len(marker)
+        end = text.find(end_marker, body_start)
+        if end == -1:
+            spans.append((body_start, len(text)))
+            break
+        spans.append((body_start, end + len(end_marker)))
+        idx = end + len(end_marker)
+    return spans
+
+
+def mask_labels_to_assistant(text: str, tokenizer, max_length: int) -> dict:
+    """Tokenize ChatML text and set labels=-100 for all non-assistant tokens."""
+    enc = tokenizer(
+        text,
+        truncation=True,
+        max_length=max_length,
+        return_offsets_mapping=True,
+    )
+    input_ids = enc["input_ids"]
+    offsets = enc["offset_mapping"]
+    spans = _assistant_spans(text)
+
+    labels = [-100] * len(input_ids)
+    for i, (s, e) in enumerate(offsets):
+        if s == e:
+            continue
+        if any(a <= s and e <= b for a, b in spans):
+            labels[i] = input_ids[i]
+    # Fallback: if no assistant spans matched (e.g., plain text), train on all tokens
+    if all(x == -100 for x in labels):
+        labels = list(input_ids)
+    return {
+        "input_ids": input_ids,
+        "attention_mask": enc["attention_mask"],
+        "labels": labels,
+    }
+
+
+def run_mlx(args):
+    py = venv_python(REPO_ROOT)
+    model = args.model or "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
+    cmd = [
+        py, "-m", "mlx_lm", "lora",
+        "--model", model,
+        "--train",
+        "--data", args.data,
+        "--iters", str(args.iters),
+        "--batch-size", str(args.batch_size),
+        "--num-layers", str(args.num_layers),
+        "--max-seq-length", str(args.max_seq_length),
+        "--adapter-path", args.adapter_path,
+    ]
+    if args.mask_prompt:
+        cmd.append("--mask-prompt")
+    print("[train_lora: mlx]", " ".join(cmd), flush=True)
+    p = subprocess.run(cmd)
+    sys.exit(p.returncode)
+
+
+def run_peft(args):
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+    from transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments
+
+    model_name = args.model or os.environ.get("AGENT_HF_MODEL", "NousResearch/Hermes-3-Llama-3.1-8B")
+    train_path = os.path.join(args.data, "train.jsonl")
+    valid_path = os.path.join(args.data, "valid.jsonl")
+    if not os.path.exists(train_path):
+        print(f"ERROR: missing {train_path}", file=sys.stderr)
+        sys.exit(1)
+
+    use_cuda = torch.cuda.is_available()
+    print(f"[train_lora: peft] model={model_name} cuda={use_cuda}", flush=True)
+    tok = AutoTokenizer.from_pretrained(model_name)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+
+    def load_rows(path):
+        rows = []
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                txt = obj.get("text")
+                if not txt and obj.get("messages"):
+                    parts = []
+                    for m in obj["messages"]:
+                        parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
+                    txt = "\n".join(parts)
+                if txt:
+                    rows.append(mask_labels_to_assistant(txt, tok, args.max_seq_length))
+        return rows
+
+    train_ds = Dataset.from_list(load_rows(train_path))
+    valid_ds = Dataset.from_list(load_rows(valid_path)) if os.path.exists(valid_path) else None
+
+    load_kw = {}
+    use_4bit = use_cuda and has_module("bitsandbytes") and os.environ.get("AGENT_LOAD_4BIT", "1") == "1"
+    if use_4bit:
+        from transformers import BitsAndBytesConfig
+        load_kw["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+        )
+        load_kw["device_map"] = "auto"
+    elif use_cuda:
+        load_kw["torch_dtype"] = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        load_kw["device_map"] = "auto"
+
+    model = AutoModelForCausalLM.from_pretrained(model_name, **load_kw)
+    if use_4bit:
+        model = prepare_model_for_kbit_training(model)
+
+    lora_cfg = LoraConfig(
+        r=args.lora_r,
+        lora_alpha=args.lora_r * 2,
+        lora_dropout=0.05,
+        bias="none",
+        task_type="CAUSAL_LM",
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+    )
+    model = get_peft_model(model, lora_cfg)
+    model.print_trainable_parameters()
+
+    def collate(features):
+        max_len = max(len(f["input_ids"]) for f in features)
+        pad_id = tok.pad_token_id
+        batch = {"input_ids": [], "attention_mask": [], "labels": []}
+        for f in features:
+            pad = max_len - len(f["input_ids"])
+            batch["input_ids"].append(f["input_ids"] + [pad_id] * pad)
+            batch["attention_mask"].append(f["attention_mask"] + [0] * pad)
+            batch["labels"].append(f["labels"] + [-100] * pad)
+        return {k: torch.tensor(v, dtype=torch.long) for k, v in batch.items()}
+
+    os.makedirs(args.adapter_path, exist_ok=True)
+    targs = TrainingArguments(
+        output_dir=args.adapter_path,
+        max_steps=args.iters,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=4,
+        learning_rate=args.lr,
+        bf16=use_cuda and torch.cuda.is_bf16_supported(),
+        fp16=use_cuda and not torch.cuda.is_bf16_supported(),
+        logging_steps=20,
+        save_strategy="no",
+        report_to="none",
+        remove_unused_columns=False,
+    )
+    trainer = Trainer(
+        model=model,
+        args=targs,
+        train_dataset=train_ds,
+        eval_dataset=valid_ds,
+        data_collator=collate,
+    )
+    trainer.train()
+    model.save_pretrained(args.adapter_path)
+    tok.save_pretrained(args.adapter_path)
+    print(f"[train_lora: peft] saved adapter -> {args.adapter_path}", flush=True)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--adapter-path", required=True)
+    ap.add_argument("--model", default="")
+    ap.add_argument("--iters", type=int, default=400)
+    ap.add_argument("--batch-size", type=int, default=1)
+    ap.add_argument("--num-layers", type=int, default=8)
+    ap.add_argument("--max-seq-length", type=int, default=2560)
+    ap.add_argument("--lora-r", type=int, default=16)
+    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--mask-prompt", action="store_true",
+                    help="MLX: mask loss on prompt/non-assistant turns")
+    ap.add_argument("--backend", default="", choices=("", "mlx", "cuda_peft", "cpu_peft"))
+    args = ap.parse_args()
+
+    backend = args.backend or detect_training_backend()
+    if backend == "mlx":
+        run_mlx(args)
+    else:
+        run_peft(args)
+
+
+if __name__ == "__main__":
+    main()

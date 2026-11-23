@@ -30,6 +30,13 @@ import os
 import re
 import shutil
 import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(HERE)
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+from platform_env import is_arm  # noqa: E402
 
 MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framework")
 SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
@@ -38,6 +45,15 @@ DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
 # otherwise a scanner could pivot to in-scope hosts or the lab could interfere.
 # They run on this separate, internet-capable network (never set this to the lab net).
 EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "bridge")
+
+
+def seclists_dir():
+    """Return the local SecLists wordlist directory if present, else None.
+    Mounted read-only (/seclists:ro) into web/fuzzing containers when available."""
+    cand = os.environ.get("AGENT_SECLISTS_DIR") or os.path.join(REPO_ROOT, "data", "raw", "tools", "seclists")
+    if cand and os.path.isdir(cand):
+        return os.path.abspath(cand)
+    return None
 
 # Core images the runner already drives (pulled by default in Phase 0).
 CORE_IMAGES = [MSF_IMAGE, SQLMAP_IMAGE, "alpine"]
@@ -131,7 +147,7 @@ def _run(cmd, timeout):
         return "[docker not installed]"
 
 
-def run_in_container(image, argv, timeout=300, network=None, extra=None, platform=None):
+def run_in_container(image, argv, timeout=300, network=None, extra=None, platform=None, mount_seclists=False):
     """Run `argv` inside an ephemeral hardened container. argv is a list — never
     a shell string. Returns captured output (never raises)."""
     if not docker_available():
@@ -139,9 +155,13 @@ def run_in_container(image, argv, timeout=300, network=None, extra=None, platfor
     if not isinstance(argv, (list, tuple)) or not all(isinstance(a, str) for a in argv):
         return "[runner: argv must be a list of strings]"
     cmd = ["docker", "run"] + HARDEN
-    if platform:                                  # amd64-only images on Apple Silicon
+    if platform and is_arm():                     # amd64-only images on ARM (Apple Silicon / arm64)
         cmd += ["--platform", platform]
     cmd += ["--network", network or DOCKER_NETWORK]
+    if mount_seclists:
+        sl = seclists_dir()
+        if sl:
+            cmd += ["-v", f"{sl}:/seclists:ro"]
     if extra:
         cmd += list(extra)
     cmd += [image] + list(argv)
@@ -161,7 +181,7 @@ TOOL_SPECS = {
                   "argv": lambda t: ["-p1-1000", "--rate", "1000", t],
                   "timeout": 300, "platform": "linux/amd64"},
     "nikto":     {"image": TOOL_IMAGES["nikto"], "input": "url", "scoped": True,
-                  "argv": lambda t: ["-h", t], "timeout": 600},
+                  "argv": lambda t: ["-h", t], "timeout": 600, "mount_seclists": True},
     "whatweb":   {"image": TOOL_IMAGES["whatweb"], "input": "url", "scoped": True,
                   "argv": lambda t: ["--no-errors", t], "timeout": 120},
     "netexec":   {"image": TOOL_IMAGES["netexec"], "input": "host", "scoped": True,
@@ -194,7 +214,8 @@ def run_tool(name, target, timeout=None):
     # run on the isolated internet network so they can never touch the lab.
     net = DOCKER_NETWORK if spec["scoped"] else EXT_NETWORK
     return run_in_container(spec["image"], spec["argv"](target), network=net,
-                            timeout=timeout or spec["timeout"], platform=spec.get("platform"))
+                            timeout=timeout or spec["timeout"], platform=spec.get("platform"),
+                            mount_seclists=bool(spec.get("mount_seclists")))
 
 
 # --------------------------------------------------------------------------

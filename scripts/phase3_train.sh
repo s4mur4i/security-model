@@ -40,19 +40,13 @@ cat <<EOF
         $TRAJ_DIR/live.jsonl --run --limit 20
     # then re-run this phase to fold them into the MLX dataset (FORCE=1)
 
-  Next — LoRA fine-tune Hermes-3 on Apple Silicon (MLX). The dataset dir
-  $MLX_DATA holds train.jsonl / valid.jsonl in 'text' format:
-    $PY -m mlx_lm lora \\
-        --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \\
-        --train --data $MLX_DATA \\
+  Next — LoRA fine-tune (auto-detects MLX on Apple Silicon or PEFT/CUDA on Windows/Linux):
+    $PY -I training/scripts/train_lora.py \\
+        --data $MLX_DATA \\
         --iters 400 --batch-size 1 --num-layers 8 \\
         --max-seq-length 2560 \\
         --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v4
-    # inference with the adapter (loop.py uses pentest-lora-v4 by default):
-    $PY -m mlx_lm generate \\
-        --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \\
-        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v4 \\
-        --prompt 'Pentest http://10.10.14.7:8080 running struts2.'
+    # (on Mac Apple Silicon this delegates directly to: $PY -m mlx_lm lora ...)
 EOF
 
 phase_banner "Phase 3 complete (trajectory + MLX dataset built)"

@@ -2,12 +2,21 @@
 
 Local security-focused LLM agent with recon, vuln detection, verification, and self-improvement loop.
 
-**Status — phases 0–5 implemented & verified:** environment + Docker image pre-pull (0),
-data collection (1), per-CVE enrichment (1.5), trajectory + MLX dataset generation (2/3),
-LoRA fine-tune producing the `pentest-lora-v2` adapter (3), RAG index over 402K CVE + 31K
-knowledge docs (4), and the autonomous agent runtime — loop driver + tool dispatch + sandboxed
-Docker tool runner, scope/safety enforced in code (5). Phases 6–10 (pipeline orchestration,
-verification, self-improvement, eval, serving) are still stubs.
+**Status — phases 0–10 implemented (macOS Apple Silicon + Windows/Linux CUDA auto-detect):**
+environment + Docker image pre-pull (0), data collection (1), per-CVE enrichment (1.5),
+trajectory + dataset generation with `golden`/`safe`/`recover`/`benign` variants (2/3),
+cross-platform LoRA fine-tune (`mlx_lm` on Apple Silicon, PyTorch `peft` on Windows/Linux CUDA)
+producing `pentest-lora-v4` (3), Hybrid RAG with ChromaDB + SQLite FTS5 BM25 RRF + exact CVE-ID
+lookup + daily refresh script (4), autonomous agent runtime with scope/safety enforced in code +
+structured HTTP exploit support + SecLists mount (5), pipeline + dual-signal OOB verification +
+hardened Docker sandbox runner (6/7), human + OOB gated self-improving loop with negative restraint
+examples (8), multi-track eval harness with history merging (9), FastAPI serving API + Open WebUI
+compose (10), and an offline `pytest` security regression suite (`tests/`).
+
+> **Cross-platform auto-detection:** macOS Apple Silicon (`make phase0` / `source setup.sh`, MLX)
+> continues to work unchanged. On Windows PowerShell, run `.\setup.ps1` and
+> `python scripts/run_phase.py <phase>` — setup and runtime auto-detect OS, NVIDIA CUDA vs Apple
+> MPS vs CPU, and the matching inference/training backend (`agent/platform_env.py`).
 
 ---
 
@@ -731,23 +740,23 @@ a new adapter is promoted only if it doesn't regress.
 
 ### Phase 9 — Evaluation
 
-- [ ] Build CVE Q&A eval: 500 CVE questions with known answers → measure accuracy
-- [ ] Build recon eval: lab targets with known services → measure discovery rate
-- [ ] Build vuln detection eval: Vulhub containers with known CVEs → measure detection rate
-- [ ] Build false positive eval: patched/safe services → measure false positive rate
-- [ ] Compare v1 vs v2 vs base model on all metrics
-- [ ] Track: precision, recall, false positive rate per vuln class
+Automated by `scripts/phase9_eval.sh` (`make phase9` / `python scripts/run_phase.py phase9`) → `eval/run_eval.py`. Results merge into `eval/results/metrics.json` with per-version `history[]`.
+
+- [x] Retrieval eval: 269 Vulhub description→CVE queries (dense vs hybrid FTS5+RRF) + exact CVE-ID lookup recall@1
+- [x] Behavioral planning eval: varied-host first-action recon, safe-scope restraint, multi-turn RAG/scan discipline, benign/patched FP restraint (deterministic `temp=0.0`, cross-platform backend)
+- [x] Per-version metric tracking: `eval/results/metrics.json` merges tracks and appends `history[]`
+- [x] Multi-model benchmark framework (`eval/benchmark/`): tests across **all Vulhub labs**, **DVWA**, **OWASP Juice Shop**, **WebGoat**, **VAmPI**, **Mutillidae II**, **bWAPP**, **DVNA**, **benign control containers** (for False Positive Rate), and custom/VulnHub VMs (`eval/benchmarks/suites.json`). Compares baseline vs our adapter vs any Ollama / HF / OpenAI-compatible extra models, generates `COMPARISON_REPORT.md` (% success, Δ vs baseline, per-suite & per-vuln-class breakdowns, and automated "where it struggled" failure taxonomy), and exports sanitized `teacher_wins.jsonl`, `hard_cases.jsonl`, and `preference_pairs.jsonl` for future retraining (`eval/benchmark/export_training.py`).
 
 ---
 
 ### Phase 10 — Serving
 
-- [ ] Serve model via Ollama locally: `ollama serve`
-- [ ] Or vLLM for higher throughput: `vllm serve model/path --port 8000`
-- [ ] Wrap in FastAPI: `serve/api/main.py`
-- [ ] Connect Open WebUI for chat interface: `docker run -d -p 3000:8080 ghcr.io/open-webui/open-webui`
-- [ ] Add auth if exposing beyond localhost
-- [ ] Set up agent endpoint: POST `/agent/scan` → runs full pipeline
+Automated by `scripts/phase10_serve.sh` (`make phase10` / `python scripts/run_phase.py phase10`) → `serve/api/main.py`.
+
+- [x] FastAPI wrapper: `serve/api/main.py` (`GET /health`, `POST /rag/query`, `POST /agent/scan`, `GET /agent/scans/{job_id}`, `GET /feedback/pending`, `POST /feedback/decide`)
+- [x] Auth guard: `AGENT_API_KEY` Bearer/header auth; refuses non-localhost binding without `AGENT_API_KEY`
+- [x] Open WebUI compose: `serve/ui/docker-compose.openwebui.yml`
+- [ ] Optional GGUF/vLLM high-throughput export for multi-user deployments
 
 ---
 

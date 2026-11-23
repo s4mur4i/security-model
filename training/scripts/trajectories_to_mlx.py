@@ -70,11 +70,43 @@ def render(traj):
     return "\n".join(parts)
 
 
+def render_messages(traj):
+    """Render trajectory as a ChatML-compatible messages list for trainers
+    supporting assistant-only loss masking (e.g. mlx_lm --mask-prompt)."""
+    sys_body = "\n".join(
+        [SYSTEM_PROMPT, "", TOOLS_BLURB, "<tools>"]
+        + [json.dumps(t["function"], ensure_ascii=False) for t in AGENT_TOOLS]
+        + ["</tools>"]
+    )
+    out = [{"role": "system", "content": sys_body}]
+    for m in traj["messages"]:
+        role = m["role"]
+        if role == "system":
+            continue
+        if role == "user":
+            out.append({"role": "user", "content": m["content"]})
+        elif role == "assistant" and m.get("tool_calls"):
+            tc = m["tool_calls"][0]["function"]
+            call = json.dumps({"name": tc["name"],
+                               "arguments": json.loads(tc["arguments"])}, ensure_ascii=False)
+            thought = (m.get("content") or "").strip()
+            body = (thought + "\n" if thought else "") + f"<tool_call>{call}</tool_call>"
+            out.append({"role": "assistant", "content": body})
+        elif role == "assistant":
+            out.append({"role": "assistant", "content": m["content"]})
+        elif role == "tool":
+            out.append({"role": "tool", "content": f"<tool_response>{m['content']}</tool_response>"})
+    return out
+
+
 def main():
     traj_dir, out_dir = sys.argv[1], sys.argv[2]
     vfrac = 0.1
     if "--valid-frac" in sys.argv:
         vfrac = float(sys.argv[sys.argv.index("--valid-frac") + 1])
+    fmt = "text"
+    if "--format" in sys.argv:
+        fmt = sys.argv[sys.argv.index("--format") + 1]
     force = os.environ.get("FORCE") == "1"
     train_p = os.path.join(out_dir, "train.jsonl")
     valid_p = os.path.join(out_dir, "valid.jsonl")
@@ -87,7 +119,7 @@ def main():
     for name in ("synthetic.jsonl", "live.jsonl"):
         p = os.path.join(traj_dir, name)
         if os.path.exists(p):
-            for line in open(p):
+            for line in open(p, encoding="utf-8"):
                 line = line.strip()
                 if line:
                     trajs.append(json.loads(line))
@@ -96,17 +128,17 @@ def main():
         sys.exit(1)
 
     ntr = nva = 0
-    with open(train_p, "w") as ftr, open(valid_p, "w") as fva:
+    with open(train_p, "w", encoding="utf-8") as ftr, open(valid_p, "w", encoding="utf-8") as fva:
         for t in trajs:
             bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
-            rec = {"text": render(t)}
+            rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
             if bucket < vfrac * 1000:
                 fva.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 nva += 1
             else:
                 ftr.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 ntr += 1
-    print(f"  wrote {ntr} train + {nva} valid → {out_dir}", flush=True)
+    print(f"  wrote {ntr} train + {nva} valid ({fmt}) → {out_dir}", flush=True)
     # show one sample length for sanity
     sample = render(trajs[0])
     print(f"  sample chars={len(sample)} (~{len(sample)//4} tokens)", flush=True)

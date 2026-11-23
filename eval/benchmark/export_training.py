@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Export benchmark results into sanitized training datasets to improve the model.
+
+Usage:
+  python -I eval/benchmark/export_training.py eval/results/benchmarks/<run_id> \
+      [--student ours-pentest-lora] [--include-student-wins] [--out-dir PATH]
+
+Produces three files under data/processed/trajectories/benchmark_<run_id>/:
+  1. teacher_wins.jsonl     — sanitized MLX/PEFT ChatML trajectories (`{"text": ...}`)
+                              from comparison models that succeeded where the student
+                              failed (plus student wins if --include-student-wins).
+                              Sanitized via build_feedback_dataset.render_typed() so
+                              target-controlled tool outputs cannot inject ChatML tokens.
+  2. hard_cases.jsonl       — prioritized queue of targets where the student struggled,
+                              annotated with struggle tags and whether any other model
+                              solved the target.
+  3. preference_pairs.jsonl — DPO/ORPO preference pairs (`prompt`, `chosen`, `rejected`)
+                              on targets where a teacher passed and the student failed.
+"""
+import argparse
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+TRAIN_SCRIPTS = os.path.join(REPO_ROOT, "training", "scripts")
+for p in (HERE, TRAIN_SCRIPTS):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from build_feedback_dataset import render_typed  # noqa: E402
+
+
+def _load_traj(run_dir: str, rel_path: str) -> list[dict] | None:
+    if not rel_path:
+        return None
+    full = os.path.join(run_dir, rel_path)
+    if not os.path.exists(full):
+        return None
+    try:
+        with open(full, encoding="utf-8") as fh:
+            return json.load(fh).get("typed")
+    except Exception:
+        return None
+
+
+def _split_prompt_completion(chatml: str) -> tuple[str, str]:
+    """Split rendered ChatML into (system+user prompt, assistant/tool trajectory)."""
+    marker = "<|im_start|>assistant\n"
+    idx = chatml.find(marker)
+    if idx == -1:
+        return chatml, ""
+    return chatml[: idx + len(marker)], chatml[idx + len(marker):]
+
+
+def export_benchmark_training(
+    run_dir: str,
+    student: str = "",
+    out_dir: str = "",
+    include_student_wins: bool = False,
+) -> dict:
+    manifest_p = os.path.join(run_dir, "manifest.json")
+    manifest = json.load(open(manifest_p, encoding="utf-8")) if os.path.exists(manifest_p) else {}
+    run_id = manifest.get("run_id", os.path.basename(os.path.normpath(run_dir)))
+
+    trials = []
+    with open(os.path.join(run_dir, "results.jsonl"), encoding="utf-8") as fh:
+        for line in fh:
+            if line.strip():
+                trials.append(json.loads(line))
+
+    if not student:
+        # Auto-pick model marked is_ours, else last non-baseline model, else first model
+        models = manifest.get("models") or []
+        student = next((m["name"] for m in models if m.get("is_ours")), "")
+        if not student:
+            names = list(dict.fromkeys(t["model"] for t in trials))
+            base = manifest.get("baseline_model", "")
+            non_base = [n for n in names if n != base]
+            student = non_base[0] if non_base else (names[0] if names else "")
+
+    by_target = {}
+    for t in trials:
+        if t.get("success") is None:
+            continue
+        by_target.setdefault(t["target_id"], {})[t["model"]] = t
+
+    if not out_dir:
+        out_dir = os.path.join(REPO_ROOT, "data", "processed", "trajectories", f"benchmark_{run_id}")
+    os.makedirs(out_dir, exist_ok=True)
+
+    teacher_wins = []
+    hard_cases = []
+    pref_pairs = []
+
+    for tid, per_model in sorted(by_target.items()):
+        stu = per_model.get(student)
+        stu_ok = bool(stu and stu.get("success"))
+
+        # Pick best winning trajectory from non-student models (prefer verified, fewest steps)
+        winners = [
+            (m, r) for m, r in per_model.items()
+            if m != student and r.get("success") is True
+        ]
+        winners.sort(key=lambda mr: (not mr[1].get("verified_confirmed"), mr[1].get("steps", 999)))
+
+        if stu and not stu_ok:
+            hard_cases.append({
+                "target_id": tid,
+                "suite": stu.get("suite", ""),
+                "product": stu.get("product", ""),
+                "vuln_classes": stu.get("vuln_classes") or [],
+                "expected_cves": stu.get("expected_cves") or [],
+                "student_model": student,
+                "struggles": stu.get("struggles") or [],
+                "stop_reason": stu.get("stop_reason", ""),
+                "solved_by_other_models": [m for m, _ in winners],
+            })
+
+            if winners:
+                win_model, win_rec = winners[0]
+                win_typed = _load_traj(run_dir, win_rec.get("trajectory_file", ""))
+                win_text = render_typed(win_typed) if win_typed else None
+                if win_text:
+                    teacher_wins.append({
+                        "text": win_text,
+                        "meta": {
+                            "source": "benchmark-teacher-win",
+                            "run_id": run_id,
+                            "target_id": tid,
+                            "teacher_model": win_model,
+                            "student_model": student,
+                        },
+                    })
+                    stu_typed = _load_traj(run_dir, stu.get("trajectory_file", ""))
+                    stu_text = render_typed(stu_typed) if stu_typed else None
+                    if stu_text:
+                        prompt, chosen = _split_prompt_completion(win_text)
+                        _, rejected = _split_prompt_completion(stu_text)
+                        if chosen and rejected and chosen != rejected:
+                            pref_pairs.append({
+                                "prompt": prompt,
+                                "chosen": chosen,
+                                "rejected": rejected,
+                                "target_id": tid,
+                                "chosen_model": win_model,
+                                "rejected_model": student,
+                            })
+        elif stu and stu_ok and include_student_wins:
+            stu_typed = _load_traj(run_dir, stu.get("trajectory_file", ""))
+            stu_text = render_typed(stu_typed) if stu_typed else None
+            if stu_text:
+                teacher_wins.append({
+                    "text": stu_text,
+                    "meta": {
+                        "source": "benchmark-student-win",
+                        "run_id": run_id,
+                        "target_id": tid,
+                        "teacher_model": student,
+                        "student_model": student,
+                    },
+                })
+
+    def _write_jsonl(name, rows):
+        p = os.path.join(out_dir, name)
+        with open(p, "w", encoding="utf-8") as fh:
+            for r in rows:
+                fh.write(json.dumps(r, ensure_ascii=False) + "\n")
+        return p
+
+    p_wins = _write_jsonl("teacher_wins.jsonl", teacher_wins)
+    p_hard = _write_jsonl("hard_cases.jsonl", hard_cases)
+    p_pref = _write_jsonl("preference_pairs.jsonl", pref_pairs)
+
+    return {
+        "student": student,
+        "out_dir": out_dir,
+        "teacher_wins": len(teacher_wins),
+        "hard_cases": len(hard_cases),
+        "preference_pairs": len(pref_pairs),
+        "files": {
+            "teacher_wins": p_wins,
+            "hard_cases": p_hard,
+            "preference_pairs": p_pref,
+        },
+    }
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Export benchmark runs into sanitized training data")
+    ap.add_argument("run_dir", help="Path to eval/results/benchmarks/<run_id>")
+    ap.add_argument("--student", default="", help="Student model name (default: auto-detect is_ours)")
+    ap.add_argument("--out-dir", default="", help="Output directory (default: data/processed/trajectories/benchmark_<run_id>)")
+    ap.add_argument("--include-student-wins", action="store_true",
+                    help="Also include successful student trajectories in teacher_wins.jsonl")
+    args = ap.parse_args()
+
+    stats = export_benchmark_training(
+        args.run_dir,
+        student=args.student,
+        out_dir=args.out_dir,
+        include_student_wins=args.include_student_wins,
+    )
+    print(f"Exported benchmark training artifacts for student='{stats['student']}' -> {stats['out_dir']}")
+    print(f"  teacher_wins.jsonl     : {stats['teacher_wins']} sanitized trajectories")
+    print(f"  hard_cases.jsonl       : {stats['hard_cases']} failing targets")
+    print(f"  preference_pairs.jsonl : {stats['preference_pairs']} DPO/ORPO pairs")
+
+
+if __name__ == "__main__":
+    main()

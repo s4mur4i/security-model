@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Cross-platform phase runner (Windows PowerShell + macOS + Linux).
+
+Provides Makefile parity (`phase0`..`phase10`, `all`, `list`, `redo-phaseN`,
+`clean-state`) without requiring GNU Make or Bash on Windows, while sharing the
+same `.state/phaseN.done` progress markers.
+
+Usage:
+  python scripts/run_phase.py list
+  python scripts/run_phase.py phase0
+  python scripts/run_phase.py redo-phase5
+  python scripts/run_phase.py all
+  python scripts/run_phase.py clean-state
+"""
+import os
+import shutil
+import subprocess
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+STATE_DIR = os.path.join(REPO_ROOT, ".state")
+sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
+
+from platform_env import is_windows, venv_python  # noqa: E402
+
+PHASES = [
+    ("phase0", "Environment Setup"),
+    ("phase1", "Data Collection"),
+    ("phase1_5", "Enrich per-CVE records"),
+    ("phase2", "Data Processing"),
+    ("phase3", "Fine-Tuning"),
+    ("phase4", "RAG Pipeline"),
+    ("phase5", "Agent + Tool Use"),
+    ("phase6", "Recon -> Vuln -> Verify Pipeline"),
+    ("phase7", "Verification"),
+    ("phase8", "Self-Improving Loop"),
+    ("phase9", "Evaluation"),
+    ("phase10", "Serving"),
+]
+
+PHASE_ORDER = [p[0] for p in PHASES]
+ALIASES = {"phase1.5": "phase1_5", "enrich": "phase1_5", "env": "phase0"}
+
+
+def _state_file(phase: str) -> str:
+    return os.path.join(STATE_DIR, f"{phase}.done")
+
+
+def _mark_done(phase: str):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(_state_file(phase), "w") as fh:
+        fh.write("done\n")
+
+
+def _is_done(phase: str) -> bool:
+    return os.path.exists(_state_file(phase))
+
+
+def _load_env_local():
+    env_file = os.path.join(REPO_ROOT, ".env.local")
+    if not os.path.exists(env_file):
+        return
+    with open(env_file, encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            k, v = line.split("=", 1)
+            k = k.strip()
+            v = v.strip().strip('"').strip("'")
+            if k and v and not os.environ.get(k):
+                os.environ[k] = v
+
+
+def _run_py(script_rel: str, *args) -> int:
+    py = venv_python(REPO_ROOT)
+    cmd = [py, "-I", os.path.join(REPO_ROOT, script_rel), *args]
+    return subprocess.run(cmd, cwd=REPO_ROOT).returncode
+
+
+def _run_bash_phase(script_name: str) -> int:
+    bash = shutil.which("bash")
+    if not bash:
+        print(f"  [xx] bash not found to run scripts/{script_name}", file=sys.stderr)
+        return 1
+    return subprocess.run([bash, os.path.join(REPO_ROOT, "scripts", script_name)], cwd=REPO_ROOT).returncode
+
+
+def exec_phase(phase: str) -> int:
+    _load_env_local()
+    # On macOS/Linux, delegate directly to the canonical phase bash scripts so
+    # Mac behavior stays 100% identical to `make phaseN`.
+    if not is_windows():
+        script_map = {
+            "phase0": "phase0_env.sh",
+            "phase1": "phase1_data.sh",
+            "phase1_5": "phase1_5_enrich.sh",
+            "phase2": "phase2_process.sh",
+            "phase3": "phase3_train.sh",
+            "phase4": "phase4_rag.sh",
+            "phase5": "phase5_agent.sh",
+            "phase6": "phase6_pipeline.sh",
+            "phase7": "phase7_verify.sh",
+            "phase8": "phase8_feedback.sh",
+            "phase9": "phase9_eval.sh",
+            "phase10": "phase10_serve.sh",
+        }
+        return _run_bash_phase(script_map[phase])
+
+    # Native Windows execution (no bash/make dependency)
+    if phase == "phase0":
+        return subprocess.run(
+            [sys.executable, os.path.join(REPO_ROOT, "scripts", "setup_env.py")],
+            cwd=REPO_ROOT,
+        ).returncode
+
+    if phase == "phase1":
+        # Prefer Git Bash if installed (handles git_sync + curl downloads), else Python fetchers
+        git_bash = r"C:\Program Files\Git\bin\bash.exe"
+        if os.path.exists(git_bash):
+            return subprocess.run(
+                [git_bash, os.path.join(REPO_ROOT, "scripts", "phase1_data.sh")],
+                cwd=REPO_ROOT,
+            ).returncode
+        print("  [!!] Git Bash not found; running Python NVD/GHSA fetchers directly.")
+        rc1 = _run_py("scripts/fetch_nvd.py", os.path.join(REPO_ROOT, "data/raw/cve/nvd"))
+        rc2 = _run_py("scripts/fetch_ghsa.py", os.path.join(REPO_ROOT, "data/raw/cve/ghsa"))
+        return 0 if (rc1 == 0 and rc2 == 0) else 1
+
+    if phase == "phase1_5":
+        return _run_py("scripts/enrich_cve.py",
+                       os.path.join(REPO_ROOT, "data/raw"),
+                       os.path.join(REPO_ROOT, "data/processed/cve"))
+
+    if phase == "phase2":
+        raw = os.path.join(REPO_ROOT, "data/raw")
+        out = os.path.join(REPO_ROOT, "data/processed")
+        os.makedirs(out, exist_ok=True)
+        jobs = [
+            ("scripts/convert_mitre.py", os.path.join(raw, "cve/mitre"), os.path.join(out, "mitre.jsonl")),
+            ("scripts/convert_tools.py", os.path.join(raw, "tools"), os.path.join(out, "tools.jsonl")),
+            ("scripts/convert_nvd.py", os.path.join(raw, "cve/nvd"), os.path.join(out, "nvd.jsonl")),
+            ("scripts/convert_ghsa.py", os.path.join(raw, "cve/ghsa"), os.path.join(out, "ghsa.jsonl")),
+            ("scripts/convert_exploits.py", os.path.join(raw, "exploits"), os.path.join(out, "exploits.jsonl")),
+            ("scripts/convert_books.py", os.path.join(raw, "books"), os.path.join(out, "books.jsonl")),
+        ]
+        for script, src, dst in jobs:
+            if _run_py(script, src, dst) != 0:
+                return 1
+        return _run_py("scripts/merge_split.py", out)
+
+    if phase == "phase3":
+        env = os.environ.copy()
+        env.setdefault("VARIANTS", env.get("TRAIN_VARIANTS", "1"))
+        env.setdefault("FORCE", "1")
+        py = venv_python(REPO_ROOT)
+        synth = os.path.join(REPO_ROOT, "data/processed/trajectories/synthetic.jsonl")
+        r1 = subprocess.run([py, "-I", os.path.join(REPO_ROOT, "training/scripts/gen_trajectories.py"),
+                             REPO_ROOT, synth], env=env, cwd=REPO_ROOT).returncode
+        if r1 != 0:
+            return r1
+        return subprocess.run([py, "-I", os.path.join(REPO_ROOT, "training/scripts/trajectories_to_mlx.py"),
+                               os.path.join(REPO_ROOT, "data/processed/trajectories"),
+                               os.path.join(REPO_ROOT, "data/processed/mlx")],
+                              env=env, cwd=REPO_ROOT).returncode
+
+    if phase == "phase4":
+        rag_dir = os.path.join(REPO_ROOT, "data/processed/rag")
+        cve_corpus = os.path.join(rag_dir, "cve_corpus.jsonl")
+        know_corpus = os.path.join(rag_dir, "knowledge_corpus.jsonl")
+        chroma = os.path.join(rag_dir, "chroma")
+        fts = os.path.join(rag_dir, "fts.sqlite")
+        steps = [
+            ("rag/build_corpus.py", os.path.join(REPO_ROOT, "data/processed/cve"), cve_corpus),
+            ("rag/build_knowledge_corpus.py", os.path.join(REPO_ROOT, "data/raw"), know_corpus),
+            ("rag/build_fts.py", "build", cve_corpus, fts, "--table", "cve"),
+            ("rag/build_fts.py", "build", know_corpus, fts, "--table", "knowledge"),
+            ("rag/build_index.py", "build", cve_corpus, chroma, "--collection", "cve"),
+            ("rag/build_index.py", "build", know_corpus, chroma, "--collection", "knowledge"),
+        ]
+        for s in steps:
+            if _run_py(s[0], *s[1:]) != 0:
+                return 1
+        return 0
+
+    if phase == "phase5":
+        return _run_py("agent/dispatch.py", "cve_lookup", '{"query":"log4shell jndi"}')
+
+    if phase == "phase6":
+        py = venv_python(REPO_ROOT)
+        code = f"import sys; sys.path.insert(0, r'{os.path.join(REPO_ROOT, 'agent')}'); import loop, verify, dispatch; print('pipeline modules OK')"
+        return subprocess.run([py, "-I", "-c", code], cwd=REPO_ROOT).returncode
+
+    if phase == "phase7":
+        findings = os.path.join(REPO_ROOT, "feedback/findings.jsonl")
+        if not os.path.exists(findings) or os.path.getsize(findings) == 0:
+            print("  [!!] No findings yet — run an engagement first (agent/loop.py).")
+            return 0
+        return _run_py("agent/verify.py", findings, "unknown")
+
+    if phase == "phase8":
+        min_new = os.environ.get("MIN_NEW", "1")
+        rc = _run_py("training/scripts/build_feedback_dataset.py", "--min-new", min_new)
+        if rc in (2, 3):
+            print("  [!!] Not enough approved/confirmed trajectories yet — stopping cleanly.")
+            return 0
+        if rc != 0:
+            return rc
+        ckpt = os.path.join(REPO_ROOT, "training/checkpoints")
+        os.makedirs(ckpt, exist_ok=True)
+        # pick next version
+        ver = 0
+        for name in os.listdir(ckpt):
+            if name.startswith("pentest-lora-v") and name.split("-v")[-1].isdigit():
+                ver = max(ver, int(name.split("-v")[-1]))
+        new_name = f"pentest-lora-v{ver + 1}"
+        rc = _run_py("training/scripts/train_lora.py",
+                     "--data", os.path.join(REPO_ROOT, "data/processed/mlx_feedback"),
+                     "--adapter-path", os.path.join(ckpt, new_name))
+        if rc != 0:
+            return rc
+        cur_p = os.path.join(ckpt, "CURRENT")
+        cur = open(cur_p).read().strip() if os.path.exists(cur_p) else "pentest-lora-v4"
+        cur = cur or "pentest-lora-v4"
+        return _run_py("eval/run_eval.py", "planning", "--adapters", f"{cur},{new_name}", "--n", "8")
+
+    if phase == "phase9":
+        return _run_py("eval/run_eval.py", os.environ.get("EVAL_MODE", "retrieval"))
+
+    if phase == "phase10":
+        py = venv_python(REPO_ROOT)
+        host = os.environ.get("SERVE_HOST", "127.0.0.1")
+        port = os.environ.get("SERVE_PORT", "8000")
+        return subprocess.run(
+            [py, "-m", "uvicorn", "serve.api.main:app", "--host", host, "--port", port],
+            cwd=REPO_ROOT,
+        ).returncode
+
+    return 1
+
+
+def run_with_deps(target: str, force_target: bool = False) -> int:
+    target = ALIASES.get(target, target)
+    if target not in PHASE_ORDER:
+        print(f"Unknown target: {target}", file=sys.stderr)
+        return 1
+    idx = PHASE_ORDER.index(target)
+    for i in range(idx + 1):
+        p = PHASE_ORDER[i]
+        if _is_done(p) and not (force_target and p == target):
+            continue
+        rc = exec_phase(p)
+        if rc != 0:
+            return rc
+        _mark_done(p)
+    return 0
+
+
+def cmd_list():
+    for name, desc in PHASES:
+        st = "[done]" if _is_done(name) else "[    ]"
+        print(f"  {st} {name:<10} {desc}")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        cmd_list()
+        return
+    arg = sys.argv[1]
+    if arg == "list":
+        cmd_list()
+    elif arg == "clean-state":
+        if os.path.isdir(STATE_DIR):
+            shutil.rmtree(STATE_DIR)
+        print("state cleared")
+    elif arg == "all":
+        sys.exit(run_with_deps("phase10"))
+    elif arg.startswith("redo-"):
+        t = ALIASES.get(arg[5:], arg[5:])
+        sf = _state_file(t)
+        if os.path.exists(sf):
+            os.remove(sf)
+        sys.exit(run_with_deps(t, force_target=True))
+    else:
+        sys.exit(run_with_deps(arg))
+
+
+if __name__ == "__main__":
+    main()

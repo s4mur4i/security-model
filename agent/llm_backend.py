@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Cross-platform LLM inference backend for agent/loop.py and eval/run_eval.py.
+
+Backends (auto-detected via agent.platform_env.detect_inference_backend(), or
+override with AGENT_BACKEND=mlx|transformers|ollama|openai_compat):
+
+  * mlx           : macOS Apple Silicon (default on Mac, exact existing behavior).
+                    Model: mlx-community/Hermes-3-Llama-3.1-8B-4bit + MLX LoRA.
+  * transformers  : Windows / Linux CUDA (or CPU). Loads NousResearch/Hermes-3-
+                    Llama-3.1-8B (or AGENT_MODEL), uses 4-bit bitsandbytes if
+                    available on CUDA else bf16/fp16, and attaches a PEFT LoRA
+                    adapter when present.
+  * ollama        : Local Ollama HTTP API (OLLAMA_HOST, default
+                    http://127.0.0.1:11434) using raw ChatML prompt completion.
+  * openai_compat : Any OpenAI-compatible HTTP endpoint (vLLM, LM Studio,
+                    llama.cpp server, OpenAI, OpenRouter, Gemini OpenAI API)
+                    via OPENAI_BASE_URL / base_url + OPENAI_API_KEY / api_key_env.
+"""
+import json
+import os
+import re
+import urllib.request
+
+from platform_env import detect_inference_backend, detect_torch_device, has_module
+
+DEFAULT_MLX_MODEL = os.environ.get("AGENT_MLX_MODEL", "mlx-community/Hermes-3-Llama-3.1-8B-4bit")
+DEFAULT_HF_MODEL = os.environ.get("AGENT_HF_MODEL", "NousResearch/Hermes-3-Llama-3.1-8B")
+DEFAULT_OLLAMA_MODEL = os.environ.get(
+    "AGENT_OLLAMA_MODEL", "hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF"
+)
+DEFAULT_OPENAI_MODEL = os.environ.get("AGENT_OPENAI_MODEL", "gpt-4o-mini")
+
+STOP_MARKERS = ("</tool_call>", "<|im_end|>", "<|im_start|>")
+_CHATML_TURN_RE = re.compile(r"<\|im_start\|>(system|user|assistant|tool)\n(.*?)<\|im_end\|>", re.DOTALL)
+
+
+def chatml_to_messages(prompt: str) -> list[dict]:
+    """Parse our rendered ChatML prompt into standard OpenAI chat messages.
+    Tool turns are mapped to user role with <tool_response> intact so every
+    OpenAI-compatible server accepts them without requiring provider-specific
+    tool_call_id metadata."""
+    msgs = []
+    for role, body in _CHATML_TURN_RE.findall(prompt):
+        mapped = "user" if role == "tool" else role
+        msgs.append({"role": mapped, "content": body.strip()})
+    if not msgs:
+        msgs.append({"role": "user", "content": prompt})
+    return msgs
+
+
+def default_model_name(backend: str | None = None) -> str:
+    b = backend or detect_inference_backend()
+    if os.environ.get("AGENT_MODEL"):
+        return os.environ["AGENT_MODEL"]
+    if b == "mlx":
+        return DEFAULT_MLX_MODEL
+    if b == "ollama":
+        return DEFAULT_OLLAMA_MODEL
+    if b == "openai_compat":
+        return DEFAULT_OPENAI_MODEL
+    return DEFAULT_HF_MODEL
+
+
+def trim_turn(text: str) -> str:
+    """Cut at the first turn boundary and keep a closed </tool_call> intact."""
+    text = text.split("<|im_end|>", 1)[0].split("<|im_start|>", 1)[0]
+    cut = text.find("</tool_call>")
+    if cut != -1:
+        text = text[: cut + len("</tool_call>")]
+    return text
+
+
+class LLMBackend:
+    """Unified handle returned by load_backend()."""
+
+    def __init__(self, backend: str, model_name: str, adapter_path: str | None = None,
+                 model=None, tokenizer=None, base_url: str | None = None,
+                 api_key_env: str = "OPENAI_API_KEY"):
+        self.backend = backend
+        self.model_name = model_name
+        self.adapter_path = adapter_path
+        self.model = model
+        self.tokenizer = tokenizer
+        self.base_url = base_url
+        self.api_key_env = api_key_env
+
+    def generate(self, prompt: str, max_tokens: int = 900, temp: float = 0.0) -> str:
+        if self.backend == "mlx":
+            return self._gen_mlx(prompt, max_tokens, temp)
+        if self.backend == "transformers":
+            return self._gen_transformers(prompt, max_tokens, temp)
+        if self.backend == "ollama":
+            return self._gen_ollama(prompt, max_tokens, temp)
+        if self.backend == "openai_compat":
+            return self._gen_openai_compat(prompt, max_tokens, temp)
+        raise RuntimeError(f"Unsupported backend: {self.backend}")
+
+    def _gen_mlx(self, prompt: str, max_tokens: int, temp: float) -> str:
+        from mlx_lm import stream_generate
+        try:
+            from mlx_lm.sample_utils import make_sampler
+            sampler = make_sampler(temp=temp)
+            stream = stream_generate(
+                self.model, self.tokenizer, prompt, max_tokens=max_tokens, sampler=sampler
+            )
+        except Exception:
+            stream = stream_generate(self.model, self.tokenizer, prompt, max_tokens=max_tokens)
+        text = ""
+        for resp in stream:
+            text += resp.text
+            if any(m in text for m in STOP_MARKERS):
+                break
+        return trim_turn(text)
+
+    def _gen_transformers(self, prompt: str, max_tokens: int, temp: float) -> str:
+        import torch
+        from transformers import StoppingCriteria, StoppingCriteriaList
+
+        tok = self.tokenizer
+        inputs = tok(prompt, return_tensors="pt")
+        device = next(self.model.parameters()).device
+        inputs = {k: v.to(device) for k, v in inputs.items()}
+        prompt_len = inputs["input_ids"].shape[1]
+
+        class _MarkerStop(StoppingCriteria):
+            def __call__(self, input_ids, scores, **kwargs):
+                tail = tok.decode(input_ids[0][prompt_len:], skip_special_tokens=False)
+                return any(m in tail for m in STOP_MARKERS)
+
+        gen_kw = {
+            "max_new_tokens": max_tokens,
+            "do_sample": temp > 0.0,
+            "pad_token_id": tok.eos_token_id,
+            "stopping_criteria": StoppingCriteriaList([_MarkerStop()]),
+        }
+        if temp > 0.0:
+            gen_kw["temperature"] = temp
+
+        with torch.no_grad():
+            out_ids = self.model.generate(**inputs, **gen_kw)
+        text = tok.decode(out_ids[0][prompt_len:], skip_special_tokens=False)
+        return trim_turn(text)
+
+    def _gen_ollama(self, prompt: str, max_tokens: int, temp: float) -> str:
+        host = (self.base_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")).rstrip("/")
+        payload = {
+            "model": self.model_name,
+            "prompt": prompt,
+            "raw": True,
+            "stream": False,
+            "options": {
+                "temperature": temp,
+                "num_predict": max_tokens,
+                "stop": ["<|im_end|>", "<|im_start|>"],
+            },
+        }
+        req = urllib.request.Request(
+            f"{host}/api/generate",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return trim_turn(data.get("response", ""))
+
+    def _gen_openai_compat(self, prompt: str, max_tokens: int, temp: float) -> str:
+        base = (self.base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
+        api_key = os.environ.get(self.api_key_env, "").strip()
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        payload = {
+            "model": self.model_name,
+            "messages": chatml_to_messages(prompt),
+            "temperature": temp,
+            "max_tokens": max_tokens,
+            "stop": ["<|im_end|>", "<|im_start|>"],
+        }
+        req = urllib.request.Request(
+            f"{base}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=300) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+        return trim_turn(content)
+
+
+def load_backend(adapter_path: str | None = None, backend: str | None = None,
+                 model_name: str | None = None, base_url: str | None = None,
+                 api_key_env: str = "OPENAI_API_KEY") -> LLMBackend:
+    """Load the active inference backend for the current platform."""
+    b = backend or detect_inference_backend()
+    mname = model_name or default_model_name(b)
+
+    if b == "mlx":
+        from mlx_lm import load
+        kw = {}
+        if adapter_path and os.path.isdir(adapter_path) and os.path.exists(
+            os.path.join(adapter_path, "adapters.safetensors")
+        ):
+            kw["adapter_path"] = adapter_path
+        model, tok = load(mname, **kw)
+        return LLMBackend("mlx", mname, kw.get("adapter_path"), model=model, tokenizer=tok)
+
+    if b == "transformers":
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+
+        device = detect_torch_device()
+        tok = AutoTokenizer.from_pretrained(mname)
+        load_kw = {}
+        if device == "cuda":
+            if has_module("bitsandbytes") and os.environ.get("AGENT_LOAD_4BIT", "1") == "1":
+                from transformers import BitsAndBytesConfig
+                load_kw["quantization_config"] = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_use_double_quant=True,
+                )
+                load_kw["device_map"] = "auto"
+            else:
+                load_kw["torch_dtype"] = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+                load_kw["device_map"] = "auto"
+        else:
+            load_kw["torch_dtype"] = torch.float32
+
+        model = AutoModelForCausalLM.from_pretrained(mname, **load_kw)
+        used_adapter = None
+        if adapter_path and os.path.isdir(adapter_path) and os.path.exists(
+            os.path.join(adapter_path, "adapter_config.json")
+        ):
+            from peft import PeftModel
+            model = PeftModel.from_pretrained(model, adapter_path)
+            used_adapter = adapter_path
+        model.eval()
+        return LLMBackend("transformers", mname, used_adapter, model=model, tokenizer=tok)
+
+    if b == "ollama":
+        return LLMBackend("ollama", mname, adapter_path=None, base_url=base_url)
+
+    if b == "openai_compat":
+        return LLMBackend("openai_compat", mname, adapter_path=None,
+                          base_url=base_url, api_key_env=api_key_env)
+
+    raise RuntimeError(f"Unknown backend: {b}")

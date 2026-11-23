@@ -12,8 +12,8 @@ require_venv
 phase_banner "Phase 8 — Self-Improving Loop"
 
 CKPT="$REPO_ROOT/training/checkpoints"
-CURRENT=$(cat "$CKPT/CURRENT" 2>/dev/null || echo "pentest-lora-v4")
-MODEL="mlx-community/Hermes-3-Llama-3.1-8B-4bit"
+CURRENT="$(tr -d '[:space:]' < "$CKPT/CURRENT" 2>/dev/null || true)"
+[ -n "$CURRENT" ] || CURRENT="pentest-lora-v4"
 MIN_NEW="${MIN_NEW:-1}"
 
 info "Building retraining dataset from approved outcomes..."
@@ -21,15 +21,15 @@ info "Building retraining dataset from approved outcomes..."
 # build (2=no approvals, 3=too few) abort the script before the rc checks below.
 rc=0
 "$PY" -I "$REPO_ROOT/training/scripts/build_feedback_dataset.py" --min-new "$MIN_NEW" || rc=$?
-if [ "$rc" = "2" ]; then warn "No approved findings — approve some first (approve_findings.py). Stopping."; exit 0; fi
-if [ "$rc" = "3" ]; then warn "Too few approved trajectories (MIN_NEW=$MIN_NEW). Stopping."; exit 0; fi
+if [ "$rc" = "2" ]; then warn "No approved/confirmed findings — approve some first (approve_findings.py). Stopping."; exit 0; fi
+if [ "$rc" = "3" ]; then warn "Too few feedback trajectories (MIN_NEW=$MIN_NEW). Stopping."; exit 0; fi
 [ "$rc" = "0" ] || { err "dataset build failed"; exit 1; }
 
 # next version number
 n=0; for d in "$CKPT"/pentest-lora-v*; do v=${d##*-v}; [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt "$n" ] && n=$v; done
 NEW="pentest-lora-v$((n + 1))"
-info "Retraining -> $NEW (on feedback dataset)..."
-"$PY" -m mlx_lm.lora --model "$MODEL" --train \
+info "Retraining -> $NEW (on feedback dataset via auto-detected backend)..."
+"$PY" -I "$REPO_ROOT/training/scripts/train_lora.py" \
     --data "$REPO_ROOT/data/processed/mlx_feedback" \
     --iters 400 --batch-size 1 --num-layers 8 --max-seq-length 2560 \
     --adapter-path "$CKPT/$NEW" || { err "retrain failed"; exit 1; }
@@ -48,11 +48,13 @@ import json, os, sys
 metrics, cur, new, started = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 if not os.path.exists(metrics) or os.path.getmtime(metrics) < started:
     print("keep"); sys.exit(0)                       # stale / missing results → don't promote
-p = json.load(open(metrics)).get("planning", {})
+p = json.load(open(metrics, encoding="utf-8")).get("planning", {})
 c, n = p.get(cur), p.get(new)
 if not c or not n:                                   # either adapter missing → don't promote
     print("keep"); sys.exit(0)
-need = ("valid_tool_call", "recon_first")
+need = ["valid_tool_call", "recon_first"]
+if "safe_restraint" in c and "safe_restraint" in n:
+    need.append("safe_restraint")
 if any(k not in c or k not in n for k in need):
     print("keep"); sys.exit(0)
 print("promote" if all(n[k] >= c[k] for k in need) else "keep")

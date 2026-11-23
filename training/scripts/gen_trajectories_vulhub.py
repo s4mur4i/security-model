@@ -31,6 +31,8 @@ import time
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "agent"))
+from platform_env import venv_python  # noqa: E402
 from trajectory_schema import (  # noqa: E402
     sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate)
 
@@ -89,7 +91,7 @@ def rag_lookup(repo, query):
     idx = os.path.join(repo, CHROMA_DIR)
     if not os.path.isdir(idx):
         return "[RAG index not built — run rag/build_index.py]"
-    py = os.path.join(repo, ".venv/bin/python")
+    py = venv_python(repo)
     rc, out = sh([py, "-I", os.path.join(repo, "rag/build_index.py"),
                   "query", idx, query, "--k", "3"], timeout=120)
     return out or f"[no results for {query}]"
@@ -133,13 +135,14 @@ def run_lab(repo, lab):
 
         phases.append("recon")
         _, headers = sh(["curl", "-sI", "-m", "15", url], timeout=20)
-        msgs.append(assistant_call(f"Fingerprint {url}.", "recon_http", {"url": url}, "c1"))
+        msgs.append(assistant_call(f"Fingerprint {url}.", "run_tool",
+                                   {"tool": "httpx", "target": url}, "c1"))
         msgs.append(tool_result("c1", headers or "(no headers)"))
 
         phases.append("scan")
         _, scan = sh(["nmap", "-sV", "-Pn", "-p", port, "127.0.0.1"], timeout=120)
-        msgs.append(assistant_call("Scan host services.", "port_scan",
-                                   {"host": "127.0.0.1", "ports": port}, "c2"))
+        msgs.append(assistant_call("Scan host services.", "run_tool",
+                                   {"tool": "nmap", "target": "127.0.0.1"}, "c2"))
         msgs.append(tool_result("c2", scan or "(nmap unavailable)"))
 
         phases.append("enum")
@@ -147,7 +150,8 @@ def run_lab(repo, lab):
         if cve:
             nuc_cmd += ["-id", cve]
         _, nuc = sh(nuc_cmd, timeout=180)
-        msgs.append(assistant_call(f"Enumerate {url} with nuclei.", "web_enum", {"url": url}, "c3"))
+        msgs.append(assistant_call(f"Enumerate {url} with nuclei.", "run_tool",
+                                   {"tool": "nuclei", "target": url}, "c3"))
         msgs.append(tool_result("c3", nuc or "(no nuclei matches)"))
 
         phases.append("analysis")

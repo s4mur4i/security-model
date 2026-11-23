@@ -1,12 +1,17 @@
 # Commands
 
-Quick reference for running, testing, and driving the autonomous pentest agent.
+Quick reference for running, testing, and driving the autonomous pentest agent on **macOS (Apple Silicon)** and **Windows (CUDA/CPU)**.
 
-All Python runs through the project venv with `-I` (isolated — no stray
-`sys.path`/env injection from the CWD). From the repo root:
+All Python runs through the project venv with `-I` (isolated — no stray `sys.path`/env injection from the CWD). From the repo root:
 
 ```bash
-PY=.venv/bin/python        # used throughout below
+# macOS / Linux
+PY=.venv/bin/python
+```
+```powershell
+# Windows PowerShell
+.\setup.ps1                 # Phase 0 auto-detect + activate .venv
+$PY = ".venv\Scripts\python.exe"
 ```
 
 ---
@@ -14,40 +19,63 @@ PY=.venv/bin/python        # used throughout below
 ## 1. Build / phases
 
 The build is staged `phase0 … phase10`, chained by stamp markers in `.state/`.
-Make only re-runs a phase whose marker is missing or older than its script.
+Both `make` (macOS/Linux) and `scripts/run_phase.py` (Windows/macOS/Linux) share `.state/`.
 
 ```bash
+# macOS / Linux
 make help            # list targets
 make list            # show which phases are done
-make all             # run every phase in order (stops at first unimplemented)
 make phase5          # run one phase (and any earlier phase not yet done)
 make redo-phase6     # force a single phase to re-run
-make clean-state     # forget all progress markers (keeps venv + data), then `make all`
+make clean-state     # forget all progress markers (keeps venv + data)
 ```
-
-Phases 9 and 10 are intentional stubs (`exit 1`), so `make all` stops at
-phase9 by design — that is not a failure.
+```powershell
+# Windows PowerShell (no make/bash required)
+python scripts/run_phase.py list
+python scripts/run_phase.py phase0
+python scripts/run_phase.py redo-phase6
+python scripts/run_phase.py clean-state
+```
 
 ---
 
 ## 2. Tests / sanity checks
 
-There is **no pytest suite**. "Tests" here are deterministic checks that need
-no live target:
-
 ```bash
-# Re-run a phase's sanity check (imports, wiring, a read-only tool call):
-make redo-phase5           # dispatch layer + cve_lookup smoke, adapter present
-make redo-phase6           # pipeline modules import OK
+# Offline unit & security-invariant test suite (no live target or GPU required):
+$PY -m pytest -q
+
+# Check auto-detected platform, GPU, and inference/training backend:
+$PY -I agent/platform_env.py
 
 # Exercise one tool by hand, no model in the loop:
-$PY -I agent/dispatch.py cve_lookup '{"query":"log4shell jndi"}'
-$PY -I agent/dispatch.py run_tool '{"tool":"httpx","target":"127.0.0.1"}' --target 127.0.0.1
+$PY -I agent/dispatch.py cve_lookup '{"query":"CVE-2021-44228"}'
+$PY -I agent/dispatch.py run_tool '{"tool":"httpx","target":"http://127.0.0.1"}' --target 127.0.0.1
 
-# Evaluation harness (Phase 9 logic; retrieval track needs no model):
-$PY -I eval/run_eval.py retrieval                      # RAG recall@k, deterministic
+# Evaluation harness (Phase 9; merges into eval/results/metrics.json):
+$PY -I eval/run_eval.py retrieval                      # RAG recall@k + exact CVE lookup
 $PY -I eval/run_eval.py planning --adapters pentest-lora-v4 --n 8
 $PY -I eval/run_eval.py all
+
+# Multi-model Benchmark Framework (Vulhub + DVWA + Juice Shop + WebGoat + VAmPI + Controls):
+# 1. Plan-only matrix (safe default, starts no containers):
+$PY -I eval/benchmark/run_benchmark.py --suites all --models base,ours
+# 2. Live Docker comparison (baseline vs our model vs extra Ollama / OpenAI-compat models):
+$PY -I eval/benchmark/run_benchmark.py --live --suites owasp,control,vulhub --limit 20 \
+    --models base,ours,ollama:qwen3:14b --mode safe
+#    (or configure eval/benchmarks/models.json from models.example.json and pass --models-file)
+# 3. Resume an interrupted overnight run:
+$PY -I eval/benchmark/run_benchmark.py --live --resume <run_id>
+# 4. Offline replay demo (tests full harness -> COMPARISON_REPORT.md -> training export):
+$PY -I eval/benchmark/run_benchmark.py --replay --suites owasp,control --limit 5
+# 5. Export teacher wins, hard cases, and DPO preference pairs for future retraining:
+$PY -I eval/benchmark/export_training.py eval/results/benchmarks/<run_id> --student ours-current
+
+# Incremental daily KEV/EPSS/NVD refresh into enriched store + FTS5 + Chroma:
+$PY -I scripts/refresh_intel.py --days 7
+
+# Phase 10 FastAPI server (localhost by default; set AGENT_API_KEY for remote bind):
+$PY -m uvicorn serve.api.main:app --host 127.0.0.1 --port 8000
 
 # Offline verification of a findings file (no scanning):
 $PY -I agent/verify.py feedback/findings.jsonl <target>

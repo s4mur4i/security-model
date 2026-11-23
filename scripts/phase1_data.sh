@@ -119,14 +119,64 @@ run "MITRE ATT&CK STIX"      full fetch_mitre
 # --- manifest --------------------------------------------------------------
 phase_banner "Manifest"
 MANIFEST="$RAW/MANIFEST.txt"
-{
-    echo "# Phase 1 data manifest — generated $(date -u +%FT%TZ) — SCOPE=$SCOPE"
-    find "$RAW" -mindepth 1 -maxdepth 2 -type d | sort | while read -r d; do
-        sz=$(du -sh "$d" 2>/dev/null | cut -f1)
-        printf "%-8s %s\n" "$sz" "${d#$REPO_ROOT/}"
-    done
-} > "$MANIFEST"
-cat "$MANIFEST"
+"$PY" -I - "$RAW" "$REPO_ROOT" "$MANIFEST" "$SCOPE" <<'PYEOF'
+import os, sys, time
+
+raw, root, out_path, scope = sys.argv[1:5]
+
+def dir_size(path):
+    total = 0
+    stack = [path]
+    while stack:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+    return total
+
+def fmt(n):
+    for u in ("B", "K", "M", "G", "T"):
+        if n < 1024 or u == "T":
+            return f"{n:.1f}{u}" if u != "B" else f"{n}B"
+        n /= 1024.0
+
+lines = [f"# Phase 1 data manifest — generated {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} — SCOPE={scope}"]
+if os.path.isdir(raw):
+    for top in sorted(os.listdir(raw)):
+        tp = os.path.join(raw, top)
+        if not os.path.isdir(tp):
+            continue
+        subs = []
+        top_total = 0
+        for item in sorted(os.listdir(tp)):
+            ip = os.path.join(tp, item)
+            if os.path.isdir(ip):
+                sz = dir_size(ip)
+                top_total += sz
+                subs.append((sz, os.path.relpath(ip, root).replace("\\", "/")))
+            else:
+                try:
+                    top_total += os.path.getsize(ip)
+                except OSError:
+                    pass
+        lines.append(f"{fmt(top_total):<8s} {os.path.relpath(tp, root).replace(chr(92), '/')}")
+        for sz, rel in subs:
+            lines.append(f"{fmt(sz):<8s} {rel}")
+
+text = "\n".join(lines) + "\n"
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(text)
+print(text, end="", flush=True)
+PYEOF
 
 # --- result ----------------------------------------------------------------
 if [ "${#FAILED[@]}" -gt 0 ]; then

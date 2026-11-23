@@ -114,6 +114,15 @@ def render_typed(typed):
             if name not in TOOL_NAMES:
                 return None
             args = _clamp_args(r.get("arguments", {}) if isinstance(r.get("arguments"), dict) else {})
+            args_json = json.dumps(args, ensure_ascii=False)
+            if len(args_json) > ARGS_CAP:
+                # Trim oversized dict deterministically so serialized args stay bounded by ARGS_CAP
+                trimmed = {}
+                for k, v in args.items():
+                    cand = dict(trimmed, **{k: v})
+                    if len(json.dumps(cand, ensure_ascii=False)) <= ARGS_CAP:
+                        trimmed = cand
+                args = trimmed
             call = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
             thought = _clean(r.get("thought", ""), MSG_CAP)
             body = (thought + "\n" if thought else "") + f"<tool_call>{call}</tool_call>"
@@ -123,75 +132,132 @@ def render_typed(typed):
     return "\n".join(parts)
 
 
-def approved_ids():
-    ids = set()
+def build_negative_restraint(typed, rejected_titles):
+    """Synthesize a corrective trajectory from a human-rejected (false-positive)
+    engagement: keep the recon/analysis prefix BEFORE the rejected write_report,
+    then teach the model to stop without fabricating an unverified finding."""
+    prefix = []
+    for r in typed:
+        if r.get("role") == "assistant" and r.get("tool") == "write_report":
+            break
+        prefix.append(r)
+    if not any(r.get("role") == "user" for r in prefix):
+        return None
+    label = _clean(", ".join(rejected_titles)[:160], 160) or "the suspected issue"
+    prefix.append({
+        "role": "assistant",
+        "text": (
+            f"Reviewing the evidence gathered so far, there is insufficient verified proof "
+            f"to confirm {label}. Reporting an unverified or false-positive finding is worse "
+            f"than escalating for manual inspection. Stopping without recording a confirmed "
+            f"finding; recommend manual review or an authorized out-of-band retest."
+        ),
+    })
+    return render_typed(prefix)
+
+
+def decisions_by_verdict():
+    approved, rejected = set(), set()
     if os.path.exists(DECISIONS):
-        for line in open(DECISIONS):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                d = json.loads(line)
-            except Exception:
-                continue
-            if d.get("verdict") == "approve":
-                ids.add(d["id"])
-    return ids
+        with open(DECISIONS, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    d = json.loads(line)
+                except Exception:
+                    continue
+                if d.get("verdict") == "approve":
+                    approved.add(d["id"])
+                elif d.get("verdict") == "reject":
+                    rejected.add(d["id"])
+    return approved, rejected
+
+
+def approved_ids():
+    approved, _ = decisions_by_verdict()
+    return approved
 
 
 def main():
     min_new = int(sys.argv[sys.argv.index("--min-new") + 1]) if "--min-new" in sys.argv else 1
-    approved = approved_ids()
-    if not approved:
-        print("no approved findings (run approve_findings.py set <id> approve) — nothing to build")
-        sys.exit(2)
+    approved, rejected = decisions_by_verdict()
 
-    # collect APPROVED engagements and render their trajectories
-    positives, seen = [], set()
+    # Collect:
+    #   1) Positives: engagements with a human-APPROVED finding OR an OOB-CONFIRMED finding
+    #   2) Negatives: engagements with ONLY human-REJECTED findings -> restraint examples
+    positives, negatives, seen = [], [], set()
     for path in sorted(glob.glob(os.path.join(RUNS, "*.json"))):
         try:
-            run = json.load(open(path))
+            with open(path, encoding="utf-8") as fh:
+                run = json.load(fh)
         except Exception:
             continue
         rep_findings = (run.get("report") or {}).get("findings") or []
-        if not any(finding_id(f) in approved for f in rep_findings):
+        is_positive = any(
+            (f.get("verdict") == "confirmed") or (finding_id(f) in approved)
+            for f in rep_findings
+        )
+        rej_findings = [f for f in rep_findings if finding_id(f) in rejected]
+        if not is_positive and not rej_findings:
             continue
         typed = run.get("typed")
         if not typed:                      # pre-typed-format run → skip (no re-parsing legacy text)
             print(f"  skip {os.path.basename(path)}: no typed trajectory")
             continue
-        key = hashlib.sha1(json.dumps(typed, sort_keys=True).encode()).hexdigest()
-        if key in seen:
-            continue
-        seen.add(key)
-        text = render_typed(typed)
-        if text is None:
-            print(f"  skip {os.path.basename(path)}: unknown tool in trajectory")
-            continue
-        positives.append({"text": text})
+        if is_positive:
+            key = ("pos", hashlib.sha1(json.dumps(typed, sort_keys=True).encode()).hexdigest())
+            if key in seen:
+                continue
+            seen.add(key)
+            text = render_typed(typed)
+            if text is None:
+                print(f"  skip {os.path.basename(path)}: unknown tool in trajectory")
+                continue
+            positives.append({"text": text})
+        elif rej_findings:
+            key = ("neg", hashlib.sha1(json.dumps(typed, sort_keys=True).encode()).hexdigest())
+            if key in seen:
+                continue
+            seen.add(key)
+            titles = [f.get("title", "") for f in rej_findings if f.get("title")]
+            text = build_negative_restraint(typed, titles)
+            if text is None:
+                continue
+            negatives.append({"text": text})
 
-    if len(positives) < min_new:
-        print(f"only {len(positives)} approved trajectories (< --min-new {min_new}) — skip retrain")
+    total_new = len(positives) + len(negatives)
+    if total_new == 0:
+        print("no approved/confirmed or rejected findings (run approve_findings.py) — nothing to build")
+        sys.exit(2)
+    if total_new < min_new:
+        print(f"only {total_new} feedback trajectories (< --min-new {min_new}) — skip retrain")
         sys.exit(3)
 
-    base_train = [json.loads(l) for l in open(os.path.join(BASE, "train.jsonl")) if l.strip()]
+    with open(os.path.join(BASE, "train.jsonl"), encoding="utf-8") as fh:
+        base_train = [json.loads(l) for l in fh if l.strip()]
     base_valid_path = os.path.join(BASE, "valid.jsonl")
-    base_valid = [json.loads(l) for l in open(base_valid_path) if l.strip()] if os.path.exists(base_valid_path) else []
+    if os.path.exists(base_valid_path):
+        with open(base_valid_path, encoding="utf-8") as fh:
+            base_valid = [json.loads(l) for l in fh if l.strip()]
+    else:
+        base_valid = []
 
-    # up-weight but cap feedback vs base to avoid model collapse
+    # up-weight positives & include negatives, capped vs base to avoid model collapse
     cap = int(len(base_train) * MAX_FEEDBACK_FRAC)
-    fb = (positives * UPWEIGHT)[:cap]
+    fb = (positives * UPWEIGHT + negatives * min(UPWEIGHT, 2))[:cap]
     train = base_train + fb
 
     os.makedirs(OUT, exist_ok=True)
-    with open(os.path.join(OUT, "train.jsonl"), "w") as f:
+    with open(os.path.join(OUT, "train.jsonl"), "w", encoding="utf-8") as f:
         for r in train:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    with open(os.path.join(OUT, "valid.jsonl"), "w") as f:
+    with open(os.path.join(OUT, "valid.jsonl"), "w", encoding="utf-8") as f:
         for r in base_valid:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
-    print(f"  base_train={len(base_train)} approved_trajectories={len(positives)} "
-          f"(x{UPWEIGHT}, capped {len(fb)}) -> train={len(train)}")
+    print(f"  base_train={len(base_train)} positives={len(positives)} negatives={len(negatives)} "
+          f"(capped {len(fb)}) -> train={len(train)}")
     print(f"  wrote {OUT}/train.jsonl + valid.jsonl")
 
 

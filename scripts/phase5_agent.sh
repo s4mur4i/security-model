@@ -19,14 +19,15 @@ info "Checking dispatch layer imports + a read-only tool (cve_lookup)..."
     | head -2 || { err "dispatch smoke failed"; exit 1; }
 
 # Report the adapter the agent will ACTUALLY load: CURRENT (promoted by Phase 8)
-# if present, else the pentest-lora-v4 default — same resolution as loop.py.
+# if present and non-empty, else the pentest-lora-v4 default — same resolution as loop.py.
 CKPT="$REPO_ROOT/training/checkpoints"
-ADAPTER_NAME="$(cat "$CKPT/CURRENT" 2>/dev/null || echo pentest-lora-v4)"
+ADAPTER_NAME="$(tr -d '[:space:]' < "$CKPT/CURRENT" 2>/dev/null || true)"
+[ -n "$ADAPTER_NAME" ] || ADAPTER_NAME="pentest-lora-v4"
 ADAPTER="$CKPT/$ADAPTER_NAME"
-if [ -f "$ADAPTER/adapters.safetensors" ]; then
+if [ -f "$ADAPTER/adapters.safetensors" ] || [ -f "$ADAPTER/adapter_config.json" ]; then
     log "LoRA adapter present ($ADAPTER_NAME)."
 else
-    warn "No LoRA adapter '$ADAPTER_NAME' yet — run 'make phase3' + the MLX training command, or use --base."
+    warn "No LoRA adapter '$ADAPTER_NAME' yet — run 'make phase3' + train_lora.py, or use --base."
 fi
 
 cat <<EOF
@@ -41,7 +42,7 @@ cat <<EOF
     $PY -I agent/loop.py --target <IP> --base
 
   Test one tool by hand (no model):
-    $PY -I agent/dispatch.py port_scan '{"host":"<IP>"}' --target <IP>
+    $PY -I agent/dispatch.py run_tool '{"tool":"httpx","target":"http://<IP>"}' --target <IP>
 
   Findings are appended to feedback/findings.jsonl.
 EOF

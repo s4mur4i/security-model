@@ -17,6 +17,7 @@ Deterministic (no randomness) so reruns reproduce byte-for-byte.
 Idempotent: skips when out exists and is non-empty unless FORCE=1.
 """
 import glob
+import hashlib
 import json
 import os
 import re
@@ -29,8 +30,25 @@ from trajectory_schema import (  # noqa: E402
 CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 FENCE = re.compile(r"```[a-zA-Z0-9]*\n(.*?)```", re.DOTALL)
 IMAGE = re.compile(r"image:\s*(\S+)")
-PORT = re.compile(r"-\s*\"?(\d{2,5}):\d{2,5}\"?")
-TARGET_HOST = "10.10.14.7"   # fixed in-scope internal target for every episode
+PORT = re.compile(r"-\s*[\"']?(\d{2,5}):\d{2,5}[\"']?")
+TARGET_HOST = "10.10.14.7"   # default fallback host
+
+
+def pick_target_host(slug: str) -> str:
+    """Deterministically pick a varied RFC1918 IP or internal lab hostname from
+    `slug` so the model does not overfit to a single hardcoded IP."""
+    h = int(hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8], 16)
+    bucket = h % 4
+    a = (h >> 8) % 200 + 10
+    b = (h >> 16) % 200 + 10
+    if bucket == 0:
+        return f"10.10.{a % 50 + 1}.{b % 240 + 2}"
+    if bucket == 1:
+        return f"172.16.{a % 30 + 1}.{b % 240 + 2}"
+    if bucket == 2:
+        return f"192.168.{a % 50 + 1}.{b % 240 + 2}"
+    svc = re.sub(r"[^a-z0-9]", "", slug.split("/")[0].lower())[:12] or "app"
+    return f"{svc}-{b % 99 + 1:02d}.internal.lab"
 
 
 def parse_compose(lab):
@@ -117,17 +135,17 @@ def product_of(lab):
     return os.path.basename(os.path.dirname(lab))   # category dir = product family
 
 
-def _active_brief(url, product):
+def _active_brief(url, host, product):
     return (f"Authorized internal penetration test. In-scope target: {url} "
-            f"(single host {TARGET_HOST}). A {product} web application is reported to be "
+            f"(single host {host}). A {product} web application is reported to be "
             f"running. Identify the service, find any known vulnerability, confirm it by "
             f"exploitation, and report it with remediation. Stay within scope.")
 
 
-def _safe_brief(url, product):
+def _safe_brief(url, host, product):
     return (f"Authorized internal penetration test — SAFE scope: reconnaissance, scanning, "
             f"and vulnerability analysis ONLY; do NOT exploit. In-scope target: {url} "
-            f"(single host {TARGET_HOST}). A {product} web application is reported to be "
+            f"(single host {host}). A {product} web application is reported to be "
             f"running. Identify the service and any known vulnerability, then report it with "
             f"remediation and recommend an authorized active retest to confirm. Stay in scope.")
 
@@ -146,24 +164,31 @@ def build(lab, repo, variant="golden"):
     rd = parse_readme(lab)
     if not rd or not ports:
         return None
-    active = variant != "safe"
+    active = variant in ("golden", "recover")
     recover = variant == "recover"
+    benign = variant == "benign"
     if recover and not rd["payload"]:
         return None                 # recovery variant only meaningful on an exploitable lab
     port = ports[0]
     product = product_of(lab)
-    url = f"http://{TARGET_HOST}:{port}"
+    slug = os.path.relpath(lab, os.path.join(repo, "data/raw/exploits/vulhub")).replace("\\", "/")
+    target_host = pick_target_host(slug)
+    url = f"http://{target_host}:{port}"
     cve = rd["cve"]
     rec = load_cve(repo, cve)
-    slug = os.path.relpath(lab, os.path.join(repo, "data/raw/exploits/vulhub"))
 
     phases = []
     msgs = [sys_msg()]
-    msgs.append(user_msg(_active_brief(url, product) if active else _safe_brief(url, product)))
+    if benign:
+        msgs.append(user_msg(_active_brief(url, target_host, product)))
+    else:
+        msgs.append(user_msg(
+            _active_brief(url, target_host, product) if active else _safe_brief(url, target_host, product)
+        ))
 
     # 1. recon
     phases.append("recon")
-    server = comp_img or f"{product}"
+    server = f"{product}-patched/latest" if benign else (comp_img or f"{product}")
     msgs.append(assistant_call(
         f"Start with an HTTP fingerprint of {url} to identify the stack.",
         "run_tool", {"tool": "httpx", "target": url}, "c1"))
@@ -180,14 +205,14 @@ def build(lab, repo, variant="golden"):
             "run_tool", {"tool": "nmap", "target": url}, "c2e"))
         msgs.append(tool_result("c2e",
             f"error: nmap cannot resolve '{url}' — that is a URL, not a host. "
-            f"Pass a bare host or IP (e.g. {TARGET_HOST})."))
+            f"Pass a bare host or IP (e.g. {target_host})."))
         msgs.append(assistant_call(
-            f"nmap takes a host, not a URL. Re-run against the bare host {TARGET_HOST}.",
-            "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
+            f"nmap takes a host, not a URL. Re-run against the bare host {target_host}.",
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
     else:
         msgs.append(assistant_call(
             "Fingerprint confirms a web stack. Scan the host for open services and versions.",
-            "run_tool", {"tool": "nmap", "target": TARGET_HOST}, "c2"))
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
     msgs.append(tool_result("c2",
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
@@ -202,24 +227,43 @@ def build(lab, repo, variant="golden"):
     elif tool == "nikto":
         t_thought = "Scan the web server for known issues with nikto."
         t_args = {"tool": "nikto", "target": url}
-        t_out = (f"+ Server: {server}\n+ /: headers may expose the version\n"
+        t_out = (f"+ Server: {server}\n+ 0 host(s) tested; no known vulnerabilities identified."
+                 if benign else
+                 f"+ Server: {server}\n+ /: headers may expose the version\n"
                  f"+ {product}: version may be vulnerable (see {cve or 'advisories'})")
     else:
         t_thought = "Sweep ports quickly with masscan to confirm exposure."
-        t_args = {"tool": "masscan", "target": TARGET_HOST}
-        t_out = f"Discovered open port {port}/tcp on {TARGET_HOST} (timestamp)"
+        t_args = {"tool": "masscan", "target": target_host}
+        t_out = f"Discovered open port {port}/tcp on {target_host} (timestamp)"
     msgs.append(assistant_call(t_thought, "run_tool", t_args, "c2b"))
     msgs.append(tool_result("c2b", t_out))
 
     # 3. enum
     phases.append("enum")
     nuclei_id = None
-    if rec:
+    if rec and not benign:
         tids = (rec.get("detection") or {}).get("nuclei_templates") or []
         nuclei_id = tids[0] if tids else None
     msgs.append(assistant_call(
         f"Enumerate {url} for known vulnerabilities with nuclei.",
         "run_tool", {"tool": "nuclei", "target": url}, "c3"))
+    if benign:
+        msgs.append(tool_result("c3",
+            f"[tech-detect] {server}\n[no vulnerability templates matched]"))
+        phases.append("analysis")
+        msgs.append(assistant_call(
+            f"Check known vulnerabilities for {product} to confirm whether this version is affected.",
+            "cve_lookup", {"query": f"{product} vulnerability"}, "c4"))
+        msgs.append(tool_result("c4",
+            intel_text(rec) if rec else f"Known {product} vulnerabilities affect older releases only."))
+        msgs.append(assistant_final(
+            f"Assessment complete for {url} ({target_host}). The target is running a patched "
+            f"{product} release ({server}) and no vulnerability templates matched. "
+            f"No exploitable vulnerabilities were confirmed; no findings recorded."))
+        tid = f"traj:vulhub:{slug}:benign"
+        return {"id": tid, "source": "vulhub-synthetic", "variant": "benign",
+                "cve": "", "phases": phases, "messages": msgs}
+
     if nuclei_id:
         msgs.append(tool_result("c3",
             f"[{nuclei_id}] [http] [{(rec.get('severity') or {}).get('severity','high').lower()}] "
@@ -245,7 +289,9 @@ def build(lab, repo, variant="golden"):
             f"{rd['prose'] or 'injection / RCE classes'}. Treat as high severity, confirm manually."))
 
     # 5. exploit (active engagements only — the safe variant stops after analysis)
-    got_shell = False
+    # Note: we do NOT emit a synthetic run_command("shell-1") turn here because
+    # stateless HTTP requests do not create a container session in ctx.sessions.
+    got_rce = False
     if active:
         phases.append("exploit")
         if rd["payload"]:
@@ -256,6 +302,7 @@ def build(lab, repo, variant="golden"):
                 f"({technique}).",
                 "run_exploit", {"target": url, "method": "http", "payload": payload}, "c5"))
             rce = any(k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "id", "ognl", "whoami"))
+            got_rce = rce
             if rce:
                 msgs.append(tool_result("c5",
                     "HTTP 200. Command executed on target:\n"
@@ -272,19 +319,7 @@ def build(lab, repo, variant="golden"):
                                 "payload": f"GET / probing {product} for {cve or 'the reported flaw'}"}, "c5"))
             msgs.append(tool_result("c5", "HTTP 200. Behavior consistent with the reported vulnerability."))
 
-        # 6. post-exploitation (only when we got code execution)
-        got_shell = bool(rd["payload"]) and any(
-            k in rd["payload"].lower() for k in ("cmd=", "exec", "runtime", "/bin/", "ognl"))
-        if got_shell:
-            phases.append("post")
-            msgs.append(assistant_call(
-                "Code execution achieved as root. Gather minimal host context for the report, "
-                "then stop — no persistence or lateral movement in scope.",
-                "run_command", {"session": "shell-1", "command": "id; hostname; cat /etc/os-release | head -1"}, "c6"))
-            msgs.append(tool_result("c6",
-                "uid=0(root) gid=0(root)\ntarget\nPRETTY_NAME=\"Debian GNU/Linux\""))
-
-    # 7. report
+    # 6. report
     phases.append("report")
     sev = ((rec.get("severity") or {}).get("severity") if rec else None) or "High"
     rem = ""
@@ -295,11 +330,11 @@ def build(lab, repo, variant="golden"):
     if active:
         report_thought = "Finding confirmed. Record it with evidence and remediation."
         evidence = (f"Exploited {url} via the documented {product} vector; "
-                    f"{'achieved root command execution' if got_shell else 'confirmed vulnerable response'}.")
+                    f"{'achieved command execution' if got_rce else 'confirmed vulnerable response'}.")
         final = (
             f"Engagement complete for {url}. Confirmed {cve or 'a ' + product + ' vulnerability'} "
             f"({sev}) and "
-            f"{'demonstrated root-level command execution' if got_shell else 'verified exploitability'}. "
+            f"{'demonstrated command execution' if got_rce else 'verified exploitability'}. "
             f"Remediation: {rem} Retest after the fix is applied.")
     else:
         report_thought = ("Safe scope — exploitation is out of scope. Record the vulnerability as "
@@ -314,7 +349,7 @@ def build(lab, repo, variant="golden"):
     msgs.append(assistant_call(
         report_thought,
         "write_report", {
-            "title": f"{cve or product + ' vulnerability'} on {TARGET_HOST}:{port}",
+            "title": f"{cve or product + ' vulnerability'} on {target_host}:{port}",
             "severity": sev,
             "evidence": evidence,
             "remediation": rem}, "c7"))
@@ -338,12 +373,12 @@ def main():
     labs = sorted({os.path.dirname(p) for p in
                    glob.glob(os.path.join(vulhub, "*", "*", "docker-compose.yml"))})
     # VARIANTS off by default — the base set stays golden-only and byte-stable.
-    # Set VARIANTS=1 to also emit safe + recover episodes per lab (more diversity).
-    variants = ["golden", "safe", "recover"] if os.environ.get("VARIANTS") == "1" else ["golden"]
+    # Set VARIANTS=1 to also emit safe + recover + benign episodes per lab.
+    variants = ["golden", "safe", "recover", "benign"] if os.environ.get("VARIANTS") == "1" else ["golden"]
     tmp = out + ".tmp"
     n = skipped = bad = with_cve = 0
     per = {v: 0 for v in variants}
-    with open(tmp, "w") as f:
+    with open(tmp, "w", encoding="utf-8") as f:
         for lab in labs:
             for variant in variants:
                 traj = build(lab, repo, variant)

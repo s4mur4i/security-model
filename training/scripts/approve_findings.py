@@ -25,25 +25,27 @@ import time
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 FEEDBACK = os.path.join(REPO, "feedback")
 NEEDS_REVIEW = os.path.join(FEEDBACK, "needs_review", "findings.jsonl")
+CONFIRMED = os.path.join(FEEDBACK, "confirmed", "findings.jsonl")
 DECISIONS = os.path.join(FEEDBACK, "decisions.jsonl")
 
 
 def finding_id(f):
     key = f"{f.get('target','')}|{f.get('title','')}|{f.get('evidence','')}"
-    return hashlib.sha1(key.encode()).hexdigest()[:12]
+    return hashlib.sha1(key.encode("utf-8")).hexdigest()[:12]
 
 
 def _load_jsonl(path):
     if not os.path.exists(path):
         return []
     out = []
-    for line in open(path):
-        line = line.strip()
-        if line:
-            try:
-                out.append(json.loads(line))
-            except Exception:
-                pass
+    with open(path, encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            line = line.strip()
+            if line:
+                try:
+                    out.append(json.loads(line))
+                except Exception:
+                    pass
     return out
 
 
@@ -83,7 +85,7 @@ def set_decision(fid, verdict):
     os.makedirs(os.path.dirname(DECISIONS), exist_ok=True)
     rec = {"id": fid, "verdict": verdict, "title": match.get("title", ""),
            "target": match.get("target", ""), "decided": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    with open(DECISIONS, "a") as f:
+    with open(DECISIONS, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     print(f"recorded: {fid} -> {verdict}")
 
@@ -96,6 +98,14 @@ def decided():
         print(f"  [{d['id']}] {d['verdict']:8} {d.get('title','')[:70]}")
 
 
+def confirmed():
+    rows = _load_jsonl(CONFIRMED)
+    if not rows:
+        print("no OOB-confirmed findings yet."); return
+    for f in rows:
+        print(f"  [{finding_id(f)}] ({f.get('severity','?')}) {f.get('target','')} — {f.get('title','')[:70]}")
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "pending"
     if cmd == "pending":
@@ -104,6 +114,8 @@ def main():
         set_decision(sys.argv[2], sys.argv[3])
     elif cmd == "decided":
         decided()
+    elif cmd == "confirmed":
+        confirmed()
     else:
         print(__doc__)
 

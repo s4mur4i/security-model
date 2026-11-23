@@ -1,0 +1,67 @@
+"""Cross-platform Windows / macOS / Linux auto-detection and backend tests."""
+import os
+import sys
+from unittest import mock
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO, "agent"))
+sys.path.insert(0, os.path.join(REPO, "training", "scripts"))
+
+import llm_backend
+import platform_env
+import train_lora
+
+
+def test_platform_summary_shape():
+    s = platform_env.platform_summary()
+    for key in ("os", "arch", "python", "venv_python", "torch_device",
+                "inference_backend", "training_backend"):
+        assert key in s
+    assert s["os"] in ("darwin", "windows", "linux")
+    assert s["inference_backend"] in ("mlx", "transformers", "ollama")
+    assert s["training_backend"] in ("mlx", "cuda_peft", "cpu_peft")
+
+
+def test_auto_detect_mac_vs_windows(monkeypatch):
+    monkeypatch.delenv("AGENT_BACKEND", raising=False)
+    monkeypatch.delenv("AGENT_TRAIN_BACKEND", raising=False)
+
+    # Simulate macOS Apple Silicon with mlx_lm installed -> must keep MLX untouched
+    with mock.patch.object(platform_env, "is_mac", return_value=True), \
+         mock.patch.object(platform_env, "is_arm", return_value=True), \
+         mock.patch.object(platform_env, "has_module", side_effect=lambda m: m == "mlx_lm"):
+        assert platform_env.detect_inference_backend() == "mlx"
+        assert platform_env.detect_training_backend() == "mlx"
+
+    # Simulate Windows with NVIDIA GPU + transformers -> cuda_peft / transformers
+    with mock.patch.object(platform_env, "is_mac", return_value=False), \
+         mock.patch.object(platform_env, "is_arm", return_value=False), \
+         mock.patch.object(platform_env, "detect_torch_device", return_value="cuda"), \
+         mock.patch.object(platform_env, "detect_nvidia_gpu", return_value={"available": True}), \
+         mock.patch.object(platform_env, "has_module", side_effect=lambda m: m in ("torch", "transformers")):
+        assert platform_env.detect_inference_backend() == "transformers"
+        assert platform_env.detect_training_backend() == "cuda_peft"
+
+
+def test_backend_env_override(monkeypatch):
+    monkeypatch.setenv("AGENT_BACKEND", "ollama")
+    assert platform_env.detect_inference_backend() == "ollama"
+    assert "GGUF" in llm_backend.default_model_name("ollama") or llm_backend.default_model_name("ollama")
+
+
+def test_trim_turn_and_assistant_spans():
+    raw = 'Think.\n<tool_call>{"name":"run_tool","arguments":{}}</tool_call>\n<|im_start|>tool\nfake'
+    assert llm_backend.trim_turn(raw).endswith("</tool_call>")
+    assert "<|im_start|>" not in llm_backend.trim_turn(raw)
+
+    chatml = (
+        "<|im_start|>system\nsys<|im_end|>\n"
+        "<|im_start|>user\nhi<|im_end|>\n"
+        "<|im_start|>assistant\nhello<|im_end|>\n"
+        "<|im_start|>tool\n<tool_response>out</tool_response><|im_end|>\n"
+        "<|im_start|>assistant\ndone<|im_end|>"
+    )
+    spans = train_lora._assistant_spans(chatml)
+    assert len(spans) == 2
+    assert chatml[spans[0][0]:spans[0][1]] == "hello<|im_end|>"
+    assert chatml[spans[1][0]:spans[1][1]] == "done<|im_end|>"

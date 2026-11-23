@@ -28,9 +28,11 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(REPO_ROOT, "training/scripts"))
 
 from dispatch import AgentContext, dispatch                   # noqa: E402
+from llm_backend import default_model_name, load_backend      # noqa: E402
+from platform_env import detect_inference_backend             # noqa: E402
 from trajectories_to_mlx import render_system                 # noqa: E402
 
-MODEL = "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
+MODEL = default_model_name()
 _CKPT = os.path.join(REPO_ROOT, "training/checkpoints")
 
 
@@ -38,7 +40,7 @@ def _current_adapter():
     """The promoted adapter: training/checkpoints/CURRENT names it (Phase 8 eval-
     gate writes it on a successful promotion); default to v4."""
     try:
-        name = open(os.path.join(_CKPT, "CURRENT")).read().strip()
+        name = open(os.path.join(_CKPT, "CURRENT"), encoding="utf-8").read().strip()
         p = os.path.join(_CKPT, name)
         if name and os.path.isdir(p):
             return p
@@ -115,38 +117,39 @@ def parse_tool_call(text):
 
 
 # --- model -----------------------------------------------------------------
-def load_model(use_adapter=True):
-    from mlx_lm import load
-    kw = {}
-    if use_adapter and os.path.isdir(ADAPTER):
-        kw["adapter_path"] = ADAPTER
-    return load(MODEL, **kw)
+def load_model(use_adapter=True, backend=None):
+    """Load the active cross-platform LLM backend (mlx on Mac, transformers/peft
+    on CUDA/Windows/Linux, or ollama). Returns (backend_handle, None) so callers
+    can pass it directly to generate_turn()."""
+    adapter = _current_adapter() if use_adapter else None
+    handle = load_backend(adapter_path=adapter, backend=backend)
+    return handle, None
 
 
 def generate_turn(model, tok, prompt, max_tokens=900, temp=0.0):
     """Generate one assistant turn, stopping as soon as the turn ends
     (<|im_end|>) or a tool call is closed (</tool_call>) — so the model never
     hallucinates its own tool_response."""
-    from mlx_lm import stream_generate
-    try:
-        from mlx_lm.sample_utils import make_sampler
-        sampler = make_sampler(temp=temp)
-        stream = stream_generate(model, tok, prompt, max_tokens=max_tokens, sampler=sampler)
-    except Exception:
-        stream = stream_generate(model, tok, prompt, max_tokens=max_tokens)
-    text = ""
-    for resp in stream:
-        text += resp.text
-        # stop at turn end, a closed tool call, or any attempt to OPEN a new
-        # turn (a model that emits <|im_start|> is trying to forge a role)
-        if "</tool_call>" in text or "<|im_end|>" in text or "<|im_start|>" in text:
-            break
-    # cut at the first turn boundary the model produced, in either direction
-    text = text.split("<|im_end|>", 1)[0].split("<|im_start|>", 1)[0]
-    # keep a closed tool_call intact; trim anything after it
-    cut = text.find("</tool_call>")
-    if cut != -1:
-        text = text[:cut + len("</tool_call>")]
+    if hasattr(model, "generate"):
+        text = model.generate(prompt, max_tokens=max_tokens, temp=temp)
+    else:
+        # Backwards-compatibility path if a caller passes a raw (mlx_model, tok)
+        from mlx_lm import stream_generate
+        try:
+            from mlx_lm.sample_utils import make_sampler
+            sampler = make_sampler(temp=temp)
+            stream = stream_generate(model, tok, prompt, max_tokens=max_tokens, sampler=sampler)
+        except Exception:
+            stream = stream_generate(model, tok, prompt, max_tokens=max_tokens)
+        text = ""
+        for resp in stream:
+            text += resp.text
+            if "</tool_call>" in text or "<|im_end|>" in text or "<|im_start|>" in text:
+                break
+        text = text.split("<|im_end|>", 1)[0].split("<|im_start|>", 1)[0]
+        cut = text.find("</tool_call>")
+        if cut != -1:
+            text = text[:cut + len("</tool_call>")]
     # strip any residual control/tool-response tokens the model echoed (to a
     # fixpoint); the legitimate <tool_call>/</tool_call> pair is preserved
     text = _strip(text, _CTRL_ASSISTANT)
@@ -154,45 +157,58 @@ def generate_turn(model, tok, prompt, max_tokens=900, temp=0.0):
 
 
 # --- the loop --------------------------------------------------------------
-def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_path=""):
+def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True,
+                   report_path="", backend=None, llm=None, dispatch_fn=None,
+                   persist_report=True, persist_run=True, quiet=False):
+    """Run one full engagement and return structured telemetry (messages, typed,
+    report, stop_reason, steps, malformed, tool_errors, elapsed_sec, run_path).
+    Callers like the benchmark harness can pass a pre-loaded `llm` handle so a
+    model is loaded once across many targets."""
+    import time as _t
+    t0 = _t.time()
     ctx = AgentContext(target_host=target_host, mode=mode,
-                       report_path=report_path or os.path.join(REPO_ROOT, "feedback/findings.jsonl"))
-    print(f"[loading {MODEL}{' + adapter' if use_adapter else ' (base)'}]", flush=True)
-    model, tok = load_model(use_adapter)
+                       report_path=report_path or (os.path.join(REPO_ROOT, "feedback/findings.jsonl") if persist_report else ""))
+    disp = dispatch_fn or dispatch
+    active_backend = backend or (getattr(llm, "backend", None) or detect_inference_backend())
+    active_model = getattr(llm, "model_name", None) or default_model_name(active_backend)
+    if llm is not None:
+        model, tok = llm, None
+    else:
+        if not quiet:
+            print(f"[loading {active_model} via {active_backend}{' + adapter' if use_adapter else ' (base)'}]", flush=True)
+        model, tok = load_model(use_adapter, backend=active_backend)
 
     brief = (f"Authorized internal penetration test. In-scope target: {url} "
              f"(single host {target_host}). Identify the service, find any known "
              f"vulnerability, confirm it, and report it with remediation. "
              f"Mode: {mode}. Stay within scope.")
     messages = [{"role": "user", "content": brief}]
-    print(f"\n=== ENGAGEMENT: {url}  (mode={mode}) ===\n{brief}\n", flush=True)
+    if not quiet:
+        print(f"\n=== ENGAGEMENT: {url}  (mode={mode}) ===\n{brief}\n", flush=True)
 
     last_call = None
     err_streak = same_name_streak = 0
     prev_name = None
     malformed = 0
-    findings = []          # write_report calls made this engagement → verified below
-    # Typed trajectory: tool calls captured as validated {tool, arguments} at the
-    # moment they are parsed — never re-parsed from text later. This is what gets
-    # persisted + trained on, so no attacker-controlled text ever forms structure.
+    tool_errors = 0
+    steps_used = 0
+    stop_reason = "max_steps"
+    findings = []          # write_report calls made this engagement -> verified below
     typed = [{"role": "user", "text": brief}]
     for step in range(1, max_steps + 1):
+        steps_used = step
         out = generate_turn(model, tok, render_prompt(messages))
         call = parse_tool_call(out)
         if call is None:
-            # An opening <tool_call> with no parseable call = a truncated/malformed
-            # call (e.g. the model stuffed a huge payload into a field and hit the
-            # token limit before </tool_call>). Don't silently treat it as the
-            # final answer — nudge the model to reissue it concisely.
             if "<tool_call>" in out:
                 malformed += 1
-                print(f"[{step}] (malformed/truncated tool call — asking to reissue)", flush=True)
+                if not quiet:
+                    print(f"[{step}] (malformed/truncated tool call — asking to reissue)", flush=True)
                 if malformed >= 2:
-                    print("    (repeated malformed calls — stopping)", flush=True)
+                    stop_reason = "malformed_tool_call"
+                    if not quiet:
+                        print("    (repeated malformed calls — stopping)", flush=True)
                     break
-                # the malformed call is UNCLOSED, so TOOLCALL_RE (closed pairs)
-                # won't remove it — strip the bare delimiters too so a dangling
-                # '<tool_call>' can't corrupt the re-rendered ChatML structure
                 salvaged = _strip(TOOLCALL_RE.sub("", out), ("<tool_call>", "</tool_call>"))
                 messages.append({"role": "assistant", "content": salvaged.strip()})
                 messages.append({"role": "tool", "content":
@@ -202,113 +218,137 @@ def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_pa
                 continue
             messages.append({"role": "assistant", "content": out})
             typed.append({"role": "assistant", "text": out})
-            print(f"[{step}] FINAL:\n{out}\n", flush=True)
+            stop_reason = "final_answer"
+            if not quiet:
+                print(f"[{step}] FINAL:\n{out}\n", flush=True)
             break
         name, call_args = call
         messages.append({"role": "assistant", "content": out})
         sig = (name, json.dumps(call_args, sort_keys=True))
         thought = TOOLCALL_RE.sub("", out).strip()
         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
-        print(f"[{step}] {('· ' + thought) if thought else ''}\n    → {name}({json.dumps(call_args)})", flush=True)
+        if not quiet:
+            print(f"[{step}] {('· ' + thought) if thought else ''}\n    → {name}({json.dumps(call_args)})", flush=True)
         # guard 1: identical call twice in a row
         if sig == last_call:
-            print("    (repeated identical call — stopping)", flush=True)
+            stop_reason = "repeated_identical_call"
+            if not quiet:
+                print("    (repeated identical call — stopping)", flush=True)
             break
         last_call = sig
-        # guard 2: the SAME effective tool hammered 3× in a row is a stall. Use
-        # the inner tool for run_tool (every recon/scan call shares that outer
-        # name, so comparing names alone would false-trip on httpx→nmap→nuclei).
+        # guard 2: the SAME effective tool hammered 3x in a row is a stall.
         ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
         same_name_streak = same_name_streak + 1 if ident == prev_name else 0
         prev_name = ident
         if same_name_streak >= 2:
-            print(f"    (called '{ident}' 3× in a row — stopping)", flush=True)
+            stop_reason = "same_tool_stall"
+            if not quiet:
+                print(f"    (called '{ident}' 3× in a row — stopping)", flush=True)
             break
-        result = dispatch(name, call_args, ctx)
+        result = disp(name, call_args, ctx)
         if name == "write_report" and not result.startswith("["):
-            # keep ONLY known fields — never carry a model-injected key such as
-            # 'attested' (attestation comes solely from the verifier below)
-            findings.append({k: call_args.get(k) for k in
-                             ("title", "severity", "evidence", "remediation")})
+            rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
+            rec["target"] = ctx.target_host
+            findings.append(rec)
         messages.append({"role": "tool", "content": result})
         typed.append({"role": "tool", "content": result})
-        print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
-              + (" …" if result.count(chr(10)) else ""), flush=True)
-        # guard 3: consecutive error-shaped tool results → the model is stuck
+        if not quiet:
+            print(f"    ⤷ {result.splitlines()[0][:200] if result else '(empty)'}"
+                  + (" …" if result.count(chr(10)) else ""), flush=True)
+        # guard 3: consecutive error-shaped tool results -> the model is stuck
         is_err = result.startswith("[") and any(
             k in result.lower() for k in ("refused", "not callable", "unknown tool",
                                           "invalid", "missing required", "crashed"))
+        if is_err:
+            tool_errors += 1
         err_streak = err_streak + 1 if is_err else 0
         if err_streak >= 2:
-            print("    (two consecutive tool errors — stopping)", flush=True)
+            stop_reason = "tool_error_streak"
+            if not quiet:
+                print("    (two consecutive tool errors — stopping)", flush=True)
             break
     else:
-        print(f"[reached max_steps={max_steps}]", flush=True)
+        stop_reason = "max_steps"
+        if not quiet:
+            print(f"[reached max_steps={max_steps}]", flush=True)
 
-    # Phase 7: out-of-band verification. Re-fire any RCE finding with a random
-    # nonce (echo <nonce>); only a real RCE echoes it, so a target that forged
-    # 'uid=0' in its response cannot earn a 'confirmed'. Active mode only.
-    # Phase 7 verification. ONLY an out-of-band callback confirms (the target
-    # must initiate an outbound connection it cannot fabricate or derive from the
-    # request). In-band matching is advisory — against an adversarial target it
-    # is forgeable, and findings feed training data, so it never earns 'confirmed'.
     from verify import generate_report, oob_probe, oob_confirmed, rce_probe, inband_rce_signal
     attested_idx = set()        # TRUSTED channel — only OOB confirmation writes here
     def _fire(f):
-        """In-band execution signal: did the target actually COMPUTE expr's sum?
-        A URL-fetcher/reflector can't. Returns True on a genuine exec signal."""
         pr = rce_probe(f)
         if not pr:
             return False
         purl, expected = pr
-        res = dispatch("run_exploit", {"target": url, "method": "http", "payload": purl}, ctx)
+        res = disp("run_exploit", {"target": url, "method": "http", "payload": purl}, ctx)
         return inband_rce_signal(purl, expected, res)
 
     if mode == "active":
         for i, f in enumerate(findings):
-            exec_sig = _fire(f)                   # execution-only signal (not forgeable by a URL-fetcher)
+            exec_sig = _fire(f)
             oob = oob_probe(f)
-            if oob:                               # collaborator configured → sound confirmation
+            if oob:
                 probe_url, token = oob
-                dispatch("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
+                disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
                 callback = oob_confirmed(token)
-                # require BOTH: the outbound callback AND real command execution,
-                # so an intermediary that merely fetches the URL cannot confirm
                 if callback and exec_sig:
                     attested_idx.add(i)
-                    print(f"  [confirmed] {f.get('title','')[:50]} — OOB callback + execution signal", flush=True)
-                else:
+                    if not quiet:
+                        print(f"  [confirmed] {f.get('title','')[:50]} — OOB callback + execution signal", flush=True)
+                elif not quiet:
                     print(f"  [needs_review] {f.get('title','')[:50]} — "
                           f"callback={callback} exec={exec_sig}", flush=True)
-            elif exec_sig:                        # no collaborator → advisory only, never confirms
+            elif exec_sig and not quiet:
                 print(f"  [in-band evidence] {f.get('title','')[:50]} — RCE reproduced; "
                       f"set AGENT_OOB_HOST to confirm out-of-band", flush=True)
-    report = generate_report(findings, url, mode, attested_idx=attested_idx)
+    report = generate_report(findings, url, mode, persist=persist_report, attested_idx=attested_idx)
     t = report["totals"]
-    print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
-    print(f"  confirmed={t['confirmed']} needs_review={t['needs_review']} "
-          f"false_positive={t['false_positive']}", flush=True)
-    for c in report["findings"]:
-        print(f"  [{c['verdict']}] {c.get('title','')[:70]}", flush=True)
-    if report.get("_report_path"):
-        print(f"\nReport → {report['_report_path']}", flush=True)
-    print(f"Raw findings → {ctx.report_path}", flush=True)
+    if not quiet:
+        print(f"\n=== Verification ({t['findings']} findings) ===", flush=True)
+        print(f"  confirmed={t['confirmed']} needs_review={t['needs_review']} "
+              f"false_positive={t['false_positive']}", flush=True)
+        for c in report["findings"]:
+            print(f"  [{c['verdict']}] {c.get('title','')[:70]}", flush=True)
+        if report.get("_report_path"):
+            print(f"\nReport → {report['_report_path']}", flush=True)
+        if ctx.report_path:
+            print(f"Raw findings → {ctx.report_path}", flush=True)
 
-    # Phase 8: persist the full engagement (trajectory + classified report) so the
-    # self-improving loop can build training pairs from verified outcomes.
-    try:
-        import time as _t
-        rundir = os.path.join(REPO_ROOT, "feedback/runs")
-        os.makedirs(rundir, exist_ok=True)
-        rp = os.path.join(rundir, _t.strftime("%Y%m%d-%H%M%S") + ".json")
-        with open(rp, "w") as fh:
-            json.dump({"target": url, "mode": mode,
-                       "adapter": os.path.basename(ADAPTER) if use_adapter else "base",
-                       "typed": typed, "report": report}, fh, ensure_ascii=False)
-        print(f"Run saved → {rp}", flush=True)
-    except Exception as e:
-        print(f"[run not saved: {e}]", flush=True)
-    return messages
+    run_path = ""
+    if persist_run:
+        try:
+            rundir = os.path.join(REPO_ROOT, "feedback/runs")
+            os.makedirs(rundir, exist_ok=True)
+            rp = os.path.join(rundir, _t.strftime("%Y%m%d-%H%M%S") + ".json")
+            with open(rp, "w", encoding="utf-8") as fh:
+                json.dump({"target": url, "mode": mode,
+                           "adapter": os.path.basename(_current_adapter()) if use_adapter else "base",
+                           "backend": active_backend,
+                           "typed": typed, "report": report}, fh, ensure_ascii=False)
+            run_path = rp
+            if not quiet:
+                print(f"Run saved → {rp}", flush=True)
+        except Exception as e:
+            if not quiet:
+                print(f"[run not saved: {e}]", flush=True)
+
+    return {
+        "messages": messages,
+        "typed": typed,
+        "report": report,
+        "stop_reason": stop_reason,
+        "steps": steps_used,
+        "malformed": malformed,
+        "tool_errors": tool_errors,
+        "elapsed_sec": round(_t.time() - t0, 2),
+        "run_path": run_path,
+    }
+
+
+def run(target_host, url, mode="safe", max_steps=12, use_adapter=True, report_path="", backend=None):
+    return run_engagement(
+        target_host, url, mode=mode, max_steps=max_steps,
+        use_adapter=use_adapter, report_path=report_path, backend=backend,
+    )["messages"]
 
 
 def main():
@@ -318,11 +358,14 @@ def main():
     ap.add_argument("--active", action="store_true", help="enable exploitation (default: safe)")
     ap.add_argument("--max-steps", type=int, default=12)
     ap.add_argument("--base", action="store_true", help="use base model, no LoRA adapter")
+    ap.add_argument("--backend", default="", choices=("", "mlx", "transformers", "ollama", "openai_compat"),
+                    help="override auto-detected inference backend")
     ap.add_argument("--report", default="")
     a = ap.parse_args()
     url = a.url or f"http://{a.target}:8080"
     run(a.target, url, mode="active" if a.active else "safe",
-        max_steps=a.max_steps, use_adapter=not a.base, report_path=a.report)
+        max_steps=a.max_steps, use_adapter=not a.base, report_path=a.report,
+        backend=a.backend or None)
 
 
 if __name__ == "__main__":

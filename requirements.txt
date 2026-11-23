@@ -21,3 +21,6 @@ requests
 beautifulsoup4
 pyyaml                 # nuclei template parsing (Phase 2)
 pypdf                  # NIST SP 800-115 PDF text extraction (Phase 2)
+
+# Testing
+pytest
