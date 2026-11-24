@@ -3,6 +3,9 @@ SHELL := /bin/bash
 STATE := .state
 S := scripts
 
+# venv python (Unix / Windows Git-Bash); override: make chat PY=python3
+PY := $(firstword $(wildcard .venv/bin/python .venv/Scripts/python.exe) python3)
+
 # Run a phase script, then stamp its marker on success.
 define RUN
 @mkdir -p $(STATE)
@@ -40,6 +43,9 @@ phase10: $(STATE)/phase10.done
 all: $(STATE)/phase10.done ## Run every phase in order (stops at first unimplemented)
 
 env: phase0 ## Alias for phase0 (environment setup)
+
+chat: ## Interactive agent TUI (ask questions in the terminal). Args: make chat ARGS="--target 10.10.14.7"
+	@$(PY) -I agent/chat.py $(ARGS)
 
 clean-state: ## Forget progress markers so phases re-run (keeps venv/data)
 	@rm -rf $(STATE) && echo "state cleared"
