@@ -97,8 +97,16 @@ def tool_names():
 # response can't inject ANSI/OSC terminal escape sequences. Keep \n (the preview
 # re-indents on it) and \t; everything below space (and DEL) goes.
 def _safe_tty(s):
-    s = (s or "").replace("\x1b", "")
-    return "".join(ch for ch in s if ch in "\n\t" or (ch >= " " and ch != "\x7f"))
+    # Keep \n (preview re-indents on it) and \t; drop C0 controls (<0x20),
+    # DEL, and the C1 range (0x7f–0x9f) which some terminals treat as CSI/OSC.
+    return "".join(ch for ch in (s or "") if ch in "\n\t" or (" " <= ch < "\x7f") or ch > "\x9f")
+
+
+def _tool_label(name, args):
+    """Sanitized one-line label for a model-emitted tool call. name and args come
+    from model output (steerable by injected content), so neutralize before TTY:
+    strip control bytes from name, and render args as ascii-escaped JSON."""
+    return _safe_tty(str(name)) + " " + _safe_tty(_json.dumps(args, ensure_ascii=True))
 
 
 # Tools that cross a trust boundary (execute code / commands against the host).
@@ -111,7 +119,7 @@ PRIVILEGED_TOOLS = {"run_exploit", "run_command"}
 def _confirm_privileged(name, args):
     """Ask the operator before running a privileged model-emitted tool call.
     Returns True to proceed. Defaults to NO on empty/EOF input."""
-    print(yellow(f"  ⚠ agent wants to run privileged tool ") + bold(name) + yellow(f" {args}"), flush=True)
+    print(yellow("  ⚠ agent wants to run privileged tool ") + bold(_tool_label(name, args)), flush=True)
     try:
         ans = input(yellow("    allow? [y/N] ")).strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -153,7 +161,7 @@ def answer_one(llm, ctx, messages):
             return out
         name, args = call
         messages.append({"role": "assistant", "content": out})
-        print(dim(f"  → tool[{step}] ") + cyan(name) + dim(f" {args}"), flush=True)
+        print(dim(f"  → tool[{step}] ") + cyan(_tool_label(name, args)), flush=True)
         # Human-in-the-loop gate for trust-boundary-crossing tools: injected
         # content in a prior tool result can steer the model, so execution of a
         # privileged tool requires the operator's OK (scope + mode gates in
@@ -300,7 +308,7 @@ def main():
                 messages.pop()
             messages.pop()
             continue
-        print(green("\nagent ▸ ") + ans.strip() + "\n")
+        print(green("\nagent ▸ ") + _safe_tty(ans.strip()) + "\n")
 
 
 if __name__ == "__main__":
