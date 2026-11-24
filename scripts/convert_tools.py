@@ -28,7 +28,8 @@ def convert_nuclei(tools_dir, w):
     for path in glob.glob(os.path.join(tools_dir, "nuclei-templates", "**", "*.yaml"),
                           recursive=True):
         try:
-            doc = yaml.safe_load(open(path))
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                doc = yaml.safe_load(fh)
         except Exception:
             continue
         if not isinstance(doc, dict):
@@ -74,7 +75,7 @@ def convert_metasploit(tools_dir, w):
         name = nm.group(1).strip()
         desc = " ".join(dm.group(1).split()).strip()
         # module path relative to modules/ gives the msfconsole 'use' target
-        rel = path.split("metasploit/modules/", 1)[-1][:-3]
+        rel = path.replace("\\", "/").split("metasploit/modules/", 1)[-1][:-3]
         w.add(f"What does the Metasploit module '{name}' do?",
               f"{desc}\n\nModule path: {rel}")
 

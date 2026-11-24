@@ -64,14 +64,15 @@ def index_exploitdb(raw):
     if not os.path.exists(csv_path):
         return idx
     csv.field_size_limit(10 * 1024 * 1024)
-    for row in csv.DictReader(open(csv_path, newline="")):
-        for cid in CVE_RE.findall(row.get("codes", "") or ""):
-            idx.setdefault(cid, []).append({
-                "title": (row.get("description") or "").strip(),
-                "path": (row.get("file") or "").strip(),
-                "platform": (row.get("platform") or "").strip(),
-                "type": (row.get("type") or "").strip(),
-            })
+    with open(csv_path, encoding="utf-8", errors="replace", newline="") as fh:
+        for row in csv.DictReader(fh):
+            for cid in CVE_RE.findall(row.get("codes", "") or ""):
+                idx.setdefault(cid, []).append({
+                    "title": (row.get("description") or "").strip(),
+                    "path": (row.get("file") or "").strip(),
+                    "platform": (row.get("platform") or "").strip(),
+                    "type": (row.get("type") or "").strip(),
+                })
     return idx
 
 
@@ -80,9 +81,15 @@ def index_trickest(raw):
     # reference pages (mitre/nvd/vendor advisories) that pollute the markdown.
     # Cap per CVE — trickest lists many near-identical forks.
     idx = {}
+    skipped = 0
     for path in glob.glob(os.path.join(raw, "exploits/trickest-cve/[0-9]*/CVE-*.md")):
         cid = os.path.splitext(os.path.basename(path))[0]
-        text = open(path, errors="ignore").read()
+        try:
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                text = fh.read()
+        except OSError:
+            skipped += 1
+            continue
         urls = []
         for u in re.findall(r"https?://\S+", text):
             u = norm_url(u)
@@ -92,6 +99,8 @@ def index_trickest(raw):
                 urls.append(u)
         if urls:
             idx[cid] = urls[:15]
+    if skipped:
+        print(f"    (trickest: skipped {skipped} unreadable/AV-blocked file(s))", flush=True)
     return idx
 
 
@@ -132,7 +141,8 @@ def index_nuclei(raw):
     idx = {}
     for path in glob.glob(os.path.join(raw, "tools/nuclei-templates/**/*.yaml"), recursive=True):
         try:
-            doc = yaml.safe_load(open(path))
+            with open(path, encoding="utf-8", errors="ignore") as fh:
+                doc = yaml.safe_load(fh)
         except Exception:
             continue
         if not isinstance(doc, dict):

@@ -29,9 +29,24 @@ from build_corpus import render_metadata, render_text  # noqa: E402
 from build_fts import upsert_docs  # noqa: E402
 from build_index import DEFAULT_MODEL, flat_meta, get_collection, pick_device  # noqa: E402
 
-KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+KEV_URLS = [
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+    "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json",
+    "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json",
+]
 EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
 NVD_API = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+
+
+def _download_any(urls: list[str], dest: str):
+    last_err = None
+    for u in urls:
+        try:
+            _download(u, dest)
+            return
+        except Exception as e:
+            last_err = e
+    raise last_err
 
 
 def _download(url: str, dest: str, headers: dict | None = None):
@@ -202,7 +217,7 @@ def main():
         return
 
     print("[1/3] Downloading CISA KEV + FIRST EPSS...", flush=True)
-    _download(KEV_URL, kev_p)
+    _download_any(KEV_URLS, kev_p)
     _download(EPSS_URL, epss_p)
     kev = load_kev(kev_p)
     epss = load_epss(epss_p)

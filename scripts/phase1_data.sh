@@ -65,8 +65,10 @@ run "nmap man + NSE"         smoke fetch_nmap_docs
 # --- core: git-clone sources (no tokens) -----------------------------------
 # CISA KEV (actively-exploited flag) + EPSS (exploit probability): tiny, no token.
 fetch_kev() {
-    download "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" \
-             "$RAW/cve/kev/known_exploited_vulnerabilities.json"
+    local dest="$RAW/cve/kev/known_exploited_vulnerabilities.json"
+    download "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json" "$dest" \
+      || download "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json" "$dest" \
+      || download "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json" "$dest"
 }
 fetch_epss() {
     # -L follows the dated-file redirect; store gzip as-is (enrich reads it).

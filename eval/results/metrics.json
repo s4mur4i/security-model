@@ -2,17 +2,17 @@
   "retrieval": {
     "semantic": {
       "queries": 269,
-      "recall@1": 0.171,
-      "recall@5": 0.312,
-      "recall@10": 0.409,
-      "mrr": 0.235
+      "recall@1": 0.167,
+      "recall@5": 0.335,
+      "recall@10": 0.439,
+      "mrr": 0.242
     },
     "hybrid": {
       "queries": 269,
-      "recall@1": 0.23,
-      "recall@5": 0.513,
-      "recall@10": 0.639,
-      "mrr": 0.355
+      "recall@1": 0.249,
+      "recall@5": 0.528,
+      "recall@10": 0.636,
+      "mrr": 0.368
     },
     "exact_id": {
       "queries": 50,
@@ -41,6 +41,35 @@
             "recall@5": 0.513,
             "recall@10": 0.639,
             "mrr": 0.355
+          },
+          "exact_id": {
+            "queries": 50,
+            "recall@1": 0.98,
+            "recall@5": 0.98,
+            "recall@10": 0.98,
+            "mrr": 0.98
+          }
+        }
+      }
+    },
+    {
+      "timestamp": "2026-11-24T21:18:18Z",
+      "mode": "retrieval",
+      "summary": {
+        "retrieval": {
+          "semantic": {
+            "queries": 269,
+            "recall@1": 0.167,
+            "recall@5": 0.335,
+            "recall@10": 0.439,
+            "mrr": 0.242
+          },
+          "hybrid": {
+            "queries": 269,
+            "recall@1": 0.249,
+            "recall@5": 0.528,
+            "recall@10": 0.636,
+            "mrr": 0.368
           },
           "exact_id": {
             "queries": 50,

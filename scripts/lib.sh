@@ -118,17 +118,34 @@ is_done()   { [ -f "$STATE_DIR/$1.done" ]; }
 # --- fetch helpers (idempotent) --------------------------------------------
 require_cmd() { command -v "$1" &>/dev/null || { err "missing command: $1 ($2)"; return 1; }; }
 
-# git_sync <url> <dest> [depth] — clone if absent, else fast-forward pull.
+# git_sync <url> <dest> [depth] — clone if absent, else update cleanly.
+# Shallow mirrors (--depth 1) use fetch+reset so upstream force-pushes or
+# shallow history divergence (e.g. ExploitDB / trickest) never fail fast-forward.
+# On Windows, enables core.longpaths=true so repos like HackTricks (>260-char
+# image filenames) check out cleanly. Set SKIP_GIT_PULL=1 to skip pulling.
 git_sync() {
     local url="$1" dest="$2" depth="${3:-}"
+    local gflags=()
+    is_windows && gflags=(-c core.longpaths=true)
     if [ -d "$dest/.git" ]; then
-        info "git pull  $(basename "$dest")"
-        git -C "$dest" pull --ff-only --quiet || { warn "pull failed: $dest"; return 1; }
+        if [ "${SKIP_GIT_PULL:-0}" = "1" ]; then
+            log "exists   $(basename "$dest") (SKIP_GIT_PULL=1)"
+            return 0
+        fi
+        info "git sync  $(basename "$dest")"
+        if [ -n "$depth" ]; then
+            git "${gflags[@]}" -C "$dest" fetch --depth "$depth" --quiet origin \
+                && git "${gflags[@]}" -C "$dest" reset --hard --quiet FETCH_HEAD \
+                || { warn "sync failed: $dest"; return 1; }
+        else
+            git "${gflags[@]}" -C "$dest" pull --ff-only --quiet \
+                || { warn "pull failed: $dest"; return 1; }
+        fi
     else
         info "git clone $(basename "$dest")"
         mkdir -p "$(dirname "$dest")"
-        if [ -n "$depth" ]; then git clone --depth "$depth" --quiet "$url" "$dest"
-        else git clone --quiet "$url" "$dest"; fi
+        if [ -n "$depth" ]; then git "${gflags[@]}" clone --depth "$depth" --quiet "$url" "$dest"
+        else git "${gflags[@]}" clone --quiet "$url" "$dest"; fi
     fi
 }
 

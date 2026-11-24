@@ -55,7 +55,11 @@ def parse_compose(lab):
     path = os.path.join(lab, "docker-compose.yml")
     if not os.path.exists(path):
         return None, []
-    text = open(path, errors="ignore").read()
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return None, []
     img = IMAGE.search(text)
     ports = PORT.findall(text)
     return (img.group(1) if img else None), ports
@@ -65,7 +69,11 @@ def parse_readme(lab):
     path = os.path.join(lab, "README.md")
     if not os.path.exists(path):
         return None
-    text = open(path, errors="ignore").read()
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return None
     title = text.splitlines()[0].lstrip("# ").strip() if text else ""
     cve = None
     m = CVE_RE.search(text[:400]) or CVE_RE.search(text)

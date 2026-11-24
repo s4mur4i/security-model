@@ -23,23 +23,32 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
 
 from platform_env import is_windows, venv_python  # noqa: E402
 
-PHASES = [
+# Build phases run by `all` in order.
+# Legacy phase2 (flat Alpaca JSONL — unused by Phases 3–10) and post-engagement
+# phases (phase7 verify, phase8 feedback retrain, phase10 foreground server) are
+# standalone opt-in targets so `all` is fast, clean, and exits when done.
+BUILD_PHASES = [
     ("phase0", "Environment Setup"),
     ("phase1", "Data Collection"),
     ("phase1_5", "Enrich per-CVE records"),
-    ("phase2", "Data Processing"),
-    ("phase3", "Fine-Tuning"),
-    ("phase4", "RAG Pipeline"),
-    ("phase5", "Agent + Tool Use"),
-    ("phase6", "Recon -> Vuln -> Verify Pipeline"),
-    ("phase7", "Verification"),
-    ("phase8", "Self-Improving Loop"),
-    ("phase9", "Evaluation"),
-    ("phase10", "Serving"),
+    ("phase3", "Fine-Tuning dataset (trajectories)"),
+    ("phase4", "RAG Pipeline (FTS5 + ChromaDB)"),
+    ("phase5", "Agent + Tool Use smoke check"),
+    ("phase6", "Pipeline module check"),
+    ("phase9", "Evaluation (RAG retrieval)"),
 ]
 
-PHASE_ORDER = [p[0] for p in PHASES]
-ALIASES = {"phase1.5": "phase1_5", "enrich": "phase1_5", "env": "phase0"}
+STANDALONE_PHASES = [
+    ("phase2", "[legacy/opt-in] Flat Alpaca JSONL converters"),
+    ("phase7", "[post-run] Offline finding verification"),
+    ("phase8", "[post-run] Self-improving retrain + eval gate"),
+    ("phase10", "[serve] Start FastAPI server (SERVE_CHECK_ONLY=1 to validate)"),
+]
+
+PHASES = BUILD_PHASES + STANDALONE_PHASES
+BUILD_ORDER = [p[0] for p in BUILD_PHASES]
+ALL_VALID = {p[0] for p in PHASES}
+ALIASES = {"phase1.5": "phase1_5", "enrich": "phase1_5", "env": "phase0", "serve": "phase10"}
 
 
 def _state_file(phase: str) -> str:
@@ -76,7 +85,7 @@ def _load_env_local():
 
 def _run_py(script_rel: str, *args) -> int:
     py = venv_python(REPO_ROOT)
-    cmd = [py, "-I", os.path.join(REPO_ROOT, script_rel), *args]
+    cmd = [py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, script_rel), *args]
     return subprocess.run(cmd, cwd=REPO_ROOT).returncode
 
 
@@ -157,11 +166,11 @@ def exec_phase(phase: str) -> int:
         env.setdefault("FORCE", "1")
         py = venv_python(REPO_ROOT)
         synth = os.path.join(REPO_ROOT, "data/processed/trajectories/synthetic.jsonl")
-        r1 = subprocess.run([py, "-I", os.path.join(REPO_ROOT, "training/scripts/gen_trajectories.py"),
+        r1 = subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/gen_trajectories.py"),
                              REPO_ROOT, synth], env=env, cwd=REPO_ROOT).returncode
         if r1 != 0:
             return r1
-        return subprocess.run([py, "-I", os.path.join(REPO_ROOT, "training/scripts/trajectories_to_mlx.py"),
+        return subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/trajectories_to_mlx.py"),
                                os.path.join(REPO_ROOT, "data/processed/trajectories"),
                                os.path.join(REPO_ROOT, "data/processed/mlx")],
                               env=env, cwd=REPO_ROOT).returncode
@@ -233,8 +242,17 @@ def exec_phase(phase: str) -> int:
         py = venv_python(REPO_ROOT)
         host = os.environ.get("SERVE_HOST", "127.0.0.1")
         port = os.environ.get("SERVE_PORT", "8000")
+        chk = (f"import sys; sys.path.insert(0, r'{REPO_ROOT}'); "
+               f"from serve.api.main import app, check_bind_security; "
+               f"check_bind_security({host!r}); print('API app OK:', app.title)")
+        rc = subprocess.run([py, "-X", "utf8", "-I", "-c", chk], cwd=REPO_ROOT).returncode
+        if rc != 0:
+            return rc
+        if os.environ.get("SERVE_CHECK_ONLY") == "1":
+            print("  [ok] Phase 10 serving API validated (run `python scripts/run_phase.py serve` to start).")
+            return 0
         return subprocess.run(
-            [py, "-m", "uvicorn", "serve.api.main:app", "--host", host, "--port", port],
+            [py, "-X", "utf8", "-m", "uvicorn", "serve.api.main:app", "--host", host, "--port", port],
             cwd=REPO_ROOT,
         ).returncode
 
@@ -243,23 +261,36 @@ def exec_phase(phase: str) -> int:
 
 def run_with_deps(target: str, force_target: bool = False) -> int:
     target = ALIASES.get(target, target)
-    if target not in PHASE_ORDER:
+    if target not in ALL_VALID:
         print(f"Unknown target: {target}", file=sys.stderr)
         return 1
-    idx = PHASE_ORDER.index(target)
-    for i in range(idx + 1):
-        p = PHASE_ORDER[i]
+    if target in BUILD_ORDER:
+        chain = BUILD_ORDER[: BUILD_ORDER.index(target) + 1]
+    elif target == "phase2":
+        chain = ["phase0", "phase1", "phase1_5", "phase2"]
+    elif target in ("phase7", "phase8"):
+        chain = BUILD_ORDER[: BUILD_ORDER.index("phase6") + 1] + [target]
+    else:  # phase10
+        chain = BUILD_ORDER + ["phase10"]
+
+    for p in chain:
         if _is_done(p) and not (force_target and p == target):
             continue
         rc = exec_phase(p)
         if rc != 0:
             return rc
-        _mark_done(p)
+        if not (p == "phase10" and os.environ.get("SERVE_CHECK_ONLY") != "1"):
+            _mark_done(p)
     return 0
 
 
 def cmd_list():
-    for name, desc in PHASES:
+    print("Build pipeline (`all`):")
+    for name, desc in BUILD_PHASES:
+        st = "[done]" if _is_done(name) else "[    ]"
+        print(f"  {st} {name:<10} {desc}")
+    print("\nStandalone / post-engagement targets:")
+    for name, desc in STANDALONE_PHASES:
         st = "[done]" if _is_done(name) else "[    ]"
         print(f"  {st} {name:<10} {desc}")
 
@@ -277,7 +308,11 @@ def main():
             shutil.rmtree(STATE_DIR)
         print("state cleared")
     elif arg == "all":
-        sys.exit(run_with_deps("phase10"))
+        rc = run_with_deps("phase9")
+        if rc != 0:
+            sys.exit(rc)
+        os.environ["SERVE_CHECK_ONLY"] = "1"
+        sys.exit(exec_phase("phase10"))
     elif arg.startswith("redo-"):
         t = ALIASES.get(arg[5:], arg[5:])
         sf = _state_file(t)
