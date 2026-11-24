@@ -92,6 +92,33 @@ def tool_names():
     return sorted(t["function"]["name"] for t in AGENT_TOOLS)
 
 
+# Tool results are untrusted (target HTTP responses, RAG docs, container output).
+# Before printing them to the TTY, drop ESC and other control bytes so a crafted
+# response can't inject ANSI/OSC terminal escape sequences. Keep \n (the preview
+# re-indents on it) and \t; everything below space (and DEL) goes.
+def _safe_tty(s):
+    s = (s or "").replace("\x1b", "")
+    return "".join(ch for ch in s if ch in "\n\t" or (ch >= " " and ch != "\x7f"))
+
+
+# Tools that cross a trust boundary (execute code / commands against the host).
+# A model-emitted call to one of these — which could be steered by injected
+# content in a prior tool result — requires explicit operator confirmation in the
+# interactive TUI before it runs. Recon/lookup tools are not gated.
+PRIVILEGED_TOOLS = {"run_exploit", "run_command"}
+
+
+def _confirm_privileged(name, args):
+    """Ask the operator before running a privileged model-emitted tool call.
+    Returns True to proceed. Defaults to NO on empty/EOF input."""
+    print(yellow(f"  ⚠ agent wants to run privileged tool ") + bold(name) + yellow(f" {args}"), flush=True)
+    try:
+        ans = input(yellow("    allow? [y/N] ")).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        return False
+    return ans in ("y", "yes")
+
+
 def scope_note(ctx):
     """A standing context turn the model sees every step, so it knows the current
     scope/mode instead of guessing. Not stored in history — re-rendered live so it
@@ -127,9 +154,17 @@ def answer_one(llm, ctx, messages):
         name, args = call
         messages.append({"role": "assistant", "content": out})
         print(dim(f"  → tool[{step}] ") + cyan(name) + dim(f" {args}"), flush=True)
-        result = dispatch(name, args, ctx)
+        # Human-in-the-loop gate for trust-boundary-crossing tools: injected
+        # content in a prior tool result can steer the model, so execution of a
+        # privileged tool requires the operator's OK (scope + mode gates in
+        # dispatch still apply underneath regardless).
+        if name in PRIVILEGED_TOOLS and not _confirm_privileged(name, args):
+            result = f"[operator declined execution of {name}]"
+            print(red("    declined by operator"), flush=True)
+        else:
+            result = dispatch(name, args, ctx)
         preview = result if len(result) < 1200 else result[:1200] + " …[truncated]"
-        print(dim("    ") + preview.replace("\n", "\n    "), flush=True)
+        print(dim("    ") + _safe_tty(preview).replace("\n", "\n    "), flush=True)
         messages.append({"role": "tool", "content": result})
         # Early-stop thrash: scoped tools refusing because no target is set will
         # never succeed by retrying. Bail with actionable guidance instead of
