@@ -37,6 +37,7 @@ load_env_local() {
     local f="$REPO_ROOT/.env.local" line key val
     [ -f "$f" ] || return 0
     while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%$'\r'}"
         [[ "$line" =~ ^[[:space:]]*(export[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]] || continue
         key="${BASH_REMATCH[2]}"; val="${BASH_REMATCH[3]}"
         val="${val%\"}"; val="${val#\"}"; val="${val%\'}"; val="${val#\'}"
@@ -44,6 +45,9 @@ load_env_local() {
         [ -n "${!key:-}" ] && continue
         export "$key=$val"
     done < "$f"
+    if [ -n "${HF_TOKEN:-}" ] && [ -z "${HUGGING_FACE_HUB_TOKEN:-}" ]; then
+        export HUGGING_FACE_HUB_TOKEN="$HF_TOKEN"
+    fi
 }
 load_env_local
 
