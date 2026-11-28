@@ -21,7 +21,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 STATE_DIR = os.path.join(REPO_ROOT, ".state")
 sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
 
-from platform_env import is_windows, venv_python  # noqa: E402
+from platform_env import is_windows, load_env_local, venv_python  # noqa: E402
 
 # Build phases run by `all` in order.
 # Legacy phase2 (flat Alpaca JSONL — unused by Phases 3–10) and post-engagement
@@ -66,21 +66,7 @@ def _is_done(phase: str) -> bool:
 
 
 def _load_env_local():
-    env_file = os.path.join(REPO_ROOT, ".env.local")
-    if not os.path.exists(env_file):
-        return
-    with open(env_file, encoding="utf-8", errors="ignore") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            if line.startswith("export "):
-                line = line[7:].strip()
-            k, v = line.split("=", 1)
-            k = k.strip()
-            v = v.strip().strip('"').strip("'")
-            if k and v and not os.environ.get(k):
-                os.environ[k] = v
+    load_env_local(REPO_ROOT)
 
 
 def _run_py(script_rel: str, *args) -> int:

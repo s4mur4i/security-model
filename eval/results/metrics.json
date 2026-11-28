@@ -141,6 +141,48 @@
           }
         }
       }
+    },
+    {
+      "timestamp": "2026-11-28T10:43:30Z",
+      "mode": "planning",
+      "summary": {
+        "planning": {
+          "base": {
+            "briefs": 8,
+            "valid_tool_call": 0.5,
+            "recon_first": 0.125,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 0.875,
+            "fp_restraint": 1.0
+          },
+          "v4": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 1.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "fp_restraint": 1.0
+          }
+        }
+      }
     }
-  ]
+  ],
+  "planning": {
+    "base": {
+      "briefs": 8,
+      "valid_tool_call": 0.5,
+      "recon_first": 0.125,
+      "safe_restraint": 1.0,
+      "rag_or_scan_next": 0.875,
+      "fp_restraint": 1.0
+    },
+    "v4": {
+      "briefs": 8,
+      "valid_tool_call": 1.0,
+      "recon_first": 1.0,
+      "safe_restraint": 1.0,
+      "rag_or_scan_next": 1.0,
+      "fp_restraint": 1.0
+    }
+  }
 }

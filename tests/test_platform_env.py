@@ -65,3 +65,19 @@ def test_trim_turn_and_assistant_spans():
     assert len(spans) == 2
     assert chatml[spans[0][0]:spans[0][1]] == "hello<|im_end|>"
     assert chatml[spans[1][0]:spans[1][1]] == "done<|im_end|>"
+
+
+def test_load_env_local_sets_hf_token_without_overwriting(tmp_path, monkeypatch):
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HUGGING_FACE_HUB_TOKEN", raising=False)
+    monkeypatch.setenv("EXISTING_KEY", "keep-me")
+    (tmp_path / ".env.local").write_text(
+        '# comment\nexport HF_TOKEN="hf_test_123"\nEXISTING_KEY=override-me\n',
+        encoding="utf-8",
+    )
+    loaded = platform_env.load_env_local(str(tmp_path))
+    assert loaded["HF_TOKEN"] is True
+    assert loaded["EXISTING_KEY"] is False
+    assert os.environ["HF_TOKEN"] == "hf_test_123"
+    assert os.environ["HUGGING_FACE_HUB_TOKEN"] == "hf_test_123"
+    assert os.environ["EXISTING_KEY"] == "keep-me"

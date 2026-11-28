@@ -19,6 +19,43 @@ import sys
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+def load_env_local(repo_root: str = REPO_ROOT) -> dict[str, bool]:
+    """Load key=value secrets from `.env.local` into `os.environ` without
+    overwriting values already set in the process environment. Mirrors
+    `scripts/lib.sh` so standalone Python scripts (training, eval, chat, TUI)
+    automatically pick up `HF_TOKEN`, `NVD_API_KEY`, `GITHUB_TOKEN`, etc."""
+    loaded: dict[str, bool] = {}
+    env_file = os.path.join(repo_root, ".env.local")
+    if not os.path.exists(env_file):
+        return loaded
+    try:
+        with open(env_file, encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                k, v = line.split("=", 1)
+                k = k.strip()
+                v = v.strip().strip('"').strip("'")
+                if k and v:
+                    if not os.environ.get(k):
+                        os.environ[k] = v
+                        loaded[k] = True
+                    else:
+                        loaded[k] = False
+        # Keep legacy huggingface_hub alias in sync when HF_TOKEN is present.
+        if os.environ.get("HF_TOKEN") and not os.environ.get("HUGGING_FACE_HUB_TOKEN"):
+            os.environ["HUGGING_FACE_HUB_TOKEN"] = os.environ["HF_TOKEN"]
+    except OSError:
+        pass
+    return loaded
+
+
+load_env_local()
+
+
 def os_name() -> str:
     """Return normalized OS name: 'darwin', 'windows', or 'linux'."""
     s = platform.system().lower()
