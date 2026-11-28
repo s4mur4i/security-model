@@ -99,14 +99,35 @@ def render_messages(traj):
     return out
 
 
+def blend_live_and_synthetic(synthetic_rows: list, live_rows: list, target_live_ratio: float = 0.25) -> list:
+    """Blend synthetic and live/teacher rows so live/teacher examples reach
+    approximately `target_live_ratio` (default 25%) via deterministic repeat
+    oversampling when live examples are scarce, without discarding synthetic data."""
+    if not live_rows or target_live_ratio <= 0.0:
+        return list(synthetic_rows)
+    if not synthetic_rows or target_live_ratio >= 1.0:
+        return list(live_rows)
+    want_live = int(round(len(synthetic_rows) * (target_live_ratio / (1.0 - target_live_ratio))))
+    if want_live <= len(live_rows):
+        return list(synthetic_rows) + list(live_rows)
+    # Cap oversampling factor at 5x to prevent overfitting on tiny live sets
+    max_live = len(live_rows) * 5
+    n_live = min(want_live, max_live)
+    upsampled = [live_rows[i % len(live_rows)] for i in range(n_live)]
+    return list(synthetic_rows) + upsampled
+
+
 def main():
     traj_dir, out_dir = sys.argv[1], sys.argv[2]
     vfrac = 0.1
     if "--valid-frac" in sys.argv:
         vfrac = float(sys.argv[sys.argv.index("--valid-frac") + 1])
-    fmt = "text"
+    fmt = "messages"
     if "--format" in sys.argv:
         fmt = sys.argv[sys.argv.index("--format") + 1]
+    live_ratio = float(os.environ.get("BLEND_LIVE_RATIO", "0.25"))
+    if "--blend-live-ratio" in sys.argv:
+        live_ratio = float(sys.argv[sys.argv.index("--blend-live-ratio") + 1])
     force = os.environ.get("FORCE") == "1"
     train_p = os.path.join(out_dir, "train.jsonl")
     valid_p = os.path.join(out_dir, "valid.jsonl")
@@ -115,14 +136,14 @@ def main():
         return
     os.makedirs(out_dir, exist_ok=True)
 
-    trajs = []
-    for name in ("synthetic.jsonl", "live.jsonl"):
+    syn_trajs, live_trajs = [], []
+    for name, bucket in (("synthetic.jsonl", syn_trajs), ("live.jsonl", live_trajs)):
         p = os.path.join(traj_dir, name)
         if os.path.exists(p):
             for line in open(p, encoding="utf-8"):
                 line = line.strip()
                 if line:
-                    trajs.append(json.loads(line))
+                    bucket.append(json.loads(line))
 
     # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files
     extra_text_rows = []
@@ -138,25 +159,30 @@ def main():
                     if obj.get("text"):
                         extra_text_rows.append({"text": obj["text"]})
 
-    if not trajs and not extra_text_rows:
+    if not syn_trajs and not live_trajs and not extra_text_rows:
         print(f"  no trajectories in {traj_dir}", file=sys.stderr)
         sys.exit(1)
 
-    ntr = nva = 0
+    train_syn, train_live, valid_rows = [], [], []
+    for t in syn_trajs:
+        bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
+        rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
+        (valid_rows if bucket < vfrac * 1000 else train_syn).append(rec)
+    for t in live_trajs:
+        bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
+        rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
+        (valid_rows if bucket < vfrac * 1000 else train_live).append(rec)
+
+    train_live_all = train_live + extra_text_rows
+    blended_train = blend_live_and_synthetic(train_syn, train_live_all, target_live_ratio=live_ratio)
+
     with open(train_p, "w", encoding="utf-8") as ftr, open(valid_p, "w", encoding="utf-8") as fva:
-        for t in trajs:
-            bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
-            rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
-            if bucket < vfrac * 1000:
-                fva.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                nva += 1
-            else:
-                ftr.write(json.dumps(rec, ensure_ascii=False) + "\n")
-                ntr += 1
-        for rec in extra_text_rows:
+        for rec in blended_train:
             ftr.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            ntr += 1
-    print(f"  wrote {ntr} train (+{len(extra_text_rows)} benchmark wins) + {nva} valid ({fmt}) → {out_dir}", flush=True)
+        for rec in valid_rows:
+            fva.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    ntr, nva = len(blended_train), len(valid_rows)
+    print(f"  wrote {ntr} train (syn={len(train_syn)}, live/wins={len(train_live_all)}, target_live_ratio={live_ratio:.2f}) + {nva} valid ({fmt}) → {out_dir}", flush=True)
     # show one sample length for sanity
     sample = render(trajs[0])
     print(f"  sample chars={len(sample)} (~{len(sample)//4} tokens)", flush=True)

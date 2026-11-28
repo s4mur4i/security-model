@@ -60,7 +60,7 @@ def render_comparison_markdown(summary: dict, trials: list[dict]) -> str:
         "",
         "## 1. Overall Scoreboard (% Success & Key Metrics)",
         "",
-        "| Model | Success % | Δ vs Baseline | Passed / Valid | Service ID % | CVE/Class Match % | Vuln Coverage % | Confirmed % | FP Rate % (Benign) | Avg Steps | Avg Time (s) | Infra Err |",
+        "| Model | Success % | Δ vs Baseline | Passed / Valid | Service ID % | Detection % | Vuln Coverage % | Verified % | FP Rate % (Benign) | Avg Steps | Avg Time (s) | Infra Err |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for m in model_names:
@@ -68,10 +68,12 @@ def render_comparison_markdown(summary: dict, trials: list[dict]) -> str:
         tag = " *(baseline)*" if m == baseline else ""
         delta = "—" if m == baseline else _fmt_delta(s.get("delta_vs_baseline_pct", 0.0))
         fp_str = f"{s['false_positive_pct']:.1f}%" if s.get("benign_trials", 0) > 0 else "n/a"
+        det_pct = s.get("detection_pct", s["cve_or_class_pct"])
+        ver_pct = s.get("verified_exploit_pct", s["confirmed_pct"])
         lines.append(
             f"| **{m}**{tag} | **{s['success_pct']:.1f}%** | {delta} | "
             f"{s['passed']}/{s['valid_trials']} | {s['service_id_pct']:.1f}% | "
-            f"{s['cve_or_class_pct']:.1f}% | {s.get('avg_vuln_coverage_pct', 0.0):.1f}% | {s['confirmed_pct']:.1f}% | "
+            f"{det_pct:.1f}% | {s.get('avg_vuln_coverage_pct', 0.0):.1f}% | {ver_pct:.1f}% | "
             f"{fp_str} | {s['avg_steps']:.1f} | {s['avg_elapsed_sec']:.1f} | {s['infra_errors']} |"
         )
 

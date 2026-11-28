@@ -65,6 +65,7 @@ HOST_FALLBACK_IMAGES = {
     "nmap":   os.environ.get("NMAP_IMAGE", "instrumentisto/nmap"),
     "nuclei": os.environ.get("NUCLEI_IMAGE", "projectdiscovery/nuclei"),
     "httpx":  os.environ.get("HTTPX_IMAGE", "projectdiscovery/httpx"),
+    "ffuf":   os.environ.get("FFUF_IMAGE", "ffuf/ffuf"),
 }
 
 # Verified Docker images for the recommended toolchain (each manifest-checked as
@@ -229,7 +230,7 @@ def _docker_rewrite_loopback(arg: str) -> str:
 
 
 def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> str:
-    """Run nmap/nuclei/httpx inside a hardened ephemeral container when the
+    """Run nmap/nuclei/httpx/ffuf inside a hardened ephemeral container when the
     native host binary is missing. Uses current AGENT_DOCKER_NETWORK env."""
     image = HOST_FALLBACK_IMAGES.get(name)
     if not image:
@@ -237,7 +238,10 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
     rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
     extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
-    return run_in_container(image, rewritten, timeout=timeout, network=net, extra=extra)
+    return run_in_container(
+        image, rewritten, timeout=timeout, network=net, extra=extra,
+        mount_seclists=(name == "ffuf"),
+    )
 
 
 def run_tool(name, target, timeout=None):

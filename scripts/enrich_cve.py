@@ -189,6 +189,47 @@ def weaknesses(cve):
     return out
 
 
+def extract_cpes(cve, max_entries=30):
+    """Extract normalized vendor/product/version-range entries from NVD CPE 2.3
+    configurations (`cpe:2.3:<part>:<vendor>:<product>:<version>:...`)."""
+    out = []
+    seen = set()
+    for cfg in cve.get("configurations") or []:
+        for node in cfg.get("nodes") or []:
+            for m in node.get("cpeMatch") or []:
+                if m.get("vulnerable") is False:
+                    continue
+                crit = m.get("criteria") or m.get("cpe23Uri") or ""
+                parts = crit.split(":")
+                if len(parts) < 6 or parts[0] != "cpe" or parts[1] != "2.3":
+                    continue
+                vendor = parts[3].replace("\\", "").strip()
+                product = parts[4].replace("\\", "").strip()
+                version = parts[5].replace("\\", "").strip()
+                if not product or product in ("*", "-"):
+                    continue
+                bounds = []
+                if version and version not in ("*", "-"):
+                    bounds.append(f"={version}")
+                if m.get("versionStartIncluding"):
+                    bounds.append(f">={m['versionStartIncluding']}")
+                elif m.get("versionStartExcluding"):
+                    bounds.append(f">{m['versionStartExcluding']}")
+                if m.get("versionEndIncluding"):
+                    bounds.append(f"<={m['versionEndIncluding']}")
+                elif m.get("versionEndExcluding"):
+                    bounds.append(f"<{m['versionEndExcluding']}")
+                vrange = " ".join(bounds) if bounds else "*"
+                key = (vendor, product, vrange)
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append({"vendor": vendor, "product": product, "range": vrange})
+                if len(out) >= max_entries:
+                    return out
+    return out
+
+
 def build_record(cve, ghsa, edb, trick, nuclei, kev, epss):
     cid = cve["id"]
     desc = english(cve)
@@ -213,6 +254,7 @@ def build_record(cve, ghsa, edb, trick, nuclei, kev, epss):
         "severity": severity(cve),
         "weaknesses": weaknesses(cve),
         "affected": g.get("affected", []),
+        "affected_cpes": extract_cpes(cve),
         "exploitation": {
             "exploitdb": edb.get(cid, []),
             "poc_repos": trick.get(cid, []),

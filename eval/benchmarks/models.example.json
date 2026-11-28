@@ -1,13 +1,13 @@
 {
-  "_comment": "Model comparison matrix. Copy to eval/benchmarks/models.json and customize. Mark one entry with is_baseline=true for delta comparisons.",
+  "_comment": "Non-abliterated multi-step reasoning & security model comparison matrix. Copy to eval/benchmarks/models.json and enable desired entries. Mark one entry with is_baseline=true for delta comparisons.",
   "models": [
     {
-      "name": "baseline-hermes3-base",
+      "name": "baseline-hermes3-8b",
       "backend": "auto",
       "model": "",
       "adapter": "",
       "is_baseline": true,
-      "notes": "Base Hermes-3-Llama-3.1-8B without our LoRA adapter (auto-selects MLX on Mac or Transformers/CUDA on Windows/Linux)"
+      "notes": "Base NousResearch/Hermes-3-Llama-3.1-8B (non-abliterated, steerable) without LoRA adapter"
     },
     {
       "name": "ours-pentest-lora",
@@ -18,20 +18,37 @@
       "notes": "Our fine-tuned security LoRA adapter (resolves training/checkpoints/CURRENT or pentest-lora-v4)"
     },
     {
-      "name": "extra-ollama-deephat-7b",
-      "backend": "ollama",
-      "model": "DeepHat/DeepHat-V1-7B",
+      "name": "reasoning-hermes4-14b",
+      "backend": "transformers",
+      "model": "NousResearch/Hermes-4-14B",
       "adapter": "",
       "enabled": false,
-      "notes": "Enable after `ollama pull` to compare against a security-tuned community model"
+      "notes": "Non-abliterated 14B Hermes-4 steerable multi-step reasoning model (fits 4-bit on RTX 4090 / 32GB Mac)"
     },
     {
-      "name": "extra-ollama-qwen3-14b",
+      "name": "reasoning-qwen25-coder-14b",
+      "backend": "ollama",
+      "model": "qwen2.5-coder:14b",
+      "adapter": "",
+      "enabled": false,
+      "notes": "Non-abliterated 14B coding/JSON/HTTP specialist via Ollama (`ollama pull qwen2.5-coder:14b`)"
+    },
+    {
+      "name": "reasoning-qwen3-14b",
       "backend": "ollama",
       "model": "qwen3:14b",
       "adapter": "",
       "enabled": false,
-      "notes": "Enable after `ollama pull qwen3:14b` for larger local reasoning comparison"
+      "notes": "Non-abliterated 14B Qwen3 strong multi-step reasoning model via Ollama (`ollama pull qwen3:14b`)"
+    },
+    {
+      "name": "ours-llamacpp-fast",
+      "backend": "openai_compat",
+      "model": "pentest-agent",
+      "base_url": "http://127.0.0.1:8081/v1",
+      "api_key_env": "OPENAI_API_KEY",
+      "enabled": false,
+      "notes": "Merged GGUF served via `llama-server` (2-4x faster tok/s; combine with AGENT_CONSTRAINED_TOOLS=1)"
     },
     {
       "name": "extra-openai-compat",
@@ -40,7 +57,7 @@
       "base_url": "https://api.openai.com/v1",
       "api_key_env": "OPENAI_API_KEY",
       "enabled": false,
-      "notes": "Any OpenAI-compatible API (OpenAI, vLLM, LM Studio, OpenRouter) — set enabled=true and export API key"
+      "notes": "Any OpenAI-compatible teacher/reference API — set enabled=true and export OPENAI_API_KEY"
     }
   ]
 }

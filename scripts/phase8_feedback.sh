@@ -34,16 +34,47 @@ info "Retraining -> $NEW (on feedback dataset via auto-detected backend)..."
     --iters 400 --batch-size 1 --num-layers 8 --max-seq-length 2560 \
     --adapter-path "$CKPT/$NEW" || { err "retrain failed"; exit 1; }
 
-info "Eval gate: $CURRENT (current) vs $NEW (candidate)..."
+# Optional Stage-2 Turn-Level DPO (set RUN_DPO=1 to run after SFT when benchmark preference pairs exist)
+CAND="$NEW"
+if [ "${RUN_DPO:-0}" = "1" ]; then
+    DPO_MERGED="$REPO_ROOT/data/processed/mlx_feedback/dpo_pairs.jsonl"
+    DPO_COUNT=$("$PY" -I - "$REPO_ROOT/data/processed/trajectories" "$DPO_MERGED" <<'PYEOF'
+import glob, os, sys
+traj_dir, out_p = sys.argv[1], sys.argv[2]
+rows = []
+for p in sorted(glob.glob(os.path.join(traj_dir, "benchmark_*", "preference_pairs.jsonl"))):
+    with open(p, encoding="utf-8") as fh:
+        rows.extend(l for l in fh if l.strip())
+if rows:
+    os.makedirs(os.path.dirname(out_p), exist_ok=True)
+    with open(out_p, "w", encoding="utf-8") as out:
+        out.writelines(r if r.endswith("\n") else r + "\n" for r in rows)
+print(len(rows))
+PYEOF
+    )
+    if [ "${DPO_COUNT:-0}" -ge 10 ]; then
+        CAND="${NEW}-dpo"
+        info "Running Stage-2 Turn-Level DPO ($DPO_COUNT pairs) -> $CAND..."
+        "$PY" -I "$REPO_ROOT/training/scripts/train_lora.py" \
+            --dpo --dpo-data "$DPO_MERGED" \
+            --init-adapter "$CKPT/$NEW" \
+            --adapter-path "$CKPT/$CAND" \
+            --iters "${DPO_ITERS:-100}" || { warn "DPO stage failed; falling back to SFT candidate $NEW."; CAND="$NEW"; }
+    else
+        info "RUN_DPO=1 set, but only ${DPO_COUNT:-0} preference pairs found (<10); keeping SFT candidate $NEW."
+    fi
+fi
+
+info "Eval gate: $CURRENT (current) vs $CAND (candidate)..."
 METRICS="$REPO_ROOT/eval/results/metrics.json"
 gate_start=$(date +%s)
 # fail CLOSED: if the eval itself fails, do NOT promote.
-"$PY" -I "$REPO_ROOT/eval/run_eval.py" planning --adapters "$CURRENT,$NEW" --n 8 \
-    || { err "eval gate failed to run — NOT promoting $NEW."; exit 1; }
+"$PY" -I "$REPO_ROOT/eval/run_eval.py" planning --adapters "$CURRENT,$CAND" --n 8 \
+    || { err "eval gate failed to run — NOT promoting $CAND."; exit 1; }
 
 # The gate fails closed: promote only when BOTH adapters have real metrics in a
 # metrics.json freshly written by THIS run, and the candidate does not regress.
-PROMOTE=$("$PY" -I - "$METRICS" "$CURRENT" "$NEW" "$gate_start" <<'PYEOF'
+PROMOTE=$("$PY" -I - "$METRICS" "$CURRENT" "$CAND" "$gate_start" <<'PYEOF'
 import json, os, sys
 metrics, cur, new, started = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
 if not os.path.exists(metrics) or os.path.getmtime(metrics) < started:
@@ -62,9 +93,9 @@ print("promote" if all(n[k] >= c[k] for k in need) else "keep")
 PYEOF
 )
 if [ "$PROMOTE" = "promote" ]; then
-    echo "$NEW" > "$CKPT/CURRENT"
-    log "PROMOTED $NEW -> CURRENT (did not regress on the eval gate)."
+    echo "$CAND" > "$CKPT/CURRENT"
+    log "PROMOTED $CAND -> CURRENT (did not regress on the eval gate)."
 else
-    warn "Candidate $NEW not promoted (regressed, or gate inconclusive). '$CURRENT' stays current."
+    warn "Candidate $CAND not promoted (regressed, or gate inconclusive). '$CURRENT' stays current."
 fi
 phase_banner "Phase 8 complete"

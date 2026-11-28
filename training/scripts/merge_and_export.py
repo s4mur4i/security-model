@@ -16,6 +16,11 @@ import argparse
 import os
 import sys
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
+import platform_env  # noqa: F401,E402 — auto-loads .env.local HF_TOKEN
+
 
 def write_ollama_modelfile(out_dir: str, gguf_name: str = "model-q4_k_m.gguf") -> str:
     mf_path = os.path.join(out_dir, "Modelfile")
@@ -57,6 +62,8 @@ def merge_peft_adapter(base_model: str, adapter_dir: str, out_dir: str, write_mo
     print(f"  macOS MLX 4-bit : python -m mlx_lm convert --hf-path {out_dir} --mlx-path {out_dir}-mlx-4bit -q")
     print(f"  GGUF / Ollama   : python convert_hf_to_gguf.py {out_dir} --outtype q8_0 --outfile {out_dir}/model-q8_0.gguf")
     print(f"                    ollama create pentest-agent -f {out_dir}/Modelfile")
+    print(f"  llama.cpp fast  : llama-server -m {out_dir}/model-q8_0.gguf -ngl 99 --port 8081")
+    print(f"                    # then run agent with: OPENAI_BASE_URL=http://127.0.0.1:8081/v1 AGENT_CONSTRAINED_TOOLS=1 --backend openai_compat")
     return out_dir
 
 

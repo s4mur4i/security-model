@@ -70,6 +70,26 @@ def trim_turn(text: str) -> str:
     return text
 
 
+def build_tool_call_gbnf() -> str:
+    """Return a compact GBNF grammar for llama.cpp server constraining output to
+    either free-text reasoning + a valid `<tool_call>{"name":...,"arguments":{...}}</tool_call>`
+    JSON object, OR a plain final answer (no malformed/unclosed tool tags)."""
+    return (
+        'root ::= thought toolcall | plain\n'
+        'thought ::= [^<]*\n'
+        'plain ::= [^<]+\n'
+        'toolcall ::= "<tool_call>" ws "{" ws "\\"name\\"" ws ":" ws toolname ws "," ws "\\"arguments\\"" ws ":" ws obj ws "}" ws "</tool_call>"\n'
+        'toolname ::= "\\"run_tool\\"" | "\\"cve_lookup\\"" | "\\"knowledge_lookup\\"" | "\\"run_exploit\\"" | "\\"run_command\\"" | "\\"write_report\\""\n'
+        'obj ::= "{" ws (pair (ws "," ws pair)*)? ws "}"\n'
+        'pair ::= string ws ":" ws value\n'
+        'value ::= string | number | obj | arr | "true" | "false" | "null"\n'
+        'arr ::= "[" ws (value (ws "," ws value)*)? ws "]"\n'
+        'string ::= "\\"" ([^"\\\\\\x00-\\x1f] | "\\\\" (["\\\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\\""\n'
+        'number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?\n'
+        'ws ::= [ \\t\\n\\r]*\n'
+    )
+
+
 class LLMBackend:
     """Unified handle returned by load_backend()."""
 
@@ -180,6 +200,10 @@ class LLMBackend:
             "max_tokens": max_tokens,
             "stop": ["<|im_end|>", "<|im_start|>"],
         }
+        if os.environ.get("AGENT_CONSTRAINED_TOOLS", "0") == "1":
+            # Supported natively by llama.cpp server (`llama-server`); enables
+            # logit-level schema-valid <tool_call> JSON with optional thought text.
+            payload["grammar"] = build_tool_call_gbnf()
         req = urllib.request.Request(
             f"{base}/chat/completions",
             data=json.dumps(payload).encode("utf-8"),

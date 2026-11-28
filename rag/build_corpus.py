@@ -75,6 +75,15 @@ def render_text(r):
         extra = f"\n  …and {len(aff) - MAX_AFFECTED} more packages" if len(aff) > MAX_AFFECTED else ""
         parts.append("Affected packages:\n" + "\n".join(lines) + extra)
 
+    cpes = r.get("affected_cpes") or []
+    if cpes:
+        cpe_bits = []
+        for c in cpes[:MAX_AFFECTED]:
+            vp = f"{c.get('vendor','')}/{c.get('product','')}".strip("/")
+            rng = c.get("range", "*")
+            cpe_bits.append(f"{vp} ({rng})" if rng and rng != "*" else vp)
+        parts.append("Affected CPEs: " + ", ".join(cpe_bits))
+
     rem = r.get("remediation") or {}
     if rem.get("fixed_versions"):
         parts.append("Remediation: upgrade to " + ", ".join(rem["fixed_versions"][:MAX_AFFECTED]))
@@ -102,6 +111,7 @@ def render_metadata(r):
     exp = r.get("exploitation") or {}
     epss = r.get("epss") or {}
     ecosystems = sorted({a.get("ecosystem", "") for a in (r.get("affected") or []) if a.get("ecosystem")})
+    cpe_products = sorted({c.get("product", "") for c in (r.get("affected_cpes") or []) if c.get("product")})[:12]
     year = r["id"].split("-")[1] if "-" in r["id"] else ""
     return {
         "cve": r["id"],
@@ -113,6 +123,7 @@ def render_metadata(r):
         "epss": epss.get("score"),
         "cwes": r.get("weaknesses") or [],
         "ecosystems": ecosystems,
+        "cpe_products": cpe_products,
         "has_exploit": bool(exp.get("exploitdb") or exp.get("poc_repos")),
         "has_detection": bool((r.get("detection") or {}).get("nuclei_templates")),
         "sources": r.get("sources") or [],

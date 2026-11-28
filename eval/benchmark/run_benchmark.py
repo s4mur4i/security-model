@@ -261,11 +261,18 @@ class LabSession:
         return self
 
     def collect_post_metrics(self) -> dict:
-        if self.target.product == "juice-shop" and self.base_url:
-            js = _poll_juiceshop_challenges(self.base_url)
-            if js:
-                return {"juiceshop_challenges": js}
-        return {}
+        from eval.benchmark.oracles import evaluate_target_oracle
+        out = {}
+        if self.base_url:
+            oracle = evaluate_target_oracle(self.target.id, self.base_url)
+            if oracle:
+                out["oracle"] = oracle
+                if oracle.get("oracle") == "juice-shop" and oracle.get("total", 0) > 0:
+                    out["juiceshop_challenges"] = {
+                        "solved": oracle.get("solved", 0),
+                        "total": oracle.get("total", 0),
+                    }
+        return out
 
     def __exit__(self, exc_type, exc, tb):
         if self._prev_net is not None:
@@ -474,8 +481,11 @@ def run_benchmark(
                             persist_run=False,
                             quiet=True,
                         )
-                        scored = score_trial(t, mname, mode, engagement=eng)
                         post_m = sess.collect_post_metrics()
+                        scored = score_trial(
+                            t, mname, mode, engagement=eng,
+                            post_oracle=post_m.get("oracle"),
+                        )
                         if post_m:
                             scored.update(post_m)
                         traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")

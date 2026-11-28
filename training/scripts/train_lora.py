@@ -90,7 +90,16 @@ def run_mlx(args):
         "--max-seq-length", str(args.max_seq_length),
         "--adapter-path", args.adapter_path,
     ]
-    if args.mask_prompt:
+    # Auto-enable --mask-prompt on MLX when train.jsonl uses chat `messages` format
+    auto_mask = False
+    tp = os.path.join(args.data, "train.jsonl")
+    if os.path.exists(tp):
+        try:
+            first = json.loads(open(tp, encoding="utf-8").readline() or "{}")
+            auto_mask = isinstance(first.get("messages"), list)
+        except Exception:
+            pass
+    if args.mask_prompt or auto_mask:
         cmd.append("--mask-prompt")
     print("[train_lora: mlx]", " ".join(cmd), flush=True)
     p = subprocess.run(cmd)

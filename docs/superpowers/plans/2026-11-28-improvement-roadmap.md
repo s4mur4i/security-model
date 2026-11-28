@@ -69,69 +69,37 @@ Measured empirically against the full 405,350-CVE Chroma + FTS5 index (`eval/res
 
 ---
 
-## 3. Next Implementation Sprint (High-ROI Engineering Upgrades)
+## 3. Next Implementation Sprint — Status: ALL IMPLEMENTED
 
-These improvements are unambiguous engineering wins with clear expected lift and low architectural risk:
+All 6 high-ROI engineering upgrades have been implemented and covered by [tests/test_improvements.py](file:///e:/model/tests/test_improvements.py) (**62 / 62 tests passing**):
 
-1. **Stage-2 Cross-Encoder Reranker (`BAAI/bge-reranker-v2-m3`)**
-   - **Why:** Stratified FTS5 diagnostics showed **91.7%** of ground-truth CVEs already appear in Stage-1 top-40, while top-1 precision lags due to noisy BM25/MiniLM scoring.
-   - **Action:** Rerank top-40 Stage-1 candidates through a local cross-encoder (`bge-reranker-v2-m3` or `ms-marco-MiniLM-L-6-v2` on CPU fallback).
-   - **Expected lift:** `R@1` from ~0.35 → **0.55–0.65**, `R@5` → **0.80–0.86**.
-
-2. **NVD CPE 2.3 Product/Version Extraction & Richer Indexing (`scripts/enrich_cve.py`, `rag/build_corpus.py`)**
-   - **Why:** ~95.5% of NVD records carry structured CPE 2.3 `vendor:product:version` tuples that `enrich_cve.py` currently drops; version-range queries (`nginx 1.18.0`, `tomcat 9.0.50`) lose their strongest lexical signal.
-   - **Action:** Extract normalized `vendor`, `product`, and `versionStart/End` bounds into the enriched CVE schema, append a compact CPE line to `cve_corpus.jsonl`, and add a `cpe_products` index column in `fts.sqlite`.
-
-3. **Sliding-Window Context Compactor (`agent/loop.py`)**
-   - **Why:** Multi-step engagements (12–20 steps) accumulate verbose `nmap`/`httpx`/`nuclei` outputs that crowd out early findings and raise latency/hallucination rates.
-   - **Action:** Keep the system prompt, user brief, and last 4 full turns verbatim while compacting older `<tool_response>` messages into structured key-fact digests once estimated prompt tokens cross 6K–8K.
-
-4. **Default to Assistant-Only Loss Masking in MLX/PEFT SFT (`training/scripts/trajectories_to_mlx.py`)**
-   - **Why:** `--format text` computes cross-entropy loss over untrusted `<tool_response>` tokens; switching the default to `--format messages` with `--mask-prompt` (and preserving `assistant_only` loss masking in `train_lora.py`) keeps gradients strictly on agent reasoning and tool calls.
-
-5. **Wire `ffuf` for Scoped Web Content Discovery (`agent/dispatch.py`, `agent/runner.py`)**
-   - **Why:** `/seclists` is already mounted read-only in Docker, and web discovery (hidden admin/API/backup paths on OWASP apps like DVWA/Juice Shop/VAmPI) currently lacks a dedicated fast fuzzer.
-   - **Action:** Add `ffuf` (host-first + containerized `ffuf/ffuf` with fixed `-mc 200,204,301,302,307,401,403 -t 20 -maxtime 60` + JSON summary parser capped to top 30 hits).
-
-6. **Optimize Chroma + FTS5 Cold-Start Query Latency**
-   - **Why:** Full 269-query CPU evaluation takes several minutes because each `OR` query over 16 tokens scans broad FTS5 posting lists and loads Chroma HNSW pages synchronously.
-   - **Action:** Cap FTS5 `OR` backfill to the top 8 IDF-weighted/longest tokens, add SQLite `PRAGMA mmap_size` + `cache_size`, and skip redundant Chroma dense calls when exact CVE-IDs already satisfy `k`.
+1. **[DONE] Stage-2 Cross-Encoder Reranker (`agent/dispatch.py`)**
+   - Reranks Stage-1 top-40 RRF candidates via `sentence_transformers.CrossEncoder` (`AGENT_USE_CROSS_ENCODER=1`, default `cross-encoder/ms-marco-MiniLM-L-6-v2`, or `AGENT_RERANKER_MODEL=BAAI/bge-reranker-v2-m3`), with graceful offline fallback.
+2. **[DONE] NVD CPE 2.3 Product/Version Extraction (`scripts/enrich_cve.py`, `rag/build_corpus.py`)**
+   - Extracts normalized `vendor`, `product`, and `versionStart/End` bounds from NVD `configurations[].nodes[].cpeMatch[]` into `affected_cpes`, renders an `Affected CPEs:` line into `cve_corpus.jsonl`, and indexes `cpe_products` in metadata.
+3. **[DONE] Sliding-Window Context Compactor (`agent/loop.py`)**
+   - `compact_messages()` preserves the user brief and last 4 full turns verbatim while distilling older verbose `<tool_response>` turns to high-signal lines (open ports, HTTP status/headers, CVE IDs, matches, refusals) when context exceeds ~6K tokens (24K chars).
+4. **[DONE] Default Assistant-Only Loss Masking (`training/scripts/trajectories_to_mlx.py`, `training/scripts/train_lora.py`)**
+   - `trajectories_to_mlx.py` now defaults to `--format messages` (`--format text` kept for compatibility), and `train_lora.py:run_mlx()` auto-enables `--mask-prompt` whenever `train.jsonl` uses `messages` format.
+5. **[DONE] Scoped `ffuf` Web Content Discovery (`agent/dispatch.py`, `agent/runner.py`)**
+   - Host-first + hardened Docker container fallback (`ffuf/ffuf` with `/seclists:ro`), fixed `-mc 200,204,301,302,307,401,403 -t 20 -maxtime 60 -of json`, and `_summarize_ffuf_json()` capping output to top 30 compact hits.
+6. **[DONE] FTS5 & Exact-CVE Query Optimizations (`agent/dispatch.py`)**
+   - Capped FTS5 `OR` backfill to top-8 longest/most-distinctive tokens, added SQLite `PRAGMA cache_size=-65536` + `temp_store=MEMORY`, and added an exact-CVE short-circuit skipping Chroma/FTS5 when pure CVE-ID queries already satisfy `k`.
 
 ---
 
-## 4. Strategic Proposals — `[FOR DISCUSSION]`
+## 4. Strategic Decisions & Implemented Extensions
 
-These items involve meaningful compute, data, or product trade-offs and should be aligned with you before implementation:
-
-### `[FOR DISCUSSION] #1` — Base Model Upgrade on RTX 4090 (24 GB VRAM)
-- **Current:** `NousResearch/Hermes-3-Llama-3.1-8B` (good tool calling, fast, fits both 16 GB Mac and 24 GB 4090).
-- **Options to compare on your 4090 once `pentest-lora-v4` completes:**
-  1. **`huihui-ai/Qwen3-14B-abliterated`** (4-bit QLoRA fits comfortably in 24 GB VRAM; stronger multi-step reasoning + native thinking mode, minimal refusals).
-  2. **`Qwen/Qwen2.5-Coder-14B-Instruct`** (excellent structured JSON/HTTP/code synthesis; may need light refusal-override SFT).
-  3. **Stay on 8B (`Hermes-3-Llama-3.1-8B`)** for fast dual-platform parity with Apple Silicon Macs and put the budget into RAG + DPO + live trajectories first.
-- **Question:** Do you want the primary next fine-tune (`pentest-lora-v5`) to stay on 8B for Mac/Windows parity, or branch a 14B 4090-primary track?
-
-### `[FOR DISCUSSION] #2` — Standardize SFT → Turn-Level DPO / ORPO as Phase 3 / Phase 8
-- **Current:** Phase 3 runs SFT only; `--dpo` was just added to `train_lora.py` as an opt-in mode.
-- **Proposal:** After every SFT epoch, automatically run a short turn-level DPO (or single-stage ORPO) pass over `benchmark_*/preference_pairs.jsonl` + Phase 8 rejected findings to directly penalize false positives on benign controls, skipped RAG lookups, and malformed tool calls.
-- **Trade-off:** Adds ~15–25% training time and requires a small held-out validation gate (`eval/run_eval.py planning`) to verify calibration doesn't collapse refusal/report behavior.
-
-### `[FOR DISCUSSION] #3` — Live Vulhub + Frontier Teacher Distillation Data Mix
-- **Current:** Training data is 100% synthetic (`1,311` episodes from `gen_trajectories.py`; `0` live Vulhub runs so far).
-- **Proposal:** Once Docker Desktop is running, generate 150–300 **live** Vulhub + OWASP trajectories (`gen_trajectories_vulhub.py` + `run_benchmark.py --live` with a strong teacher model) and train on a **25% live/teacher + 75% synthetic** blend.
-- **Trade-off:** Requires ~1–2 hours of local Docker lab execution (and optional API spend if using a frontier teacher like Claude/GPT-4o, or free if using a local 14B/32B Ollama teacher).
-
-### `[FOR DISCUSSION] #4` — Constrained Tool-Call Decoding (`xgrammar` vs `vLLM` / `llama.cpp server`)
-- **Current:** Free-text generation + regex/JSON `robust_parse_tool_call` retry loop.
-- **Proposal:** Enforce valid `<tool_call>{...}</tool_call>` JSON schema at the logit level using either an in-process `xgrammar` `LogitsProcessor` (Transformers) or serving the merged model via `vLLM` / `llama.cpp server` (`--backend openai_compat` with JSON grammar).
-- **Trade-off:** Eliminates malformed tool calls (~100% schema adherence) and speeds up generation 2–4× with `vLLM`/`llama.cpp`, at the cost of one extra serving daemon or dependency.
-
-### `[FOR DISCUSSION] #5` — Per-Class Deterministic Verifiers & OWASP Milestone Scoring
-- **Current:** `eval/benchmark/scorer.py` combines service match, CVE/class keyword match, `vuln_coverage_pct`, and Juice Shop `/api/Challenges` post-metrics.
-- **Proposal:** Add deterministic oracle checks for every OWASP app (DVWA flag/DB state, WebGoat lesson completion API, VAmPI unauthorized token/endpoint proof, and Vulhub container canary file/OOB callbacks) so live benchmark scores reflect *true verified exploitation* rather than report keyword matching.
-- **Trade-off:** Requires per-app harness maintenance as upstream lab images update, but eliminates benchmark gaming.
-
-### `[FOR DISCUSSION] #6` — Threat-Intel Priors (`KEV` / `EPSS`) as Optional Triage Flag vs Pure Eval Hygiene
-- **Current:** `cve_lookup` supports `kev_only: true`, while default ranking is pure lexical+dense weighted RRF.
-- **Proposal:** Add an optional `prioritize_kev_epss=True` tie-breaker in live agent triage (boosting actively exploited KEV/high-EPSS CVEs when similarity scores are close) while keeping `eval/run_eval.py retrieval` strictly prior-free so offline recall metrics remain unbiased.
-- **Trade-off:** Better real-world prioritization during live engagements, while keeping retrieval benchmarks scientifically clean.
+- **#1 Base Model Strategy (DECIDED — No Abliterated Models):**
+  - Keep non-abliterated, steerable `NousResearch/Hermes-3-Llama-3.1-8B` as the default (already scored **1.000 across all 5 behavioral tracks** on RTX 4090 with `pentest-lora-v4` vs `0.500` valid / `0.125` recon on base).
+  - Updated `eval/benchmarks/models.example.json` with non-abliterated strong multi-step reasoning candidates (`NousResearch/Hermes-4-14B`, `qwen2.5-coder:14b`, `qwen3:14b`, plus `llama-server` GGUF fast serving) for direct side-by-side comparison.
+- **#2 [DONE] Two-Stage SFT → Turn-Level DPO in Phase 8 (`scripts/phase8_feedback.sh`, `scripts/run_phase.py`):**
+  - Opt-in `RUN_DPO=1` merges `benchmark_*/preference_pairs.jsonl`, runs `train_lora.py --dpo --init-adapter`, and gates promotion through the same strict non-regression eval check.
+- **#3 [DONE] Live/Teacher + Synthetic Blending (`training/scripts/trajectories_to_mlx.py`):**
+  - `blend_live_and_synthetic()` (`--blend-live-ratio 0.25` / `BLEND_LIVE_RATIO=0.25`) upsamples live Vulhub & benchmark teacher wins (capped at 5×) to hit ~25% live/teacher mix without dropping synthetic data.
+- **#4 [DONE] Constrained Tool-Call GBNF & `llama.cpp server` (`agent/llm_backend.py`, `training/scripts/merge_and_export.py`):**
+  - `build_tool_call_gbnf()` constrains `llama-server` output (`AGENT_CONSTRAINED_TOOLS=1`) to optional free-text thought + schema-valid `<tool_call>{...}</tool_call>` JSON; `merge_and_export.py` prints ready-to-run `llama-server` commands.
+- **#5 [DONE] Deterministic OWASP/OOB Oracles & Split Scoring (`eval/benchmark/oracles.py`, `scorer.py`, `report.py`, `run_benchmark.py`):**
+  - Post-run read-only oracles for Juice Shop (`/api/Challenges`), WebGoat (`/WebGoat/service/lessonoverview.mvc`), VAmPI (`/users/v1`), and OOB callback logs; `COMPARISON_REPORT.md` splits **`Detection %`** from **`Verified %`**.
+- **#6 [DONE] Optional Threat-Intel Priors (`KEV` / `EPSS`) (`agent/dispatch.py`):**
+  - Subtle `_apply_intel_priors()` tie-breaker (`+0.08 * kev + 0.05 * epss`) enabled via `prioritize_intel=True` in live `h_cve_lookup`, strictly `False` by default so `eval/run_eval.py retrieval` stays unbiased.

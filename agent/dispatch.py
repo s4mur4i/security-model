@@ -193,17 +193,60 @@ def _fts_query_str(query: str) -> str:
     return " OR ".join(_fts_tokens(query))
 
 
-class Retriever:
-    """Lazy, single-load wrapper over the Phase 4 Chroma + optional FTS5 store."""
+def _apply_intel_priors(res: dict, k: int, kev_boost: float = 0.08, epss_boost: float = 0.05) -> dict:
+    """Optional live-triage tie-breaker: subtly boost actively exploited (CISA KEV)
+    and high-EPSS CVEs within an already-relevant candidate set without overriding
+    strong relevance gaps. Disabled by default so offline retrieval eval stays unbiased."""
+    ids = (res.get("ids") or [[]])[0]
+    if len(ids) <= 1:
+        return res
+    docs = res["documents"][0]
+    metas = res["metadatas"][0]
+    dists = res["distances"][0]
+    n = len(ids)
+    scored = []
+    for idx in range(n):
+        # Normalized base rank score in (0, 1]
+        base = (n - idx) / n
+        m = metas[idx] or {}
+        bonus = (kev_boost if m.get("kev") else 0.0)
+        epss = m.get("epss")
+        if isinstance(epss, (int, float)) and epss > 0:
+            bonus += epss_boost * min(float(epss), 1.0)
+        scored.append((base + bonus, -idx, idx))
+    scored.sort(reverse=True)
+    order = [idx for _, _, idx in scored[:k]]
+    return {
+        "ids": [[ids[i] for i in order]],
+        "documents": [[docs[i] for i in order]],
+        "metadatas": [[metas[i] for i in order]],
+        "distances": [[dists[i] for i in order]],
+    }
 
-    def __init__(self, chroma_dir=CHROMA_DIR, model_name="all-MiniLM-L6-v2", fts_db=None):
+
+DEFAULT_RERANKER_MODEL = "cross-encoder/ms-marco-MiniLM-L-6-v2"
+
+
+class Retriever:
+    """Lazy, single-load wrapper over the Phase 4 Chroma + optional FTS5 store,
+    with optional Stage-2 Cross-Encoder reranking and KEV/EPSS triage priors."""
+
+    def __init__(self, chroma_dir=CHROMA_DIR, model_name="all-MiniLM-L6-v2", fts_db=None,
+                 reranker_model=None, use_cross_encoder=None):
         self.chroma_dir = chroma_dir
         self.model_name = model_name
         if fts_db is not None:
             self.fts_db = fts_db
         else:
             self.fts_db = os.path.join(os.path.dirname(os.path.abspath(chroma_dir)), "fts.sqlite")
+        self.reranker_model = reranker_model or os.environ.get("AGENT_RERANKER_MODEL", DEFAULT_RERANKER_MODEL)
+        if use_cross_encoder is None:
+            self.use_cross_encoder = os.environ.get("AGENT_USE_CROSS_ENCODER", "0") == "1"
+        else:
+            self.use_cross_encoder = bool(use_cross_encoder)
         self._model = None
+        self._reranker = None
+        self._reranker_failed = False
         self._client = None
         self._cols = {}
         self._fts = None
@@ -215,6 +258,50 @@ class Retriever:
         if self._client is None:
             import chromadb
             self._client = chromadb.PersistentClient(path=self.chroma_dir)
+
+    def _ensure_reranker(self):
+        if self._reranker is not None:
+            return self._reranker
+        if self._reranker_failed or not self.use_cross_encoder:
+            return None
+        try:
+            from sentence_transformers import CrossEncoder
+            self._reranker = CrossEncoder(self.reranker_model, device=_pick_device())
+            return self._reranker
+        except Exception:
+            self._reranker_failed = True
+            return None
+
+    def _cross_encoder_rerank(self, query: str, res: dict, k: int) -> dict:
+        ce = self._ensure_reranker()
+        ids = (res.get("ids") or [[]])[0]
+        if ce is None or len(ids) <= 1:
+            return {
+                "ids": [ids[:k]],
+                "documents": [(res.get("documents") or [[]])[0][:k]],
+                "metadatas": [(res.get("metadatas") or [[]])[0][:k]],
+                "distances": [(res.get("distances") or [[]])[0][:k]],
+            }
+        docs = res["documents"][0]
+        metas = res["metadatas"][0]
+        dists = res["distances"][0]
+        pairs = [(query, (d or "")[:1000]) for d in docs]
+        try:
+            scores = ce.predict(pairs, show_progress_bar=False)
+            order = sorted(range(len(ids)), key=lambda i: float(scores[i]), reverse=True)[:k]
+            return {
+                "ids": [[ids[i] for i in order]],
+                "documents": [[docs[i] for i in order]],
+                "metadatas": [[metas[i] for i in order]],
+                "distances": [[dists[i] for i in order]],
+            }
+        except Exception:
+            return {
+                "ids": [ids[:k]],
+                "documents": [docs[:k]],
+                "metadatas": [metas[:k]],
+                "distances": [dists[:k]],
+            }
 
     def _ensure(self):
         self._ensure_chroma()
@@ -229,6 +316,11 @@ class Retriever:
             return self._fts
         if self.fts_db and os.path.exists(self.fts_db):
             conn = sqlite3.connect(self.fts_db, check_same_thread=False)
+            try:
+                conn.execute("PRAGMA cache_size=-65536")
+                conn.execute("PRAGMA temp_store=MEMORY")
+            except Exception:
+                pass
             self._fts = conn
             return conn
         return None
@@ -236,7 +328,7 @@ class Retriever:
     def _fts_search(self, collection, query, limit=40, where=None):
         """Dual-channel FTS5 BM25: runs a high-precision AND query over the top
         distinctive tokens first, then backfills with a stopword-stripped OR
-        query so both exact product+vuln matches and alias queries score well."""
+        query capped to the top 8 longest/most-distinctive tokens."""
         conn = self._ensure_fts()
         if conn is None or collection not in ("cve", "knowledge"):
             return []
@@ -270,9 +362,10 @@ class Retriever:
                     if row[0] not in seen:
                         seen.add(row[0])
                         rows.append(row)
-            # Recall backfill with stopword-stripped OR
+            # Recall backfill with top-8 longest/distinctive stopword-stripped OR terms
             if len(rows) < limit:
-                for row in _exec_q(" OR ".join(toks), limit):
+                or_toks = sorted(toks, key=len, reverse=True)[:8]
+                for row in _exec_q(" OR ".join(or_toks), limit):
                     if row[0] not in seen:
                         seen.add(row[0])
                         rows.append(row)
@@ -312,13 +405,16 @@ class Retriever:
                 pass
         return [found[i] for i in ids if i in found]
 
-    def search(self, collection, query, k=5, where=None, rerank=False):
+    def search(self, collection, query, k=5, where=None, rerank=False, prioritize_intel=False):
         """Semantic / hybrid top-k.
         * If `collection == 'cve'` and the query names explicit CVE IDs, exact
-          records are fetched directly and pinned to the top.
+          records are fetched directly and pinned to the top (short-circuiting
+          Chroma/FTS5 when the query is purely CVE IDs and satisfies `k`).
         * With `rerank=True` and an FTS5 index present, fuses Chroma dense hits
-          and SQLite FTS5 BM25 hits via Reciprocal Rank Fusion (RRF).
-        * Otherwise falls back to dense-only or BM25-lite rerank over top-40.
+          and SQLite FTS5 BM25 hits via weighted Reciprocal Rank Fusion (RRF),
+          optionally followed by Stage-2 Cross-Encoder reranking.
+        * With `prioritize_intel=True` (live triage only; default False for
+          unbiased eval), applies a subtle KEV/EPSS tie-breaker over candidates.
         """
         exact_rows = []
         if collection == "cve":
@@ -327,7 +423,18 @@ class Retriever:
                 exact_rows = self.exact_lookup("cve", explicit_ids)
                 if where and where.get("kev") is True:
                     exact_rows = [r for r in exact_rows if (r[2] or {}).get("kev")]
+                # Short-circuit when query is purely explicit CVE IDs and already satisfies k
+                residual = _CVE_ID_RE.sub("", query or "").strip(" ,;:")
+                if not residual and len(exact_rows) >= k:
+                    top = exact_rows[:k]
+                    return {
+                        "ids": [[r[0] for r in top]],
+                        "documents": [[r[1] for r in top]],
+                        "metadatas": [[r[2] for r in top]],
+                        "distances": [[0.0 for _ in top]],
+                    }
 
+        stage1_k = max(k * 4, 40) if (rerank and (self.use_cross_encoder or prioritize_intel)) else k
         fts_rows = self._fts_search(collection, query, limit=max(k * 4, 40), where=where) if rerank else []
 
         dense_res = None
@@ -342,15 +449,29 @@ class Retriever:
 
         if rerank and fts_rows:
             if collection == "knowledge":
-                merged = _rrf_fuse(dense_res, fts_rows, k=k, w_dense=0.65, w_fts=0.35)
+                merged = _rrf_fuse(dense_res, fts_rows, k=stage1_k, w_dense=0.65, w_fts=0.35)
             else:
-                merged = _rrf_fuse(dense_res, fts_rows, k=k, w_dense=0.32, w_fts=0.68)
+                merged = _rrf_fuse(dense_res, fts_rows, k=stage1_k, w_dense=0.32, w_fts=0.68)
+            if self.use_cross_encoder:
+                merged = self._cross_encoder_rerank(query, merged, k=max(k, 20) if prioritize_intel else k)
         elif dense_res is not None:
-            merged = _rerank(query, dense_res, k) if (rerank and dense_res["ids"][0]) else dense_res
+            merged = _rerank(query, dense_res, stage1_k) if (rerank and dense_res["ids"][0]) else dense_res
+            if rerank and self.use_cross_encoder:
+                merged = self._cross_encoder_rerank(query, merged, k=max(k, 20) if prioritize_intel else k)
         elif exact_rows:
             merged = {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
         else:
             return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
+
+        if prioritize_intel and collection == "cve":
+            merged = _apply_intel_priors(merged, k=k)
+        elif len((merged.get("ids") or [[]])[0]) > k:
+            merged = {
+                "ids": [merged["ids"][0][:k]],
+                "documents": [merged["documents"][0][:k]],
+                "metadatas": [merged["metadatas"][0][:k]],
+                "distances": [merged["distances"][0][:k]],
+            }
 
         if exact_rows:
             out_ids, out_docs, out_metas, out_dists = [], [], [], []
@@ -462,8 +583,9 @@ def h_cve_lookup(args, ctx):
     if not q:
         return "[cve_lookup: 'query' required]"
     where = {"kev": True} if args.get("kev_only") else None
+    prioritize = bool(args.get("prioritize_intel", True))
     try:
-        res = ctx.retriever.search("cve", q, k=5, where=where, rerank=True)
+        res = ctx.retriever.search("cve", q, k=5, where=where, rerank=True, prioritize_intel=prioritize)
     except Exception as e:
         return f"[cve_lookup failed: {e}]"
     return _fmt_hits(res, kind="cve")
@@ -542,6 +664,66 @@ def run_nuclei_template(url: str, template_id: str, ctx: AgentContext, timeout: 
     return _host_or_docker("nuclei", ["nuclei"] + args, args, timeout=timeout)
 
 
+def _ffuf_wordlist(for_docker: bool = False) -> str | None:
+    """Locate a compact SecLists web-content wordlist for scoped ffuf discovery."""
+    runner = _agent_runner()
+    sd = runner.seclists_dir()
+    if not sd:
+        return None
+    rel_cands = (
+        os.path.join("Discovery", "Web-Content", "common.txt"),
+        os.path.join("Discovery", "Web-Content", "raft-small-words.txt"),
+        os.path.join("Discovery", "Web-Content", "quickhits.txt"),
+    )
+    for rel in rel_cands:
+        full = os.path.join(sd, rel)
+        if os.path.isfile(full):
+            if for_docker:
+                return "/seclists/" + rel.replace("\\", "/")
+            return full
+    return None
+
+
+def _ffuf_argv(url: str) -> list[str] | None:
+    wl = _ffuf_wordlist(for_docker=False)
+    if not wl:
+        return None
+    base = url.rstrip("/") + "/FUZZ"
+    return ["ffuf", "-u", base, "-w", wl, "-mc", "200,204,301,302,307,401,403",
+            "-t", "20", "-maxtime", "60", "-of", "json", "-o", "-", "-s"]
+
+
+def _ffuf_docker_args(url: str) -> list[str]:
+    wl = _ffuf_wordlist(for_docker=True) or "/seclists/Discovery/Web-Content/common.txt"
+    base = url.rstrip("/") + "/FUZZ"
+    return ["-u", base, "-w", wl, "-mc", "200,204,301,302,307,401,403",
+            "-t", "20", "-maxtime", "60", "-of", "json", "-o", "-", "-s"]
+
+
+def _summarize_ffuf_json(raw: str, max_hits: int = 30) -> str:
+    """Parse ffuf JSON output into a compact, readable path table."""
+    s = (raw or "").strip()
+    if not s or s.startswith("["):
+        return s
+    try:
+        start = s.find("{")
+        obj = json.loads(s[start:] if start != -1 else s)
+        results = obj.get("results") or []
+        if not results:
+            return "[ffuf: 0 matching paths found]"
+        lines = []
+        for r in results[:max_hits]:
+            st = r.get("status", "?")
+            ln = r.get("length", "?")
+            u = r.get("url") or r.get("input", {}).get("FUZZ", "")
+            lines.append(f"[{st}] {u} (size={ln})")
+        if len(results) > max_hits:
+            lines.append(f"…and {len(results) - max_hits} more paths")
+        return "\n".join(lines)
+    except Exception:
+        return s[:2000]
+
+
 HOST_TOOLS = {
     "httpx":  {
         "input": "url", "scoped": True, "timeout": 30,
@@ -557,6 +739,12 @@ HOST_TOOLS = {
         "input": "url", "scoped": True, "timeout": 300,
         "argv": lambda t: ["nuclei", "-u", t, "-silent"],
         "docker_args": lambda t: ["-u", t, "-silent"],
+    },
+    "ffuf":   {
+        "input": "url", "scoped": True, "timeout": 90,
+        "argv": _ffuf_argv,
+        "docker_args": _ffuf_docker_args,
+        "post": _summarize_ffuf_json,
     },
 }
 
@@ -798,7 +986,9 @@ def h_run_tool(args, ctx):
     if host_spec:
         argv = host_spec["argv"](tgt)
         dargs = host_spec["docker_args"](tgt)
-        return _host_or_docker(name, argv, dargs, timeout=host_spec["timeout"])
+        raw_out = _host_or_docker(name, argv, dargs, timeout=host_spec["timeout"])
+        post = host_spec.get("post")
+        return post(raw_out) if callable(post) else raw_out
     return runner.run_tool(name, tgt)
 
 

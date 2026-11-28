@@ -205,4 +205,9 @@ falls back to `pentest-lora-v4` if that file is absent. Available:
 | `AGENT_OSINT_DOMAINS` | allowlist for OSINT tool targets | unset |
 | `AGENT_GIT_HOSTS` | allowlist for git-source tools | unset |
 | `AGENT_IMAGE_REGISTRIES` | allowlist for image-scan tools | unset |
+| `AGENT_USE_CROSS_ENCODER` | enable Stage-2 cross-encoder RAG reranking (`1`) | `0` |
+| `AGENT_RERANKER_MODEL` | Stage-2 cross-encoder HF model id | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
+| `AGENT_CONSTRAINED_TOOLS` | attach GBNF `<tool_call>` grammar for `llama-server` (`1`) | `0` |
+| `RUN_DPO` | run Stage-2 turn-level DPO after SFT in Phase 8 (`1`) | `0` |
+| `BLEND_LIVE_RATIO` | target live/teacher share in `trajectories_to_mlx.py` | `0.25` |
 | `MIN_NEW` | min approved trajectories before a Phase 8 retrain | `1` |

@@ -1,0 +1,194 @@
+"""Unit tests for RAG upgrades (CPE 2.3, cross-encoder rerank, KEV/EPSS priors),
+sliding-window context compactor, ffuf discovery, GBNF grammar, deterministic
+OWASP/OOB oracles, split Detection/Verified scoring, and live/synthetic blending."""
+import json
+import os
+import sys
+from unittest import mock
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+for p in (REPO, os.path.join(REPO, "agent"), os.path.join(REPO, "scripts"),
+          os.path.join(REPO, "rag"), os.path.join(REPO, "training", "scripts"),
+          os.path.join(REPO, "eval", "benchmark")):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+import build_corpus
+import dispatch
+import enrich_cve
+import llm_backend
+import loop
+import trajectories_to_mlx
+from agent import runner
+from eval.benchmark import catalog, oracles, report as bench_report, scorer
+
+
+def test_nvd_cpe_23_extraction_and_corpus_rendering():
+    cve = {
+        "id": "CVE-2021-44228",
+        "descriptions": [{"lang": "en", "value": "Apache Log4j2 JNDI lookup flaw."}],
+        "configurations": [{
+            "nodes": [{
+                "cpeMatch": [
+                    {
+                        "vulnerable": True,
+                        "criteria": "cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*",
+                        "versionStartIncluding": "2.0",
+                        "versionEndExcluding": "2.15.0",
+                    },
+                    {
+                        "vulnerable": False,
+                        "criteria": "cpe:2.3:o:linux:linux_kernel:-:*:*:*:*:*:*:*",
+                    },
+                ]
+            }]
+        }],
+    }
+    cpes = enrich_cve.extract_cpes(cve)
+    assert len(cpes) == 1
+    assert cpes[0] == {"vendor": "apache", "product": "log4j", "range": ">=2.0 <2.15.0"}
+
+    rec = {
+        "id": "CVE-2021-44228",
+        "description": "Apache Log4j2 JNDI lookup flaw.",
+        "affected_cpes": cpes,
+        "exploitation": {"known_exploited": True},
+        "epss": {"score": 0.97, "percentile": 0.99},
+    }
+    txt = build_corpus.render_text(rec)
+    meta = build_corpus.render_metadata(rec)
+    assert "Affected CPEs: apache/log4j (>=2.0 <2.15.0)" in txt
+    assert "log4j" in meta["cpe_products"]
+
+
+def test_cross_encoder_rerank_and_kev_epss_priors():
+    r = dispatch.Retriever(chroma_dir="nonexistent_dir", fts_db="", use_cross_encoder=True)
+
+    class FakeCE:
+        def predict(self, pairs, show_progress_bar=False):
+            # Score the second doc highest
+            return [0.1, 0.95, 0.2]
+
+    r._reranker = FakeCE()
+    cand = {
+        "ids": [["CVE-1", "CVE-2", "CVE-3"]],
+        "documents": [["doc1", "exact match doc2", "doc3"]],
+        "metadatas": [[{"kev": False, "epss": 0.01}, {"kev": False, "epss": 0.02}, {"kev": True, "epss": 0.95}]],
+        "distances": [[0.3, 0.4, 0.5]],
+    }
+    reranked = r._cross_encoder_rerank("exact match", cand, k=3)
+    assert reranked["ids"][0][0] == "CVE-2"
+
+    # Subtle KEV/EPSS tie-breaker lifts KEV+high-EPSS item when rank scores are close
+    close = {
+        "ids": [["CVE-A", "CVE-B"]],
+        "documents": [["d1", "d2"]],
+        "metadatas": [[{"kev": False, "epss": 0.0}, {"kev": True, "epss": 0.95}]],
+        "distances": [[0.2, 0.2]],
+    }
+    boosted = dispatch._apply_intel_priors(close, k=2, kev_boost=0.5, epss_boost=0.1)
+    assert boosted["ids"][0][0] == "CVE-B"
+
+
+def test_sliding_window_context_compactor():
+    noisy = "noise line\n" * 80 + "80/tcp open http nginx 1.18.0\nCVE-2021-23017 high\n" + "more noise\n" * 80
+    comp = loop.compact_tool_output(noisy, max_chars=400)
+    assert "[compacted tool output]" in comp
+    assert "80/tcp open http nginx 1.18.0" in comp
+    assert "CVE-2021-23017" in comp
+    assert len(comp) < 500
+
+    msgs = [
+        {"role": "user", "content": "scan 10.10.14.7"},
+        {"role": "assistant", "content": "step 1"},
+        {"role": "tool", "content": noisy},
+        {"role": "assistant", "content": "step 2"},
+        {"role": "tool", "content": "recent verbatim tool output " + ("x" * 200)},
+        {"role": "assistant", "content": "step 3"},
+        {"role": "tool", "content": "latest tool output"},
+    ]
+    out = loop.compact_messages(msgs, max_chars=500, keep_recent=4)
+    # Older tool output compacted; user brief + last 4 messages untouched
+    assert "[compacted tool output]" in out[2]["content"]
+    assert out[0]["content"] == "scan 10.10.14.7"
+    assert out[4]["content"] == msgs[4]["content"]
+    assert out[6]["content"] == "latest tool output"
+
+
+def test_ffuf_json_summary_and_scoped_fallback():
+    raw_json = json.dumps({
+        "results": [
+            {"status": 200, "length": 1420, "url": "http://127.0.0.1:8080/admin"},
+            {"status": 403, "length": 277, "url": "http://127.0.0.1:8080/.git"},
+        ]
+    })
+    summary = dispatch._summarize_ffuf_json(raw_json)
+    assert "[200] http://127.0.0.1:8080/admin (size=1420)" in summary
+    assert "[403] http://127.0.0.1:8080/.git (size=277)" in summary
+
+    ctx = dispatch.AgentContext(target_host="127.0.0.1", mode="safe")
+    assert dispatch.dispatch("run_tool", {"tool": "ffuf", "target": "http://evil.example"}, ctx).startswith("[refused:")
+    with mock.patch.object(dispatch.shutil, "which", return_value=None), \
+         mock.patch.object(runner, "docker_available", return_value=True), \
+         mock.patch.object(runner, "run_host_fallback", return_value=raw_json) as fb:
+        res = dispatch.dispatch("run_tool", {"tool": "ffuf", "target": "http://127.0.0.1:8080"}, ctx)
+        assert "[200] http://127.0.0.1:8080/admin" in res
+        fb.assert_called_once()
+
+
+def test_gbnf_tool_call_grammar_covers_all_tools():
+    g = llm_backend.build_tool_call_gbnf()
+    for tool in ("run_tool", "cve_lookup", "knowledge_lookup", "run_exploit", "run_command", "write_report"):
+        assert tool in g
+    assert "<tool_call>" in g and "</tool_call>" in g
+
+
+def test_deterministic_oracles_and_split_scoring(tmp_path):
+    # Juice Shop oracle
+    js = oracles.evaluate_target_oracle(
+        "owasp:juice-shop", "http://127.0.0.1:3000",
+        fetch_json=lambda u: {"data": [{"name": "Score Board", "solved": True}, {"name": "XSS", "solved": False}]},
+    )
+    assert js["oracle_verified"] is True and js["solved"] == 1 and "Score Board" in js["milestones"]
+
+    # OOB log oracle for Vulhub
+    oob_file = tmp_path / "oob.log"
+    oob_file.write_text("2026-11-28 callback vulhub:struts2/s2-045 token=abc123\n", encoding="utf-8")
+    oob = oracles.evaluate_target_oracle("vulhub:struts2/s2-045", "http://127.0.0.1:8080", oob_log=str(oob_file))
+    assert oob["oracle_verified"] is True
+
+    # Scorer splits Detection % vs Verified % using oracle_verified
+    t = catalog.TargetSpec(
+        id="owasp:juice-shop", name="Juice Shop", suite="owasp", product="juice-shop",
+        runner_kind="docker_image", expected_cves=[], vuln_classes=["sqli", "xss"],
+    )
+    eng = {
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:3000"}},
+            {"role": "tool", "content": "Juice Shop 200 OK"},
+            {"role": "assistant", "thought": "rag", "tool": "knowledge_lookup", "arguments": {"query": "sqli"}},
+            {"role": "tool", "content": "SQL injection"},
+        ],
+        "report": {"findings": [{"title": "SQL injection login bypass", "evidence": "ok", "remediation": "fix"}], "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 3, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }
+    row = scorer.score_trial(t, "ours", "active", engagement=eng, post_oracle=js)
+    assert row["detection_passed"] is True
+    assert row["oracle_verified"] is True
+    assert row["verified_confirmed"] is True
+    agg = scorer.aggregate_results([row], baseline_model="ours")
+    assert agg["models"]["ours"]["detection_pct"] == 100.0
+    assert agg["models"]["ours"]["verified_exploit_pct"] == 100.0
+    md = bench_report.render_comparison_markdown(agg, [row])
+    assert "Detection %" in md and "Verified %" in md
+
+
+def test_blend_live_and_synthetic_ratio_and_cap():
+    syn = [{"id": f"s{i}"} for i in range(90)]
+    live = [{"id": f"l{i}"} for i in range(10)]
+    blended = trajectories_to_mlx.blend_live_and_synthetic(syn, live, target_live_ratio=0.25)
+    # 90 * (0.25 / 0.75) = 30 live rows -> 120 total (25.0% live)
+    assert len(blended) == 120
+    # Tiny live set capped at 5x oversampling
+    blended_small = trajectories_to_mlx.blend_live_and_synthetic(syn, [{"id": "l0"}], target_live_ratio=0.25)
+    assert len(blended_small) == 95

@@ -85,14 +85,59 @@ def _neutralize(s, tokens, cap=6000):
     return _strip(s, tokens)
 
 
+_COMPACT_KEEP_RE = re.compile(
+    r"(?:\bCVE-\d{4}-\d{4,}\b|/tcp\s+open|/udp\s+open|HTTP/\d|\bHTTP\s+\d{3}\b|"
+    r"Server:|X-Powered-By:|Title:|\[refused:|\[matched|Finding recorded|^\s*\[[234]\d{2}\])",
+    re.IGNORECASE,
+)
+
+
+def compact_tool_output(text: str, max_chars: int = 700) -> str:
+    """Distill an older verbose <tool_response> down to its high-signal lines
+    (open ports, HTTP status/headers, CVE IDs, matches, refusals) so multi-step
+    engagements stay inside the model's sweet-spot context window."""
+    s = (text or "").strip()
+    if len(s) <= max_chars:
+        return s
+    lines = [ln.strip() for ln in s.splitlines() if ln.strip()]
+    kept = []
+    seen = set()
+    for ln in lines:
+        if _COMPACT_KEEP_RE.search(ln) and ln not in seen:
+            seen.add(ln)
+            kept.append(ln)
+    if not kept:
+        kept = lines[:4]
+    digest = "\n".join(kept)
+    if len(digest) > max_chars:
+        digest = digest[:max_chars] + " …[compacted]"
+    return f"[compacted tool output]\n{digest}"
+
+
+def compact_messages(messages: list[dict], max_chars: int = 24000, keep_recent: int = 4) -> list[dict]:
+    """Sliding-window context compactor: keeps the opening user brief and the
+    most recent `keep_recent` messages verbatim, compacting older verbose tool
+    outputs when total message characters exceed `max_chars`."""
+    total = sum(len(m.get("content") or "") for m in messages)
+    if total <= max_chars or len(messages) <= keep_recent + 1:
+        return messages
+    cutoff = len(messages) - keep_recent
+    out = []
+    for idx, m in enumerate(messages):
+        if 0 < idx < cutoff and m.get("role") == "tool":
+            out.append({**m, "content": compact_tool_output(m.get("content", ""))})
+        else:
+            out.append(m)
+    return out
+
+
 # --- prompt rendering (mirror of the training format, but open-ended) -------
-def render_prompt(messages):
-    """System+tools block, the turns so far, then an open assistant turn for
-    the model to continue. Every message body is neutralized so untrusted text
-    (tool output, retrieved docs, echoed model tokens) cannot break the ChatML
-    turn structure."""
+def render_prompt(messages, max_context_chars: int = 24000):
+    """System+tools block, the turns so far (sliding-window compacted when long),
+    then an open assistant turn for the model to continue. Every message body is
+    neutralized so untrusted text cannot break the ChatML turn structure."""
     parts = [render_system()]
-    for m in messages:
+    for m in compact_messages(messages, max_chars=max_context_chars):
         role = m["role"]
         if role == "user":
             parts.append(f"<|im_start|>user\n{_neutralize(m['content'], _CTRL_UNTRUSTED)}<|im_end|>")

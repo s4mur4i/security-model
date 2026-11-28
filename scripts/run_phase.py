@@ -216,10 +216,31 @@ def exec_phase(phase: str) -> int:
                      "--adapter-path", os.path.join(ckpt, new_name))
         if rc != 0:
             return rc
+        cand_name = new_name
+        if os.environ.get("RUN_DPO") == "1":
+            import glob as _glob
+            pair_rows = []
+            for pp in sorted(_glob.glob(os.path.join(REPO_ROOT, "data/processed/trajectories/benchmark_*/preference_pairs.jsonl"))):
+                with open(pp, encoding="utf-8") as fh:
+                    pair_rows.extend(l for l in fh if l.strip())
+            if len(pair_rows) >= 10:
+                dpo_file = os.path.join(REPO_ROOT, "data/processed/mlx_feedback/dpo_pairs.jsonl")
+                with open(dpo_file, "w", encoding="utf-8") as out:
+                    out.writelines(r if r.endswith("\n") else r + "\n" for r in pair_rows)
+                dpo_name = f"{new_name}-dpo"
+                dpo_rc = _run_py(
+                    "training/scripts/train_lora.py",
+                    "--dpo", "--dpo-data", dpo_file,
+                    "--init-adapter", os.path.join(ckpt, new_name),
+                    "--adapter-path", os.path.join(ckpt, dpo_name),
+                    "--iters", os.environ.get("DPO_ITERS", "100"),
+                )
+                if dpo_rc == 0:
+                    cand_name = dpo_name
         cur_p = os.path.join(ckpt, "CURRENT")
         cur = open(cur_p).read().strip() if os.path.exists(cur_p) else "pentest-lora-v4"
         cur = cur or "pentest-lora-v4"
-        return _run_py("eval/run_eval.py", "planning", "--adapters", f"{cur},{new_name}", "--n", "8")
+        return _run_py("eval/run_eval.py", "planning", "--adapters", f"{cur},{cand_name}", "--n", "8")
 
     if phase == "phase9":
         return _run_py("eval/run_eval.py", os.environ.get("EVAL_MODE", "retrieval"))
