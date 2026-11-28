@@ -162,7 +162,7 @@ def run_peft(args):
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
-        target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
     )
     model = get_peft_model(model, lora_cfg)
     model.print_trainable_parameters()
@@ -205,9 +205,109 @@ def run_peft(args):
     print(f"[train_lora: peft] saved adapter -> {args.adapter_path}", flush=True)
 
 
+def run_dpo(args):
+    """DPO preference tuning on benchmark `preference_pairs.jsonl` ({prompt, chosen, rejected})
+    using `trl.DPOTrainer` on CUDA/PEFT."""
+    import torch
+    from datasets import Dataset
+    from peft import LoraConfig, PeftModel, prepare_model_for_kbit_training
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from trl import DPOConfig, DPOTrainer
+
+    pairs_path = args.dpo_data
+    if not pairs_path or not os.path.exists(pairs_path):
+        print(f"ERROR: DPO preference pairs file missing: {pairs_path}", file=sys.stderr)
+        sys.exit(1)
+
+    rows = []
+    with open(pairs_path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if obj.get("prompt") and obj.get("chosen") and obj.get("rejected"):
+                rows.append({
+                    "prompt": obj["prompt"],
+                    "chosen": obj["chosen"],
+                    "rejected": obj["rejected"],
+                })
+    if not rows:
+        print(f"ERROR: no valid preference pairs in {pairs_path}", file=sys.stderr)
+        sys.exit(1)
+
+    model_name = args.model or os.environ.get("AGENT_HF_MODEL", "NousResearch/Hermes-3-Llama-3.1-8B")
+    use_cuda = torch.cuda.is_available()
+    print(f"[train_lora: dpo] pairs={len(rows)} model={model_name} cuda={use_cuda}", flush=True)
+
+    tok = AutoTokenizer.from_pretrained(model_name)
+    if tok.pad_token is None:
+        tok.pad_token = tok.eos_token
+
+    load_kw = {}
+    use_4bit = use_cuda and has_module("bitsandbytes") and os.environ.get("AGENT_LOAD_4BIT", "1") == "1"
+    if use_4bit:
+        from transformers import BitsAndBytesConfig
+        load_kw["quantization_config"] = BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_use_double_quant=True,
+        )
+        load_kw["device_map"] = "auto"
+    elif use_cuda:
+        load_kw["torch_dtype"] = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
+        load_kw["device_map"] = "auto"
+
+    model = AutoModelForCausalLM.from_pretrained(model_name, **load_kw)
+    if use_4bit:
+        model = prepare_model_for_kbit_training(model)
+
+    peft_cfg = None
+    if args.init_adapter and os.path.isdir(args.init_adapter):
+        model = PeftModel.from_pretrained(model, args.init_adapter, is_trainable=True)
+    else:
+        peft_cfg = LoraConfig(
+            r=args.lora_r,
+            lora_alpha=args.lora_r * 2,
+            lora_dropout=0.05,
+            bias="none",
+            task_type="CAUSAL_LM",
+            target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
+        )
+
+    os.makedirs(args.adapter_path, exist_ok=True)
+    dpo_cfg = DPOConfig(
+        output_dir=args.adapter_path,
+        max_steps=args.iters,
+        per_device_train_batch_size=args.batch_size,
+        gradient_accumulation_steps=4,
+        learning_rate=args.lr,
+        beta=args.dpo_beta,
+        bf16=use_cuda and torch.cuda.is_bf16_supported(),
+        fp16=use_cuda and not torch.cuda.is_bf16_supported(),
+        logging_steps=10,
+        save_strategy="no",
+        report_to="none",
+        max_length=args.max_seq_length,
+        max_prompt_length=min(1024, args.max_seq_length // 2),
+    )
+    trainer = DPOTrainer(
+        model=model,
+        args=dpo_cfg,
+        train_dataset=Dataset.from_list(rows),
+        processing_class=tok,
+        peft_config=peft_cfg,
+    )
+    trainer.train()
+    trainer.model.save_pretrained(args.adapter_path)
+    tok.save_pretrained(args.adapter_path)
+    print(f"[train_lora: dpo] saved DPO adapter -> {args.adapter_path}", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--data", required=True)
+    ap.add_argument("--data", default="", help="SFT dataset dir (train.jsonl/valid.jsonl)")
     ap.add_argument("--adapter-path", required=True)
     ap.add_argument("--model", default="")
     ap.add_argument("--iters", type=int, default=400)
@@ -218,8 +318,18 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--mask-prompt", action="store_true",
                     help="MLX: mask loss on prompt/non-assistant turns")
+    ap.add_argument("--dpo", action="store_true", help="Run DPO preference tuning via trl.DPOTrainer")
+    ap.add_argument("--dpo-data", default="", help="Path to preference_pairs.jsonl")
+    ap.add_argument("--dpo-beta", type=float, default=0.1)
+    ap.add_argument("--init-adapter", default="", help="Optional starting SFT LoRA adapter for DPO")
     ap.add_argument("--backend", default="", choices=("", "mlx", "cuda_peft", "cpu_peft"))
     args = ap.parse_args()
+
+    if args.dpo:
+        run_dpo(args)
+        return
+    if not args.data:
+        ap.error("--data is required for SFT mode (or pass --dpo --dpo-data <pairs.jsonl>)")
 
     backend = args.backend or detect_training_backend()
     if backend == "mlx":

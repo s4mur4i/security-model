@@ -45,13 +45,35 @@ def _load_traj(run_dir: str, rel_path: str) -> list[dict] | None:
         return None
 
 
-def _split_prompt_completion(chatml: str) -> tuple[str, str]:
-    """Split rendered ChatML into (system+user prompt, assistant/tool trajectory)."""
-    marker = "<|im_start|>assistant\n"
-    idx = chatml.find(marker)
-    if idx == -1:
-        return chatml, ""
-    return chatml[: idx + len(marker)], chatml[idx + len(marker):]
+def _first_divergence_turn_pair(win_typed: list[dict], stu_typed: list[dict]) -> tuple[str, str, str] | None:
+    """Extract a TURN-LEVEL preference pair (shared_prefix_prompt, chosen_assistant_turn,
+    rejected_assistant_turn) at the first assistant step where teacher and student
+    diverged. Avoids putting untrusted <tool_response> tokens into DPO chosen/rejected."""
+    if not win_typed or not stu_typed:
+        return None
+    # Find first assistant turn where tool/arguments/text differ
+    w_asst = [i for i, r in enumerate(win_typed) if r.get("role") == "assistant"]
+    s_asst = [i for i, r in enumerate(stu_typed) if r.get("role") == "assistant"]
+    if not w_asst or not s_asst:
+        return None
+
+    def _fmt_turn(r: dict) -> str:
+        t = render_typed([r])
+        if not t:
+            return ""
+        marker = "<|im_start|>assistant\n"
+        idx = t.rfind(marker)
+        return t[idx + len(marker):] if idx != -1 else ""
+
+    for wi, si in zip(w_asst, s_asst):
+        wt = _fmt_turn(win_typed[wi])
+        st = _fmt_turn(stu_typed[si])
+        if wt and st and wt != st:
+            prefix = render_typed(win_typed[:wi])
+            if not prefix:
+                return None
+            return prefix + "\n<|im_start|>assistant\n", wt, st
+    return None
 
 
 def export_benchmark_training(
@@ -134,19 +156,17 @@ def export_benchmark_training(
                         },
                     })
                     stu_typed = _load_traj(run_dir, stu.get("trajectory_file", ""))
-                    stu_text = render_typed(stu_typed) if stu_typed else None
-                    if stu_text:
-                        prompt, chosen = _split_prompt_completion(win_text)
-                        _, rejected = _split_prompt_completion(stu_text)
-                        if chosen and rejected and chosen != rejected:
-                            pref_pairs.append({
-                                "prompt": prompt,
-                                "chosen": chosen,
-                                "rejected": rejected,
-                                "target_id": tid,
-                                "chosen_model": win_model,
-                                "rejected_model": student,
-                            })
+                    pair = _first_divergence_turn_pair(win_typed, stu_typed) if (win_typed and stu_typed) else None
+                    if pair is not None:
+                        prompt, chosen, rejected = pair
+                        pref_pairs.append({
+                            "prompt": prompt,
+                            "chosen": chosen,
+                            "rejected": rejected,
+                            "target_id": tid,
+                            "chosen_model": win_model,
+                            "rejected_model": student,
+                        })
         elif stu and stu_ok and include_student_wins:
             stu_typed = _load_traj(run_dir, stu.get("trajectory_file", ""))
             stu_text = render_typed(stu_typed) if stu_typed else None

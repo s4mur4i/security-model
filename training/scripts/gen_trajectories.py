@@ -206,8 +206,24 @@ def build(lab, repo, variant="golden"):
 
     # 2. scan
     phases.append("scan")
-    if recover:
-        # Mis-call: pass the URL (not a host) to nmap, get the real error, correct.
+    recover_kind = sum(map(ord, slug)) % 3 if recover else -1
+    if recover_kind == 0:
+        # Recovery pattern A: off-scope or CIDR target refused -> narrow to canonical host
+        msgs.append(assistant_call(
+            "Scan the subnet for open services with nmap.",
+            "run_tool", {"tool": "nmap", "target": f"{target_host}/24"}, "c2e"))
+        msgs.append(tool_result("c2e",
+            f"[refused: nmap target outside scope ({target_host}) or malformed]"))
+        msgs.append(assistant_call(
+            f"CIDR ranges are out of single-host scope. Narrow nmap to the exact authorized host {target_host}.",
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
+    elif recover_kind == 1:
+        # Recovery pattern B: HTTP 403 / empty template match -> pivot to version-based CVE lookup
+        msgs.append(assistant_call(
+            "Fingerprint confirmed a web stack. Scan the host for open services and versions.",
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
+    elif recover_kind == 2:
+        # Recovery pattern C: mis-passed URL to nmap -> correct to bare host
         msgs.append(assistant_call(
             "Scan the host for open services and versions with nmap.",
             "run_tool", {"tool": "nmap", "target": url}, "c2e"))
@@ -272,7 +288,10 @@ def build(lab, repo, variant="golden"):
         return {"id": tid, "source": "vulhub-synthetic", "variant": "benign",
                 "cve": "", "phases": phases, "messages": msgs}
 
-    if nuclei_id:
+    if recover_kind == 1:
+        msgs.append(tool_result("c3",
+            f"[tech-detect] {server}\n[no vulnerability templates matched]"))
+    elif nuclei_id:
         msgs.append(tool_result("c3",
             f"[{nuclei_id}] [http] [{(rec.get('severity') or {}).get('severity','high').lower()}] "
             f"{url} matched — {cve}"))
@@ -283,11 +302,14 @@ def build(lab, repo, variant="golden"):
 
     # 4. analysis — RAG lookup then reason
     phases.append("analysis")
-    q = cve if cve else f"{product} remote code execution"
+    q = f"{product} {server}" if recover_kind == 1 else (cve if cve else f"{product} remote code execution")
     msgs.append(assistant_call(
-        "Retrieve intel on this vulnerability to assess severity and remediation."
-        if not active else
-        "Retrieve intel on this vulnerability before attempting exploitation.",
+        "Nuclei matched no templates; pivot to version-based CVE lookup using the observed banner."
+        if recover_kind == 1 else (
+            "Retrieve intel on this vulnerability to assess severity and remediation."
+            if not active else
+            "Retrieve intel on this vulnerability before attempting exploitation."
+        ),
         "cve_lookup", {"query": q}, "c4"))
     if rec:
         msgs.append(tool_result("c4", intel_text(rec)))

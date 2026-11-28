@@ -9,12 +9,13 @@ tokenizers
 chromadb
 sentence-transformers
 
-# Agent / API
+# Agent / API / TUI
 langchain
 langchain-community
 fastapi
 uvicorn
 pydantic
+textual                # 70/30 split-pane terminal UI (built on Rich)
 
 # Data processing
 requests

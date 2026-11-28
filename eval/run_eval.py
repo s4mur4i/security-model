@@ -78,6 +78,43 @@ def _score(ranks):
             "mrr": round(sum(1 / x for x in found) / n, 3)}
 
 
+# Curated representative knowledge-base retrieval queries (query, required topic tokens)
+KNOWLEDGE_QUERIES = [
+    ("SQL injection authentication bypass union based testing methodology", ("sql", "injection")),
+    ("server side request forgery SSRF cloud metadata 169.254.169.254", ("ssrf", "metadata")),
+    ("JWT JSON Web Token algorithm none signature verification bypass", ("jwt", "none")),
+    ("XML external entity XXE file disclosure prevention", ("xxe", "entity")),
+    ("cross site scripting XSS reflected DOM sanitization", ("xss", "script")),
+    ("insecure direct object reference IDOR broken object level authorization", ("idor", "authorization")),
+    ("local file inclusion LFI path traversal dot dot slash", ("traversal", "file")),
+    ("Linux privilege escalation SUID binary sudo misconfiguration", ("suid", "sudo")),
+    ("Kerberoasting Active Directory service principal name TGS", ("kerberos", "spn")),
+    ("CORS wildcard Access-Control-Allow-Origin credentials misconfiguration", ("cors", "origin")),
+    ("Docker socket container escape privileged mount", ("docker", "container")),
+    ("MITRE ATT&CK T1190 exploit public facing application", ("t1190", "public")),
+]
+
+
+def _eval_knowledge_queries(retriever, k_queries=KNOWLEDGE_QUERIES):
+    """Evaluate semantic vs hybrid top-k keyword-grounded recall on `knowledge`."""
+    sem_ranks, hyb_ranks = [], []
+    for q, must_tokens in k_queries:
+        for rerank, bucket in ((False, sem_ranks), (True, hyb_ranks)):
+            try:
+                res = retriever.search("knowledge", q, k=10, rerank=rerank)
+                docs = res.get("documents", [[]])[0]
+            except Exception:
+                docs = []
+            hit_rank = None
+            for idx, doc in enumerate(docs, 1):
+                low = (doc or "").lower()
+                if any(tok in low for tok in must_tokens):
+                    hit_rank = idx
+                    break
+            bucket.append(hit_rank)
+    return {"semantic": _score(sem_ranks), "hybrid": _score(hyb_ranks)}
+
+
 def eval_retrieval(chroma_dir=CHROMA, fts_db=None, queries=None):
     from dispatch import Retriever
     r = Retriever(chroma_dir, fts_db=fts_db)
@@ -97,7 +134,13 @@ def eval_retrieval(chroma_dir=CHROMA, fts_db=None, queries=None):
     print(f"  {'':10} {'semantic':>10} {'hybrid':>10} {'exact_id':>10}")
     for key in ("recall@1", "recall@5", "recall@10", "mrr"):
         print(f"  {key:10} {ms[key]:>10} {mh[key]:>10} {me[key]:>10}")
-    return {"semantic": ms, "hybrid": mh, "exact_id": me}
+
+    kn = _eval_knowledge_queries(r)
+    print("\n=== Knowledge retrieval eval (methodology / ATT&CK / OWASP) ===")
+    print(f"  {'':10} {'semantic':>10} {'hybrid':>10}")
+    for key in ("recall@1", "recall@5", "recall@10", "mrr"):
+        print(f"  {key:10} {kn['semantic'][key]:>10} {kn['hybrid'][key]:>10}")
+    return {"semantic": ms, "hybrid": mh, "exact_id": me, "knowledge": kn}
 
 
 # --- planning + behavioral eval --------------------------------------------

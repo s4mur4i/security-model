@@ -2,16 +2,17 @@
 
 Local security-focused LLM agent with recon, vuln detection, verification, and self-improvement loop.
 
-**Status — phases 0–10 implemented (macOS Apple Silicon + Windows/Linux CUDA auto-detect):**
+**Status — phases 0–10 + Verified Pentest Pipeline + 70/30 TUI implemented (macOS Apple Silicon + Windows/Linux CUDA auto-detect):**
 environment + Docker image pre-pull (0), data collection (1), per-CVE enrichment (1.5),
 trajectory + dataset generation with `golden`/`safe`/`recover`/`benign` variants (2/3),
-cross-platform LoRA fine-tune (`mlx_lm` on Apple Silicon, PyTorch `peft` on Windows/Linux CUDA)
-producing `pentest-lora-v4` (3), Hybrid RAG with ChromaDB + SQLite FTS5 BM25 RRF + exact CVE-ID
+cross-platform LoRA & DPO fine-tune (`mlx_lm` on Apple Silicon, PyTorch `peft`/`trl` on Windows/Linux CUDA + `merge_and_export.py`)
+producing `pentest-lora-v4` (3), Hybrid RAG with ChromaDB + weighted SQLite FTS5 dual-channel BM25 RRF + exact CVE-ID
 lookup + daily refresh script (4), autonomous agent runtime with scope/safety enforced in code +
-structured HTTP exploit support + SecLists mount (5), pipeline + dual-signal OOB verification +
+host-first tool execution with Docker fallback + stateful HTTP cookies + SecLists mount (5),
+**Verified Pentest Pipeline** (`agent/pipeline.py`: staged recon → grounded candidate extraction → Tier-1 curated detector / Tier-2 code-owned proof-shapes → 5-verdict report) +
+**70% / 30% Split-Pane TUI** (`agent/tui.py` on Textual + Rich with fail-closed Approval Card and ANSI/BiDi sanitizer) +
 hardened Docker sandbox runner (6/7), human + OOB gated self-improving loop with negative restraint
-examples (8), multi-track eval harness with history merging (9), FastAPI serving API + Open WebUI
-compose (10), and an offline `pytest` security regression suite (`tests/`).
+examples and benchmark-to-SFT/DPO export (8), multi-track eval harness (CVE + knowledge retrieval + planning) with history merging (9), FastAPI serving API with resident LLM cache (10), and an offline `pytest` security regression suite (`tests/`).
 
 > **Cross-platform auto-detection:** macOS Apple Silicon (`make phase0` / `source setup.sh`, MLX)
 > continues to work unchanged. On Windows PowerShell, run `.\setup.ps1` and

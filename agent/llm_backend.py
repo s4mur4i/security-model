@@ -124,7 +124,10 @@ class LLMBackend:
 
         class _MarkerStop(StoppingCriteria):
             def __call__(self, input_ids, scores, **kwargs):
-                tail = tok.decode(input_ids[0][prompt_len:], skip_special_tokens=False)
+                # Decode only a bounded tail window (O(1) per token instead of O(N^2));
+                # longest stop marker is </tool_call> (~5-6 tokens), so 32 is ample.
+                start = max(prompt_len, input_ids.shape[1] - 32)
+                tail = tok.decode(input_ids[0][start:], skip_special_tokens=False)
                 return any(m in tail for m in STOP_MARKERS)
 
         gen_kw = {

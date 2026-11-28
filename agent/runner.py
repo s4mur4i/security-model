@@ -58,6 +58,15 @@ def seclists_dir():
 # Core images the runner already drives (pulled by default in Phase 0).
 CORE_IMAGES = [MSF_IMAGE, SQLMAP_IMAGE, "alpine"]
 
+# Docker fallback images for tools that normally run natively on the host
+# (nmap, nuclei, httpx). Used automatically by dispatch.py ONLY when the native
+# binary is not installed on PATH and Docker is available.
+HOST_FALLBACK_IMAGES = {
+    "nmap":   os.environ.get("NMAP_IMAGE", "instrumentisto/nmap"),
+    "nuclei": os.environ.get("NUCLEI_IMAGE", "projectdiscovery/nuclei"),
+    "httpx":  os.environ.get("HTTPX_IMAGE", "projectdiscovery/httpx"),
+}
+
 # Verified Docker images for the recommended toolchain (each manifest-checked as
 # pullable). These are the headless, CLI-automatable tools an agent can drive;
 # Phase 0 pre-pulls them so Phase 5 never blocks on a download. Wiring each as a
@@ -204,6 +213,33 @@ TOOL_SPECS = {
 }
 
 
+def _docker_rewrite_loopback(arg: str) -> str:
+    """On Docker Desktop (Windows/macOS), a container on the default bridge
+    network cannot reach host-bound 127.0.0.1/localhost without translating to
+    host.docker.internal. Preserves custom container networks untouched."""
+    net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
+    if net != "bridge":
+        return arg
+    if arg in ("127.0.0.1", "localhost"):
+        return "host.docker.internal"
+    for prefix in ("http://127.0.0.1", "https://127.0.0.1", "http://localhost", "https://localhost"):
+        if arg.startswith(prefix):
+            return arg.replace("127.0.0.1", "host.docker.internal", 1).replace("localhost", "host.docker.internal", 1)
+    return arg
+
+
+def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> str:
+    """Run nmap/nuclei/httpx inside a hardened ephemeral container when the
+    native host binary is missing. Uses current AGENT_DOCKER_NETWORK env."""
+    image = HOST_FALLBACK_IMAGES.get(name)
+    if not image:
+        return f"[{name}: no Docker fallback image configured]"
+    net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
+    rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
+    return run_in_container(image, rewritten, timeout=timeout, network=net, extra=extra)
+
+
 def run_tool(name, target, timeout=None):
     """Run a TOOL_SPECS tool against an already-validated target. The caller
     (dispatch) is responsible for scope/format validation of `target`."""
@@ -212,8 +248,10 @@ def run_tool(name, target, timeout=None):
         return f"[run_tool: '{name}' is not a callable tool]"
     # scoped tools reach the in-scope target on the lab network; external tools
     # run on the isolated internet network so they can never touch the lab.
-    net = DOCKER_NETWORK if spec["scoped"] else EXT_NETWORK
-    return run_in_container(spec["image"], spec["argv"](target), network=net,
+    net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK) if spec["scoped"] else os.environ.get("AGENT_EXT_NETWORK", EXT_NETWORK)
+    argv = [_docker_rewrite_loopback(a) for a in spec["argv"](target)] if spec["scoped"] else spec["argv"](target)
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else None
+    return run_in_container(spec["image"], argv, network=net, extra=extra,
                             timeout=timeout or spec["timeout"], platform=spec.get("platform"),
                             mount_seclists=bool(spec.get("mount_seclists")))
 

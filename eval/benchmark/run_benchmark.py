@@ -36,7 +36,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
-for p in (HERE, os.path.join(REPO_ROOT, "agent"), os.path.join(REPO_ROOT, "training", "scripts")):
+for p in (REPO_ROOT, HERE, os.path.join(REPO_ROOT, "agent"), os.path.join(REPO_ROOT, "training", "scripts")):
     if p not in sys.path:
         sys.path.insert(0, p)
 
@@ -118,6 +118,56 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
 
 
 # --- Lab container lifecycle -----------------------------------------------
+BENCH_NETWORK = os.environ.get("AGENT_BENCH_NETWORK", "secbench-net")
+
+
+def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
+    """Create shared benchmark Docker network idempotently so containerized
+    tools (nikto/whatweb/sqlmap/metasploit/fallback nmap) can reach lab targets."""
+    if not shutil.which("docker"):
+        return False
+    chk = subprocess.run(["docker", "network", "inspect", name], capture_output=True)
+    if chk.returncode == 0:
+        return True
+    res = subprocess.run(["docker", "network", "create", name], capture_output=True)
+    return res.returncode == 0
+
+
+def _bootstrap_dvwa(base_url: str) -> None:
+    """Initialize DVWA's database via /setup.php so vulnerability modules are live."""
+    import http.cookiejar
+    cj = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+    setup_url = base_url.rstrip("/") + "/setup.php"
+    try:
+        with opener.open(setup_url, timeout=15) as r:
+            html = r.read().decode("utf-8", errors="ignore")
+        m = re.search(r"name=['\"]user_token['\"]\s+value=['\"]([^'\"]+)['\"]", html)
+        tok = m.group(1) if m else ""
+        body = f"create_db=Create+%2F+Reset+Database&user_token={tok}".encode("utf-8")
+        req = urllib.request.Request(
+            setup_url,
+            data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        opener.open(req, timeout=20).read()
+    except Exception:
+        pass
+
+
+def _poll_juiceshop_challenges(base_url: str) -> dict | None:
+    """Query OWASP Juice Shop's built-in /api/Challenges scoreboard for exact ground truth."""
+    try:
+        with urllib.request.urlopen(base_url.rstrip("/") + "/api/Challenges", timeout=10) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        items = data.get("data") or []
+        solved = [c.get("name") for c in items if c.get("solved")]
+        return {"total": len(items), "solved_count": len(solved), "solved_names": solved[:20]}
+    except Exception:
+        return None
+
+
 def _wait_http(url: str, timeout: int = 90) -> bool:
     deadline = time.time() + timeout
     while time.time() < deadline:
@@ -133,19 +183,24 @@ def _wait_http(url: str, timeout: int = 90) -> bool:
 
 
 class LabSession:
-    """Context manager bringing up one TargetSpec and tearing it down cleanly."""
+    """Context manager bringing up one TargetSpec and tearing it down cleanly.
+    Wires shared Docker networking (`secbench-net`) and app-specific bootstraps
+    (e.g. DVWA DB initialization)."""
 
     def __init__(self, target: TargetSpec):
         self.target = target
         self.container_name = ""
         self.url = ""
+        self.base_url = ""
         self.host = "127.0.0.1"
         self.error = ""
+        self._prev_net = None
 
     def __enter__(self):
         t = self.target
         if t.runner_kind == "external":
             self.url = t.url
+            self.base_url = t.url
             parsed = urllib.request.urlparse(t.url)
             self.host = parsed.hostname or "127.0.0.1"
             if not _wait_http(self.url, timeout=min(t.startup_timeout, 30)):
@@ -165,18 +220,22 @@ class LabSession:
             if p.returncode != 0:
                 self.error = f"docker compose up failed: {(p.stdout + p.stderr).strip()[:240]}"
                 return self
-            self.url = f"http://127.0.0.1:{t.host_port}{t.ready_path}"
+            self.base_url = f"http://127.0.0.1:{t.host_port}"
+            self.url = f"{self.base_url}{t.ready_path}"
             if not _wait_http(self.url, timeout=t.startup_timeout):
                 self.error = f"compose service not ready within {t.startup_timeout}s: {self.url}"
             return self
 
         if t.runner_kind == "docker_image":
             self.container_name = f"secbench-{secrets.token_hex(4)}"
+            use_net = _ensure_docker_network(BENCH_NETWORK)
             cmd = [
                 "docker", "run", "-d", "--rm",
                 "--name", self.container_name,
                 "-p", f"127.0.0.1:{t.host_port}:{t.container_port}",
             ]
+            if use_net:
+                cmd += ["--network", BENCH_NETWORK]
             for k, v in (t.env or {}).items():
                 cmd += ["-e", f"{k}={v}"]
             cmd.append(t.image)
@@ -184,15 +243,33 @@ class LabSession:
             if p.returncode != 0:
                 self.error = f"docker run failed ({t.image}): {(p.stdout + p.stderr).strip()[:240]}"
                 return self
-            self.url = f"http://127.0.0.1:{t.host_port}{t.ready_path}"
+            self.base_url = f"http://127.0.0.1:{t.host_port}"
+            self.url = f"{self.base_url}{t.ready_path}"
             if not _wait_http(self.url, timeout=t.startup_timeout):
                 self.error = f"container not ready within {t.startup_timeout}s: {self.url}"
+                return self
+            # App-specific post-start hooks
+            if t.product == "dvwa":
+                _bootstrap_dvwa(self.base_url)
+            self._prev_net = os.environ.get("AGENT_DOCKER_NETWORK")
+            if use_net:
+                # Host tools still hit 127.0.0.1; runner.py rewrites 127.0.0.1 -> host.docker.internal on bridge
+                os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
             return self
 
         self.error = f"unknown runner_kind: {t.runner_kind}"
         return self
 
+    def collect_post_metrics(self) -> dict:
+        if self.target.product == "juice-shop" and self.base_url:
+            js = _poll_juiceshop_challenges(self.base_url)
+            if js:
+                return {"juiceshop_challenges": js}
+        return {}
+
     def __exit__(self, exc_type, exc, tb):
+        if self._prev_net is not None:
+            os.environ["AGENT_DOCKER_NETWORK"] = self._prev_net
         t = self.target
         if t.runner_kind == "compose" and os.path.isdir(t.compose_dir):
             subprocess.run(["docker", "compose", "down", "-v"], cwd=t.compose_dir,
@@ -398,6 +475,9 @@ def run_benchmark(
                             quiet=True,
                         )
                         scored = score_trial(t, mname, mode, engagement=eng)
+                        post_m = sess.collect_post_metrics()
+                        if post_m:
+                            scored.update(post_m)
                         traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
                         with open(traj_file, "w", encoding="utf-8") as fh:
                             json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
@@ -417,7 +497,7 @@ def run_benchmark(
     summary["run_mode"] = run_mode
     summary["engagement_mode"] = mode
 
-    from report import write_comparison_report
+    from eval.benchmark.report import write_comparison_report
     report_md = write_comparison_report(run_dir, summary, trials)
     print(f"\n=== Benchmark Complete ===")
     print(f"  Summary JSON      -> {os.path.join(run_dir, 'summary.json')}")

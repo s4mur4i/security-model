@@ -46,6 +46,8 @@ app = FastAPI(
 )
 
 _RETRIEVER: Optional[Retriever] = None
+_LLM_CACHE: dict[tuple[str, bool], Any] = {}
+_LLM_LOCK = threading.Lock()
 _JOBS: dict[str, dict[str, Any]] = {}
 _JOBS_LOCK = threading.Lock()
 
@@ -55,6 +57,19 @@ def get_retriever() -> Retriever:
     if _RETRIEVER is None:
         _RETRIEVER = Retriever(CHROMA_DIR, fts_db=FTS_DB)
     return _RETRIEVER
+
+
+def get_cached_llm(backend: Optional[str], use_adapter: bool):
+    """Reuse a resident LLM handle across /agent/scan jobs instead of reloading
+    the base model + adapter weights per request."""
+    import loop
+    from platform_env import detect_inference_backend
+    key = (backend or detect_inference_backend(), bool(use_adapter))
+    with _LLM_LOCK:
+        if key not in _LLM_CACHE:
+            llm, _ = loop.load_model(use_adapter=key[1], backend=key[0])
+            _LLM_CACHE[key] = llm
+        return _LLM_CACHE[key]
 
 
 def _current_adapter_name() -> str:
@@ -99,7 +114,8 @@ class ScanRequest(BaseModel):
     mode: str = Field(default="safe", pattern="^(safe|active)$")
     max_steps: int = Field(default=12, ge=1, le=30)
     use_adapter: bool = True
-    backend: Optional[str] = Field(default=None, pattern="^(mlx|transformers|ollama)$")
+    pipeline: bool = False
+    backend: Optional[str] = Field(default=None, pattern="^(mlx|transformers|ollama|openai_compat)$")
 
 
 class DecisionRequest(BaseModel):
@@ -145,17 +161,34 @@ def _run_scan_worker(job_id: str, host: str, url: str, req: ScanRequest):
         _JOBS[job_id]["status"] = "running"
         _JOBS[job_id]["started_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     try:
-        import loop
-        loop.run(
-            host,
-            url,
-            mode=req.mode,
-            max_steps=req.max_steps,
-            use_adapter=req.use_adapter,
-            backend=req.backend,
-        )
+        llm = get_cached_llm(req.backend, req.use_adapter)
+        if req.pipeline:
+            import pipeline as PL
+            rep = PL.run_pipeline(
+                host, url, mode=req.mode, llm=llm, persist=True,
+            )
+            payload = {"report": rep, "stop_reason": "pipeline_complete"}
+        else:
+            import loop
+            res = loop.run_engagement(
+                host,
+                url,
+                mode=req.mode,
+                max_steps=req.max_steps,
+                use_adapter=req.use_adapter,
+                backend=req.backend,
+                llm=llm,
+                quiet=True,
+            )
+            payload = {
+                "report": res.get("report"),
+                "stop_reason": res.get("stop_reason"),
+                "steps": res.get("steps"),
+                "elapsed_sec": res.get("elapsed_sec"),
+            }
         with _JOBS_LOCK:
             _JOBS[job_id]["status"] = "completed"
+            _JOBS[job_id].update(payload)
             _JOBS[job_id]["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     except Exception as e:
         with _JOBS_LOCK:

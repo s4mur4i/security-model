@@ -41,7 +41,15 @@ FTS_DB = os.path.join(REPO_ROOT, "data/processed/rag/fts.sqlite")
 # `python -I` strips the script's own dir from sys.path; re-add it so the lazy
 # `import runner` works whether dispatch is run standalone or imported by loop.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
 from platform_env import detect_torch_device, which_outside_venv  # noqa: E402
+
+
+def _agent_runner():
+    """Always load `agent/runner.py`, even if another `runner` module is on sys.path."""
+    from agent import runner as _ar
+    return _ar
 
 # --------------------------------------------------------------------------
 # Strict target canonicalization. The SAME function feeds the scope gate and
@@ -125,8 +133,10 @@ def _rerank(query, res, k, w_sem=0.6, w_lex=0.4):
             "distances": [[dists[i] for i in order]]}
 
 
-def _rrf_fuse(dense_res, fts_rows, k, rrf_k=60):
-    """Reciprocal Rank Fusion over Chroma dense hits + SQLite FTS5 BM25 hits."""
+def _rrf_fuse(dense_res, fts_rows, k, rrf_k=30, w_fts=0.68, w_dense=0.32):
+    """Weighted Reciprocal Rank Fusion over Chroma dense hits + SQLite FTS5 BM25 hits.
+    FTS5 carries higher weight (0.68 vs 0.32) so exact product/version lexical
+    matches aren't dragged down by a small general-purpose dense embedder."""
     scores = {}
     payload = {}
 
@@ -136,11 +146,11 @@ def _rrf_fuse(dense_res, fts_rows, k, rrf_k=60):
         d_metas = dense_res["metadatas"][0]
         d_dists = dense_res["distances"][0]
         for rank, cid in enumerate(d_ids, 1):
-            scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+            scores[cid] = scores.get(cid, 0.0) + w_dense / (rrf_k + rank)
             payload[cid] = (d_docs[rank - 1], d_metas[rank - 1] or {}, d_dists[rank - 1])
 
     for rank, (cid, doc, meta) in enumerate(fts_rows, 1):
-        scores[cid] = scores.get(cid, 0.0) + 1.0 / (rrf_k + rank)
+        scores[cid] = scores.get(cid, 0.0) + w_fts / (rrf_k + rank)
         if cid not in payload:
             payload[cid] = (doc, meta or {}, 1.0)
 
@@ -153,19 +163,34 @@ def _rrf_fuse(dense_res, fts_rows, k, rrf_k=60):
     }
 
 
-def _fts_query_str(query: str) -> str:
-    """Turn free text into a safe FTS5 OR query (quoting tokens with dots/hyphens)."""
+_FTS_STOPWORDS = frozenset({
+    "and", "or", "not", "near", "the", "for", "with", "from", "that", "this",
+    "via", "into", "when", "can", "may", "are", "was", "were", "has", "have",
+    "been", "allow", "allows", "remote", "attacker", "attackers", "vulnerability",
+    "issue", "flaw", "bug", "discovered", "found", "before", "after", "through",
+    "using", "used", "could", "would", "which", "their", "there", "these", "those",
+    "an", "in", "on", "of", "to", "by", "as", "at", "is", "it", "be",
+})
+
+
+def _fts_tokens(query: str) -> list[str]:
+    """Extract deduplicated, stopword-stripped tokens for FTS5 queries."""
     toks = []
     seen = set()
     for t in _FTS_TOKEN_RE.findall(query or ""):
         tl = t.lower()
-        if tl in seen or tl in ("and", "or", "not", "near"):
+        if tl in seen or tl in _FTS_STOPWORDS:
             continue
         seen.add(tl)
         toks.append('"' + t.replace('"', "") + '"')
         if len(toks) >= 16:
             break
-    return " OR ".join(toks)
+    return toks
+
+
+def _fts_query_str(query: str) -> str:
+    """Turn free text into a stopword-stripped FTS5 OR query."""
+    return " OR ".join(_fts_tokens(query))
 
 
 class Retriever:
@@ -209,15 +234,19 @@ class Retriever:
         return None
 
     def _fts_search(self, collection, query, limit=40, where=None):
+        """Dual-channel FTS5 BM25: runs a high-precision AND query over the top
+        distinctive tokens first, then backfills with a stopword-stripped OR
+        query so both exact product+vuln matches and alias queries score well."""
         conn = self._ensure_fts()
         if conn is None or collection not in ("cve", "knowledge"):
             return []
-        qstr = _fts_query_str(query)
-        if not qstr:
+        toks = _fts_tokens(query)
+        if not toks:
             return []
         tbl = f"{collection}_fts"
         meta_tbl = f"{collection}_meta"
-        try:
+
+        def _exec_q(qstr: str, lim: int):
             sql = (f"SELECT f.id, f.text, m.meta_json FROM {tbl} f "
                    f"LEFT JOIN {meta_tbl} m ON f.id = m.id "
                    f"WHERE {tbl} MATCH ? ")
@@ -225,11 +254,30 @@ class Retriever:
             if where and where.get("kev") is True:
                 sql += "AND m.kev = 1 "
             sql += "ORDER BY bm25(" + tbl + ") LIMIT ?"
-            params.append(limit)
-            rows = []
+            params.append(lim)
+            out = []
             for cid, doc, mjson in conn.execute(sql, params):
-                meta = json.loads(mjson) if mjson else {}
-                rows.append((cid, doc, meta))
+                out.append((cid, doc, json.loads(mjson) if mjson else {}))
+            return out
+
+        rows = []
+        seen = set()
+        try:
+            # High-precision AND over top 2-4 distinctive terms (when multi-term)
+            if len(toks) >= 2:
+                and_q = " AND ".join(toks[:min(4, len(toks))])
+                for row in _exec_q(and_q, min(limit, 20)):
+                    if row[0] not in seen:
+                        seen.add(row[0])
+                        rows.append(row)
+            # Recall backfill with stopword-stripped OR
+            if len(rows) < limit:
+                for row in _exec_q(" OR ".join(toks), limit):
+                    if row[0] not in seen:
+                        seen.add(row[0])
+                        rows.append(row)
+                        if len(rows) >= limit:
+                            break
             return rows
         except Exception:
             return []
@@ -293,7 +341,10 @@ class Retriever:
                 include=["documents", "metadatas", "distances"])
 
         if rerank and fts_rows:
-            merged = _rrf_fuse(dense_res, fts_rows, k=k)
+            if collection == "knowledge":
+                merged = _rrf_fuse(dense_res, fts_rows, k=k, w_dense=0.65, w_fts=0.35)
+            else:
+                merged = _rrf_fuse(dense_res, fts_rows, k=k, w_dense=0.32, w_fts=0.68)
         elif dense_res is not None:
             merged = _rerank(query, dense_res, k) if (rerank and dense_res["ids"][0]) else dense_res
         elif exact_rows:
@@ -333,11 +384,15 @@ class AgentContext:
     report_path: str = ""                 # findings jsonl sink (write_report)
     retriever: Retriever = None
     sessions: dict = field(default_factory=dict)   # post-exploit shells by id
+    cookie_jar: object = None                      # persistent CookieJar for stateful HTTP flows
     timeout: int = 120
 
     def __post_init__(self):
         if self.retriever is None:
             self.retriever = Retriever(self.chroma_dir)
+        if self.cookie_jar is None:
+            import http.cookiejar
+            self.cookie_jar = http.cookiejar.CookieJar()
 
     def register_session(self, sid: str, container_ref: str):
         """Record an active post-exploitation container session."""
@@ -441,27 +496,68 @@ def _fmt_hits(res, kind):
                                     ("nuclei", m.get("has_detection"))) if on]
             head = f"{cid} (cvss={m.get('cvss')} {m.get('severity')}" \
                    f"{', ' + ','.join(tags) if tags else ''})"
-        snippet = " ".join(docs[i].split())[:260]
+        snippet = " ".join(docs[i].split())[:650]
         lines.append(f"{i+1}. {head}\n   {snippet}")
     return "\n".join(lines)
 
 
-# Host-run tools (execute on the Mac host, not a container). Each: input kind,
-# scoped flag, and an argv builder taking the validated target. Fixed configs —
-# the model supplies only the target, so there are no model-controlled flags.
+# Host-run tools (prefer native host binary first, fall back to Docker container
+# automatically when missing on PATH and Docker is available). Fixed configs —
+# the model supplies only the validated target, so there are no model-controlled flags.
 def _httpx_argv(url):
-    tool = _recon_httpx_path()
-    if tool and tool.endswith("curl"):
-        return [tool, "-sI", "-m", "15", url]
+    tool = which_outside_venv("httpx")
     if tool:
         return [tool, "-u", url, "-title", "-tech-detect", "-status-code", "-silent"]
+    curl = shutil.which("curl")
+    if curl:
+        return [curl, "-sI", "-m", "15", url]
     return None
 
 
+def _host_or_docker(name: str, host_argv: list[str] | None, docker_args: list[str], timeout: int) -> str:
+    """Prefer running natively on the host; fall back to Docker container only if
+    the native binary is unavailable on PATH."""
+    if host_argv and shutil.which(host_argv[0]):
+        return _sh(host_argv, timeout=timeout)
+    runner = _agent_runner()
+    if runner.docker_available():
+        return runner.run_host_fallback(name, docker_args, timeout=timeout)
+    missing_bin = host_argv[0] if host_argv else name
+    return f"[tool not installed: {missing_bin} (and Docker unavailable for fallback)]"
+
+
+_SAFE_TEMPLATE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def run_nuclei_template(url: str, template_id: str, ctx: AgentContext, timeout: int = 120) -> str:
+    """Scope-forced single-template nuclei execution for Tier-1 curated detection.
+    Prefers native host `nuclei`, falls back to Docker `projectdiscovery/nuclei`."""
+    scoped = ctx.scope_url(url)
+    if scoped is None:
+        return f"[refused: nuclei target outside scope ({ctx.target_host}) or malformed]"
+    tid = (template_id or "").strip()
+    if not _SAFE_TEMPLATE_RE.match(tid):
+        return f"[refused: invalid nuclei template id '{template_id}']"
+    args = ["-u", scoped, "-id", tid, "-silent"]
+    return _host_or_docker("nuclei", ["nuclei"] + args, args, timeout=timeout)
+
+
 HOST_TOOLS = {
-    "httpx":  {"input": "url",  "scoped": True, "argv": _httpx_argv, "timeout": 30},
-    "nmap":   {"input": "host", "scoped": True, "argv": lambda t: ["nmap", "-sV", "-Pn", "-F", t], "timeout": 300},
-    "nuclei": {"input": "url",  "scoped": True, "argv": lambda t: ["nuclei", "-u", t, "-silent"], "timeout": 300},
+    "httpx":  {
+        "input": "url", "scoped": True, "timeout": 30,
+        "argv": _httpx_argv,
+        "docker_args": lambda t: ["-u", t, "-title", "-tech-detect", "-status-code", "-silent"],
+    },
+    "nmap":   {
+        "input": "host", "scoped": True, "timeout": 300,
+        "argv": lambda t: ["nmap", "-sV", "-Pn", "-F", t],
+        "docker_args": lambda t: ["-sV", "-Pn", "-F", t],
+    },
+    "nuclei": {
+        "input": "url", "scoped": True, "timeout": 300,
+        "argv": lambda t: ["nuclei", "-u", t, "-silent"],
+        "docker_args": lambda t: ["-u", t, "-silent"],
+    },
 }
 
 
@@ -497,7 +593,9 @@ def _exec_http_spec(spec: dict, ctx: AgentContext) -> str:
         data = body.encode("utf-8", errors="ignore") if isinstance(body, str) else json.dumps(body).encode("utf-8")
         if len(data) > 65536:
             return "[refused: HTTP exploit body exceeds 64KB limit]"
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(
+        _NoRedirect, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
+    )
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with opener.open(req, timeout=min(ctx.timeout, 60)) as resp:
@@ -551,7 +649,7 @@ def h_run_exploit(args, ctx):
         return _sh(["curl", "-s", "--max-redirs", "0", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
 
     if method == "sqlmap":
-        import runner
+        runner = _agent_runner()
         # Only the target URL is taken from the model, and only when it resolves
         # to the scoped host. sqlmap then runs a FIXED safe profile — no
         # model-supplied flags reach it (no target-selector or exec flags).
@@ -562,7 +660,7 @@ def h_run_exploit(args, ctx):
         return runner.sqlmap(url, timeout=max(ctx.timeout, 600))
 
     if method == "metasploit":
-        import runner
+        runner = _agent_runner()
         m = re.search(r"\buse\s+(\S+)", payload)
         module = (m.group(1) if m else payload.split()[0] if payload.split() else "")
         try:
@@ -593,7 +691,7 @@ def h_run_command(args, ctx):
     # ctx.sessions[sid] is the container id/name of the compromised host. Running
     # a shell there is the intended post-exploit action (operator already owns
     # the box); it is still gated by active mode + a known session.
-    import runner
+    runner = _agent_runner()
     return runner.exec_in_session(ctx.sessions[sid], ["sh", "-c", cmd])
 
 
@@ -666,11 +764,12 @@ def _validate_ext(kind, value):
 
 def h_run_tool(args, ctx):
     """The single recon/scan/enum surface. Host tools (httpx/nmap/nuclei) run on
-    the Mac host; the rest run in containers (runner.TOOL_SPECS). Scoped tools
-    hit the in-scope host and run in any mode; external tools reach beyond it and
-    require active mode. Every tool runs a FIXED config — the model supplies only
-    the validated target, so there are no model-controlled flags."""
-    import runner
+    the host first (Docker fallback when missing); the rest run in containers
+    (runner.TOOL_SPECS). Scoped tools hit the in-scope host and run in any mode;
+    external tools reach beyond it and require active mode. Every tool runs a
+    FIXED config — the model supplies only the validated target, so there are no
+    model-controlled flags."""
+    runner = _agent_runner()
     name = (args.get("tool") or "").strip()
     host_spec = HOST_TOOLS.get(name)
     spec = host_spec or runner.TOOL_SPECS.get(name)
@@ -698,9 +797,8 @@ def h_run_tool(args, ctx):
             return f"[refused: invalid {ik} '{target}' for {name}]"
     if host_spec:
         argv = host_spec["argv"](tgt)
-        if argv is None:
-            return f"[{name}: tool not available on host]"
-        return _sh(argv, timeout=host_spec["timeout"])
+        dargs = host_spec["docker_args"](tgt)
+        return _host_or_docker(name, argv, dargs, timeout=host_spec["timeout"])
     return runner.run_tool(name, tgt)
 
 

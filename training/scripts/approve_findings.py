@@ -26,6 +26,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 FEEDBACK = os.path.join(REPO, "feedback")
 NEEDS_REVIEW = os.path.join(FEEDBACK, "needs_review", "findings.jsonl")
 CONFIRMED = os.path.join(FEEDBACK, "confirmed", "findings.jsonl")
+REFUTED_DIR = os.path.join(FEEDBACK, "refuted")
 DECISIONS = os.path.join(FEEDBACK, "decisions.jsonl")
 
 

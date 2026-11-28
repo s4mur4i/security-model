@@ -19,6 +19,7 @@ Usage:
 In-chat commands:
   /target <host>     set the single in-scope host (enables recon/exploit tools)
   /mode safe|active  safe = no exploitation (default), active = allow it
+  /scan [url]        run the staged Verified Pentest Pipeline against current target
   /reset             forget the conversation (keeps the loaded model)
   /tools             list the tools the agent can call
   /help              show commands
@@ -28,6 +29,13 @@ import argparse
 import os
 import re
 import sys
+
+# Ensure Windows PowerShell cp1252 terminals don't raise UnicodeEncodeError on TUI icons
+if hasattr(sys.stdout, "reconfigure"):
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -42,6 +50,7 @@ except Exception:
 from dispatch import AgentContext, canonical_host, dispatch           # noqa: E402
 from llm_backend import default_model_name                            # noqa: E402
 from platform_env import detect_inference_backend                     # noqa: E402
+from sanitize import sanitize_untrusted                               # noqa: E402
 from loop import (                                                    # noqa: E402
     load_model, render_prompt, generate_turn, parse_tool_call,
 )
@@ -97,9 +106,7 @@ def tool_names():
 # response can't inject ANSI/OSC terminal escape sequences. Keep \n (the preview
 # re-indents on it) and \t; everything below space (and DEL) goes.
 def _safe_tty(s):
-    # Keep \n (preview re-indents on it) and \t; drop C0 controls (<0x20),
-    # DEL, and the C1 range (0x7f–0x9f) which some terminals treat as CSI/OSC.
-    return "".join(ch for ch in (s or "") if ch in "\n\t" or (" " <= ch < "\x7f") or ch > "\x9f")
+    return sanitize_untrusted(s)
 
 
 def _tool_label(name, args):
@@ -206,7 +213,7 @@ def banner(ctx, backend, model, adapter):
     print(dim("  /help for commands, /exit to quit\n"))
 
 
-def handle_command(line, ctx):
+def handle_command(line, ctx, llm=None):
     """Return True if `line` was a command (handled), else False."""
     parts = line.strip().split()
     cmd = parts[0].lower()
@@ -237,6 +244,19 @@ def handle_command(line, ctx):
         else:
             print(red("  usage: /mode safe|active"))
         return True
+    if cmd == "/scan":
+        if not ctx.target_host:
+            print(red("  set a target first: /target <host>"))
+            return True
+        import pipeline as PL
+        import report as R
+        scan_url = arg or f"http://{ctx.target_host}"
+        print(cyan(f"  running verified pentest pipeline against {scan_url} (mode={ctx.mode})…"), flush=True)
+        rep = PL.run_pipeline(ctx.target_host, scan_url, mode=ctx.mode, llm=llm, persist=True)
+        print(_safe_tty(R.render_markdown(rep)), flush=True)
+        if rep.get("_report_path"):
+            print(dim(f"  report -> {rep['_report_path']}"), flush=True)
+        return True
     if cmd == "/reset":
         return "reset"
     if cmd.startswith("/"):
@@ -252,6 +272,8 @@ def main():
     ap.add_argument("--base", action="store_true", help="no LoRA adapter (base model)")
     ap.add_argument("--backend", default=None,
                     help="mlx|transformers|ollama|openai_compat (default: auto-detect)")
+    ap.add_argument("--no-tui", action="store_true",
+                    help="use plain line-oriented CLI instead of 70/30 split-pane Textual TUI")
     args = ap.parse_args()
 
     host = ""
@@ -270,6 +292,17 @@ def main():
 
     ctx = AgentContext(target_host=host, mode=args.mode,
                        report_path=os.path.join(REPO_ROOT, "feedback/findings.jsonl"))
+
+    # Launch the 70/30 split-pane Textual TUI by default on interactive TTYs when installed
+    if not args.no_tui and sys.stdout.isatty():
+        try:
+            import tui as _tui
+            if _tui.has_textual():
+                _tui.run_tui(llm, ctx, backend, model_name, use_adapter)
+                return
+        except Exception as e:
+            print(yellow(f"  [falling back to plain CLI: {e}]"), flush=True)
+
     banner(ctx, backend, model_name, use_adapter)
 
     messages = []
@@ -288,7 +321,7 @@ def main():
             line = "/target " + m.group(1)
         if line.startswith("/"):
             try:
-                r = handle_command(line, ctx)
+                r = handle_command(line, ctx, llm=llm)
             except EOFError:
                 print(dim("  bye"))
                 break

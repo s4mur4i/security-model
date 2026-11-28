@@ -5,14 +5,13 @@ import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "agent"))
-sys.path.insert(0, os.path.join(REPO, "verification", "sandbox"))
 
 import dispatch
 import loop
-import runner
+from agent import runner
 import verify
-import runner as _  # noqa: F401
 from verification.sandbox import runner as sandbox_runner
 
 

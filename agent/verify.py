@@ -29,6 +29,121 @@ import urllib.parse
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FEEDBACK = os.path.join(REPO, "feedback")
 
+# Outcome-based 5-verdict vocabulary for the Verified Pentest Pipeline.
+# Existing classify_finding/generate_report remain intact for loop.py back-compat.
+CONFIRMED_HARD = "confirmed_hard"
+CONFIRMED_OBSERVED = "confirmed_observed"
+REFUTED = "refuted"
+INCONCLUSIVE = "inconclusive"
+SKIPPED = "skipped"
+
+PIPELINE_VERDICTS = frozenset({
+    CONFIRMED_HARD,
+    CONFIRMED_OBSERVED,
+    REFUTED,
+    INCONCLUSIVE,
+    SKIPPED,
+})
+
+_TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def classify_from_proof(kind: str, proof: dict | None) -> tuple[str, str]:
+    """Map a captured proof dict ({signal, artifact, reason}) to one of the five
+    pipeline verdicts. Never reads model-authored text."""
+    if not isinstance(proof, dict):
+        return INCONCLUSIVE, "no proof attempt returned"
+    sig = proof.get("signal")
+    reason = _clean(proof.get("reason") or "", 160)
+    if sig == "hard":
+        return CONFIRMED_HARD, reason or "execution-only out-of-band proof confirmed"
+    if sig == "observed":
+        return CONFIRMED_OBSERVED, reason or "observation-only proof confirmed"
+    if sig == "absent":
+        return REFUTED, reason or "tested cleanly; vulnerability signal absent"
+    return INCONCLUSIVE, reason or "verification could not complete"
+
+
+def curated_detector(cand, ctx, dispatch_fn=None) -> dict | None:
+    """Tier-1 curated detector (nuclei single-template check).
+
+    Only fires when the candidate carries an explicit curated template id
+    (from RAG `has_detection` / `nuclei_templates` or nuclei recon). Returns
+    None when no curated template applies or when the detector errors so the
+    caller falls through to Tier-2 proof-shapes instead of falsely refuting.
+    """
+    enr = getattr(cand, "enrichment", None) or {}
+    tids = []
+    if enr.get("template_id"):
+        tids.append(str(enr["template_id"]))
+    for t in enr.get("nuclei_templates") or []:
+        if str(t) not in tids:
+            tids.append(str(t))
+    if not tids and enr.get("has_detection") and getattr(cand, "cve", ""):
+        tids.append(str(cand.cve))
+    # Filter to safe allowlisted template IDs
+    tids = [t for t in tids if _TEMPLATE_ID_RE.match(t)]
+    if not tids:
+        return None
+
+    template_id = tids[0]
+    raw_url = enr.get("url") or (
+        f"https://{cand.target}:{cand.port}" if getattr(cand, "port", None) in (443, 8443)
+        else f"http://{cand.target}" + (f":{cand.port}" if getattr(cand, "port", None) else "")
+    )
+    scoped = ctx.scope_url(raw_url)
+    if scoped is None:
+        return None
+
+    if dispatch_fn is not None:
+        res = dispatch_fn("run_tool", {"tool": "nuclei", "target": scoped, "template_id": template_id}, ctx)
+    else:
+        import dispatch as _disp
+        res = _disp.run_nuclei_template(scoped, template_id, ctx)
+
+    txt = (res or "").strip()
+    if not txt:
+        return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} clean (no match)"}
+    low = txt.lower()
+    # Tool failure / missing template -> fall through (never falsely refute!)
+    if any(low.startswith(p) for p in ("[refused", "[timeout", "[tool not", "[docker not", "[no templates", "[unknown")):
+        return None
+    if low.startswith("[exit 0, no output]"):
+        return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} clean (no match)"}
+    if low.startswith("[exit "):
+        return None
+
+    # Confirm the hit line actually matches this template_id or CVE (no misattribution!)
+    match_tokens = [template_id.lower()]
+    if getattr(cand, "cve", ""):
+        match_tokens.append(cand.cve.lower())
+    for line in txt.splitlines():
+        ll = line.lower()
+        if any(f"[{tok}]" in ll or tok in ll for tok in match_tokens):
+            return {
+                "signal": "observed",
+                "artifact": _clean(line, 300),
+                "reason": f"curated detector hit ({template_id})",
+            }
+    return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} did not match"}
+
+
+def verify_candidate(cand, ctx, params=None, dispatch_fn=None, fetch=None, oob=None, handshake_fn=None):
+    """Per-candidate verification: Tier-1 curated detector -> Tier-2 proof-shape.
+    Mutates and returns `cand` with verdict, proof_artifact, and verdict_reason."""
+    import proof_shapes as PS
+
+    proof = curated_detector(cand, ctx, dispatch_fn=dispatch_fn)
+    if proof is None:
+        proof = PS.run_proof_shape(
+            cand, ctx, params=params, fetch=fetch, oob=oob, handshake_fn=handshake_fn
+        )
+    verdict, reason = classify_from_proof(cand.kind, proof)
+    cand.verdict = verdict
+    cand.proof_artifact = _clean((proof or {}).get("artifact", ""), 500)
+    cand.verdict_reason = reason
+    return cand
+
 def _clean(s, cap=400):
     """Collapse to a single safe line: drop control chars + newlines and the
     markdown-structural characters an attacker-influenced string could use to

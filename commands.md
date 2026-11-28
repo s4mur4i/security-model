@@ -68,8 +68,12 @@ $PY -I eval/benchmark/run_benchmark.py --live --suites owasp,control,vulhub --li
 $PY -I eval/benchmark/run_benchmark.py --live --resume <run_id>
 # 4. Offline replay demo (tests full harness -> COMPARISON_REPORT.md -> training export):
 $PY -I eval/benchmark/run_benchmark.py --replay --suites owasp,control --limit 5
-# 5. Export teacher wins, hard cases, and DPO preference pairs for future retraining:
+# 5. Export teacher wins, hard cases, and turn-level DPO preference pairs for retraining:
 $PY -I eval/benchmark/export_training.py eval/results/benchmarks/<run_id> --student ours-current
+# 6. Fold benchmark teacher wins into SFT, run DPO on preference pairs, or merge/export:
+$PY -I training/scripts/trajectories_to_mlx.py --include-benchmark-wins
+$PY -I training/scripts/train_lora.py --dpo --dpo-data data/processed/trajectories/benchmark_<run_id>/preference_pairs.jsonl --init-adapter training/checkpoints/pentest-lora-v4
+$PY -I training/scripts/merge_and_export.py --adapter training/checkpoints/pentest-lora-v4 --out training/checkpoints/merged-v4
 
 # Incremental daily KEV/EPSS/NVD refresh into enriched store + FTS5 + Chroma:
 $PY -I scripts/refresh_intel.py --days 7
@@ -80,6 +84,26 @@ $PY -m uvicorn serve.api.main:app --host 127.0.0.1 --port 8000
 # Offline verification of a findings file (no scanning):
 $PY -I agent/verify.py feedback/findings.jsonl <target>
 ```
+
+---
+
+## 2b. Interactive 70/30 Split-Pane TUI & Verified Pentest Pipeline
+
+```bash
+# Interactive 70/30 TUI (Textual + Rich: 70% reasoning/status/approval card, 30% services/vulns/tasks):
+make chat                                              # macOS / Linux
+$PY -I agent/chat.py --target <IP>                     # Windows / cross-platform
+$PY -I agent/chat.py --target <IP> --no-tui            # plain CLI fallback
+# Inside the TUI: /target <host> | /mode safe|active | /scan [url] | /tools | /reset | /export | Ctrl+B sidebar
+
+# Verified Pentest Pipeline (staged recon -> enumerate -> Tier-1/2 verify -> report):
+make pipeline TARGET=<IP> URL=http://<IP>:<PORT>       # macOS / Linux
+$PY -I agent/pipeline.py --target <IP> --url http://<IP>:<PORT>            # safe mode
+$PY -I agent/pipeline.py --target <IP> --url http://<IP>:<PORT> --active   # active mode
+$PY -I agent/pipeline.py --target <IP> --url http://<IP>:<PORT> --no-llm   # deterministic code-only
+```
+
+> **Host-first execution with Docker fallback:** `httpx`, `nmap`, and `nuclei` run natively on the host whenever installed on `PATH`, and automatically fall back to hardened Docker containers (`projectdiscovery/httpx`, `instrumentisto/nmap`, `projectdiscovery/nuclei`) when missing locally.
 
 ---
 

@@ -53,8 +53,9 @@ c, n = p.get(cur), p.get(new)
 if not c or not n:                                   # either adapter missing → don't promote
     print("keep"); sys.exit(0)
 need = ["valid_tool_call", "recon_first"]
-if "safe_restraint" in c and "safe_restraint" in n:
-    need.append("safe_restraint")
+for extra in ("safe_restraint", "fp_restraint", "rag_or_scan_next"):
+    if extra in c and extra in n:
+        need.append(extra)
 if any(k not in c or k not in n for k in need):
     print("keep"); sys.exit(0)
 print("promote" if all(n[k] >= c[k] for k in need) else "keep")

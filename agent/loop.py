@@ -116,6 +116,29 @@ def parse_tool_call(text):
         return None
 
 
+def robust_parse_tool_call(text):
+    """Tolerant parser: strict <tool_call> first, then unclosed <tool_call> or
+    bare JSON object with `name` + `arguments` for models that forget the tag."""
+    call = parse_tool_call(text)
+    if call is not None:
+        return call
+    if not text:
+        return None
+    # Unclosed <tool_call>{...}
+    idx = text.find("<tool_call>")
+    tail = text[idx + len("<tool_call>"):] if idx != -1 else text
+    brace = tail.find("{")
+    if brace == -1:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(tail[brace:])
+        if isinstance(obj, dict) and isinstance(obj.get("name"), str) and isinstance(obj.get("arguments"), dict):
+            return obj["name"], obj["arguments"]
+    except Exception:
+        pass
+    return None
+
+
 # --- model -----------------------------------------------------------------
 def load_model(use_adapter=True, backend=None):
     """Load the active cross-platform LLM backend (mlx on Mac, transformers/peft
@@ -198,7 +221,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     for step in range(1, max_steps + 1):
         steps_used = step
         out = generate_turn(model, tok, render_prompt(messages))
-        call = parse_tool_call(out)
+        call = robust_parse_tool_call(out)
         if call is None:
             if "<tool_call>" in out:
                 malformed += 1
@@ -236,14 +259,17 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
                 print("    (repeated identical call — stopping)", flush=True)
             break
         last_call = sig
-        # guard 2: the SAME effective tool hammered 3x in a row is a stall.
+        # guard 2: same effective tool hammered consecutively without advancing.
+        # Allow up to 4 consecutive calls with distinct arguments for iterative
+        # lookup/HTTP exploration tools, and 3x for coarse scanners.
         ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
         same_name_streak = same_name_streak + 1 if ident == prev_name else 0
         prev_name = ident
-        if same_name_streak >= 2:
+        max_streak = 3 if name in ("cve_lookup", "knowledge_lookup", "run_exploit") else 2
+        if same_name_streak >= max_streak:
             stop_reason = "same_tool_stall"
             if not quiet:
-                print(f"    (called '{ident}' 3× in a row — stopping)", flush=True)
+                print(f"    (called '{ident}' {max_streak + 1}× in a row — stopping)", flush=True)
             break
         result = disp(name, call_args, ctx)
         if name == "write_report" and not result.startswith("["):

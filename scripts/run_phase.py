@@ -199,8 +199,8 @@ def exec_phase(phase: str) -> int:
 
     if phase == "phase6":
         py = venv_python(REPO_ROOT)
-        code = f"import sys; sys.path.insert(0, r'{os.path.join(REPO_ROOT, 'agent')}'); import loop, verify, dispatch; print('pipeline modules OK')"
-        return subprocess.run([py, "-I", "-c", code], cwd=REPO_ROOT).returncode
+        code = f"import sys; sys.path.insert(0, r'{os.path.join(REPO_ROOT, 'agent')}'); import loop, verify, dispatch, candidates, proof_shapes, report, pipeline; print('pipeline modules OK')"
+        return subprocess.run([py, "-X", "utf8", "-I", "-c", code], cwd=REPO_ROOT).returncode
 
     if phase == "phase7":
         findings = os.path.join(REPO_ROOT, "feedback/findings.jsonl")

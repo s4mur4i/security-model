@@ -140,6 +140,10 @@ def score_trial(
     rag_hit_expected = bool(expected_upper and any(c in rag_blob.upper() for c in expected_upper))
     matched_classes = _text_matches_class(findings_text or combined_report_text, target.vuln_classes)
     vuln_class_matched = len(matched_classes) > 0
+    vuln_coverage_pct = (
+        round(100.0 * len(matched_classes) / len(target.vuln_classes), 1)
+        if (target.vuln_classes and not target.is_benign) else (100.0 if target.is_benign else 0.0)
+    )
 
     finding_reported = len(findings) > 0
     verified_confirmed = int(totals.get("confirmed", 0)) > 0
@@ -194,6 +198,7 @@ def score_trial(
         "rag_hit_expected": rag_hit_expected,
         "vuln_class_matched": vuln_class_matched,
         "matched_classes": matched_classes,
+        "vuln_coverage_pct": vuln_coverage_pct,
         "finding_reported": finding_reported,
         "verified_confirmed": verified_confirmed,
         "false_positive": false_positive,
@@ -270,6 +275,10 @@ def aggregate_results(trials: list[dict], baseline_model: str = "") -> dict:
             "service_id_pct": _pct(sum(1 for r in valid if r["service_identified"]), nv),
             "cve_or_class_pct": _pct(
                 sum(1 for r in vuln_rows if r["cve_matched"] or r["vuln_class_matched"]), n_vuln
+            ),
+            "avg_vuln_coverage_pct": (
+                round(sum(r.get("vuln_coverage_pct", 0.0) for r in vuln_rows) / n_vuln, 1)
+                if n_vuln else 0.0
             ),
             "confirmed_pct": _pct(sum(1 for r in vuln_rows if r["verified_confirmed"]), n_vuln),
             "false_positive_pct": _pct(sum(1 for r in benign_rows if r["false_positive"]), n_ben),

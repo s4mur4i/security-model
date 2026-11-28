@@ -8,7 +8,7 @@
 require_venv
 phase_banner "Phase 6 — Recon → Vuln → Verify Pipeline"
 
-"$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import loop, verify; print('pipeline modules OK')" \
+"$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import loop, verify, candidates, proof_shapes, report, pipeline; print('pipeline modules OK')" \
     || { err "pipeline import failed"; exit 1; }
 
 cat <<EOF

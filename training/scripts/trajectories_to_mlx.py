@@ -123,7 +123,22 @@ def main():
                 line = line.strip()
                 if line:
                     trajs.append(json.loads(line))
-    if not trajs:
+
+    # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files
+    extra_text_rows = []
+    if "--include-benchmark-wins" in sys.argv or os.environ.get("INCLUDE_BENCHMARK_WINS") == "1":
+        import glob as _glob
+        for wp in sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl"))):
+            with open(wp, encoding="utf-8") as fh:
+                for line in fh:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    obj = json.loads(line)
+                    if obj.get("text"):
+                        extra_text_rows.append({"text": obj["text"]})
+
+    if not trajs and not extra_text_rows:
         print(f"  no trajectories in {traj_dir}", file=sys.stderr)
         sys.exit(1)
 
@@ -138,7 +153,10 @@ def main():
             else:
                 ftr.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 ntr += 1
-    print(f"  wrote {ntr} train + {nva} valid ({fmt}) → {out_dir}", flush=True)
+        for rec in extra_text_rows:
+            ftr.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            ntr += 1
+    print(f"  wrote {ntr} train (+{len(extra_text_rows)} benchmark wins) + {nva} valid ({fmt}) → {out_dir}", flush=True)
     # show one sample length for sanity
     sample = render(trajs[0])
     print(f"  sample chars={len(sample)} (~{len(sample)//4} tokens)", flush=True)

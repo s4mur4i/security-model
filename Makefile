@@ -51,6 +51,9 @@ env: phase0 ## Alias for phase0 (environment setup)
 chat: ## Interactive agent TUI (ask questions in the terminal). Args: make chat ARGS="--target 10.10.14.7"
 	@$(PY) -I agent/chat.py $(ARGS)
 
+pipeline: ## Verified staged pentest pipeline. Args: make pipeline ARGS="--target 10.10.14.7 --url http://10.10.14.7:8080"
+	@$(PY) -I agent/pipeline.py $(ARGS)
+
 clean-state: ## Forget progress markers so phases re-run (keeps venv/data)
 	@rm -rf $(STATE) && echo "state cleared"
 
@@ -76,5 +79,5 @@ help: ## Show this help
 	@echo "Phases: phase0 .. phase10 (run individually or chained via dependencies)."
 	@$(MAKE) --no-print-directory list
 
-.PHONY: all env help list clean-state chat enrich phase1.5 phase0 phase1 phase2 phase3 phase4 phase5 \
+.PHONY: all env help list clean-state chat pipeline enrich phase1.5 phase0 phase1 phase2 phase3 phase4 phase5 \
         phase6 phase7 phase8 phase9 phase10
