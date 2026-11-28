@@ -393,18 +393,22 @@ def build(lab, repo, variant="golden"):
 
 
 def main():
-    repo, out = sys.argv[1], sys.argv[2]
-    if os.environ.get("FORCE") != "1" and os.path.exists(out) and os.path.getsize(out) > 0:
-        n = sum(1 for _ in open(out))
-        print(f"  trajectories exist ({n}) — skip (FORCE=1 to rebuild)", flush=True)
+    default_repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    pos = [a for a in sys.argv[1:] if not a.startswith("-")]
+    repo = pos[0] if len(pos) >= 1 else default_repo
+    out = pos[1] if len(pos) >= 2 else os.path.join(repo, "data", "processed", "trajectories", "synthetic.jsonl")
+    force = os.environ.get("FORCE") == "1" or "--force" in sys.argv
+    if not force and os.path.exists(out) and os.path.getsize(out) > 0:
+        n = sum(1 for _ in open(out, encoding="utf-8", errors="ignore"))
+        print(f"  trajectories exist ({n}) — skip (FORCE=1 or --force to rebuild)", flush=True)
         return
-    os.makedirs(os.path.dirname(out), exist_ok=True)
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     vulhub = os.path.join(repo, "data/raw/exploits/vulhub")
     labs = sorted({os.path.dirname(p) for p in
                    glob.glob(os.path.join(vulhub, "*", "*", "docker-compose.yml"))})
-    # VARIANTS off by default — the base set stays golden-only and byte-stable.
-    # Set VARIANTS=1 to also emit safe + recover + benign episodes per lab.
-    variants = ["golden", "safe", "recover", "benign"] if os.environ.get("VARIANTS") == "1" else ["golden"]
+    # Set VARIANTS=1 (or --variants) to emit golden + safe + recover + benign episodes per lab.
+    use_variants = os.environ.get("VARIANTS") == "1" or "--variants" in sys.argv
+    variants = ["golden", "safe", "recover", "benign"] if use_variants else ["golden"]
     tmp = out + ".tmp"
     n = skipped = bad = with_cve = 0
     per = {v: 0 for v in variants}

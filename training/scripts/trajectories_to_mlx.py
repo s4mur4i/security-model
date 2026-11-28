@@ -118,7 +118,23 @@ def blend_live_and_synthetic(synthetic_rows: list, live_rows: list, target_live_
 
 
 def main():
-    traj_dir, out_dir = sys.argv[1], sys.argv[2]
+    default_repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    # Collect positional args that are not flag values
+    flag_with_val = {"--valid-frac", "--format", "--blend-live-ratio"}
+    pos = []
+    i = 1
+    while i < len(sys.argv):
+        a = sys.argv[i]
+        if a in flag_with_val:
+            i += 2
+            continue
+        if a.startswith("-"):
+            i += 1
+            continue
+        pos.append(a)
+        i += 1
+    traj_dir = pos[0] if len(pos) >= 1 else os.path.join(default_repo, "data", "processed", "trajectories")
+    out_dir = pos[1] if len(pos) >= 2 else os.path.join(default_repo, "data", "processed", "mlx")
     vfrac = 0.1
     if "--valid-frac" in sys.argv:
         vfrac = float(sys.argv[sys.argv.index("--valid-frac") + 1])
@@ -128,7 +144,7 @@ def main():
     live_ratio = float(os.environ.get("BLEND_LIVE_RATIO", "0.25"))
     if "--blend-live-ratio" in sys.argv:
         live_ratio = float(sys.argv[sys.argv.index("--blend-live-ratio") + 1])
-    force = os.environ.get("FORCE") == "1"
+    force = os.environ.get("FORCE") == "1" or "--force" in sys.argv
     train_p = os.path.join(out_dir, "train.jsonl")
     valid_p = os.path.join(out_dir, "valid.jsonl")
     if not force and os.path.exists(train_p) and os.path.getsize(train_p) > 0:
