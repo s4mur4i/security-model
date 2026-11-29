@@ -663,6 +663,29 @@ def _host_or_docker(name: str, host_argv: list[str] | None, docker_args: list[st
 _SAFE_TEMPLATE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 
+def _nuclei_docker_args(url: str, template_id: str | None = None) -> list[str]:
+    runner = _agent_runner()
+    nt = runner.nuclei_templates_dir()
+    if template_id:
+        args = ["-u", url, "-id", template_id, "-duc", "-silent", "-timeout", "5"]
+        if nt:
+            args += ["-ud", "/root/nuclei-templates"]
+        return args
+    # Targeted high-signal web templates over the mounted local repo so Windows
+    # Docker bind-mounts finish in ~10-20s instead of walking 10k+ YAML files.
+    args = ["-u", url, "-s", "critical,high,medium", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
+    if nt:
+        args += [
+            "-ud", "/root/nuclei-templates",
+            "-t", "/root/nuclei-templates/http/default-logins",
+            "-t", "/root/nuclei-templates/http/exposures",
+            "-t", "/root/nuclei-templates/http/misconfiguration",
+        ]
+    else:
+        args += ["-as"]
+    return args
+
+
 def run_nuclei_template(url: str, template_id: str, ctx: AgentContext, timeout: int = 120) -> str:
     """Scope-forced single-template nuclei execution for Tier-1 curated detection.
     Prefers native host `nuclei`, falls back to Docker `projectdiscovery/nuclei`."""
@@ -672,8 +695,8 @@ def run_nuclei_template(url: str, template_id: str, ctx: AgentContext, timeout: 
     tid = (template_id or "").strip()
     if not _SAFE_TEMPLATE_RE.match(tid):
         return f"[refused: invalid nuclei template id '{template_id}']"
-    args = ["-u", scoped, "-id", tid, "-silent"]
-    return _host_or_docker("nuclei", ["nuclei"] + args, args, timeout=timeout)
+    host_args = ["-u", scoped, "-id", tid, "-duc", "-silent"]
+    return _host_or_docker("nuclei", ["nuclei"] + host_args, _nuclei_docker_args(scoped, tid), timeout=timeout)
 
 
 def _ffuf_wordlist(for_docker: bool = False) -> str | None:
@@ -740,17 +763,17 @@ HOST_TOOLS = {
     "httpx":  {
         "input": "url", "scoped": True, "timeout": 30,
         "argv": _httpx_argv,
-        "docker_args": lambda t: ["-u", t, "-title", "-tech-detect", "-status-code", "-silent"],
+        "docker_args": lambda t: ["-u", t, "-title", "-tech-detect", "-status-code", "-duc", "-silent"],
     },
     "nmap":   {
-        "input": "host", "scoped": True, "timeout": 300,
+        "input": "host", "scoped": True, "timeout": 120,
         "argv": lambda t: ["nmap", "-sV", "-Pn", "-F", t],
         "docker_args": lambda t: ["-sV", "-Pn", "-F", t],
     },
     "nuclei": {
-        "input": "url", "scoped": True, "timeout": 300,
-        "argv": lambda t: ["nuclei", "-u", t, "-silent"],
-        "docker_args": lambda t: ["-u", t, "-silent"],
+        "input": "url", "scoped": True, "timeout": 45,
+        "argv": lambda t: ["nuclei", "-u", t, "-as", "-duc", "-silent", "-timeout", "5"],
+        "docker_args": lambda t: _nuclei_docker_args(t),
     },
     "ffuf":   {
         "input": "url", "scoped": True, "timeout": 90,

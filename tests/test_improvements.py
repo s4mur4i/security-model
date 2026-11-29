@@ -231,3 +231,20 @@ def test_live_benchmark_tool_and_parser_fixes():
     trimmed = llm_backend.trim_turn(qwen_raw)
     assert "<think>" not in trimmed
     assert loop.robust_parse_tool_call(trimmed) == ("run_tool", {"tool": "httpx", "target": "http://127.0.0.1:18081/"})
+    # 5. Qwen2.5-Coder `function_name` key
+    q25 = '```json\n{"function_name": "run_tool", "arguments": {"tool": "whatweb", "target": "http://127.0.0.1:18081/"}}\n```'
+    assert loop.robust_parse_tool_call(q25) == ("run_tool", {"tool": "whatweb", "target": "http://127.0.0.1:18081/"})
+
+
+def test_gen_trajectories_skips_docker_compose_setup_payload(tmp_path):
+    import gen_trajectories
+    lab = tmp_path / "app"
+    lab.mkdir()
+    (lab / "README.md").write_text(
+        "# Demo (CVE-2024-0001)\n## Environment\n```bash\ndocker compose up -d\n```\n"
+        "## Vulnerability Reproduce\n```http\nGET /vulnerable?q=1 HTTP/1.1\n```\n",
+        encoding="utf-8",
+    )
+    parsed = gen_trajectories.parse_readme(str(lab))
+    assert parsed["payload"] == "GET /vulnerable?q=1 HTTP/1.1"
+    assert "docker compose" not in parsed["payload"]

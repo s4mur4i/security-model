@@ -55,6 +55,16 @@ def seclists_dir():
         return os.path.abspath(cand)
     return None
 
+
+def nuclei_templates_dir():
+    """Return the local nuclei-templates directory if present, else None.
+    Mounted read-only (/nuclei-templates:ro) into ephemeral nuclei containers
+    so they never re-download ~200MB of templates from GitHub on every call."""
+    cand = os.environ.get("AGENT_NUCLEI_TEMPLATES") or os.path.join(REPO_ROOT, "data", "raw", "tools", "nuclei-templates")
+    if cand and os.path.isdir(cand):
+        return os.path.abspath(cand)
+    return None
+
 # Core images the runner already drives (pulled by default in Phase 0).
 CORE_IMAGES = [MSF_IMAGE, SQLMAP_IMAGE, "alpine"]
 
@@ -250,9 +260,13 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
         return f"[{name}: no Docker fallback image configured]"
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
     rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else []
+    if name == "nuclei":
+        nt = nuclei_templates_dir()
+        if nt:
+            extra += ["-v", f"{nt}:/root/nuclei-templates:ro"]
     return run_in_container(
-        image, rewritten, timeout=timeout, network=net, extra=extra,
+        image, rewritten, timeout=timeout, network=net, extra=extra or None,
         mount_seclists=(name == "ffuf"),
     )
 

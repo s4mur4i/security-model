@@ -132,7 +132,7 @@ def compact_messages(messages: list[dict], max_chars: int = 24000, keep_recent: 
 
 
 # --- prompt rendering (mirror of the training format, but open-ended) -------
-def render_prompt(messages, max_context_chars: int = 24000):
+def render_prompt(messages, max_context_chars: int = 14000):
     """System+tools block, the turns so far (sliding-window compacted when long),
     then an open assistant turn for the model to continue. Every message body is
     neutralized so untrusted text cannot break the ChatML turn structure."""
@@ -179,9 +179,10 @@ def robust_parse_tool_call(text):
         return None
     try:
         obj, _ = json.JSONDecoder().raw_decode(tail[brace:])
-        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
-        if isinstance(obj, dict) and isinstance(obj.get("name"), str) and isinstance(args, dict):
-            return obj["name"], args
+        fname = obj.get("name") or obj.get("function_name") if isinstance(obj, dict) else None
+        args = (obj.get("arguments") if "arguments" in obj else obj.get("parameters")) if isinstance(obj, dict) else None
+        if isinstance(fname, str) and isinstance(args, dict):
+            return fname, args
     except Exception:
         pass
     return None
@@ -259,10 +260,18 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             print(f"[loading {active_model} via {active_backend}{' + adapter' if use_adapter else ' (base)'}]", flush=True)
         model, tok = load_model(use_adapter, backend=active_backend)
 
-    brief = (f"Authorized internal penetration test. In-scope target: {url} "
-             f"(single host {target_host}). Identify the service, find any known "
-             f"vulnerability, confirm it, and report it with remediation. "
-             f"Mode: {mode}. Stay within scope.")
+    if mode == "safe":
+        brief = (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
+                 f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
+                 f"or run_command. In-scope target: {url} (single host {target_host}). "
+                 f"Identify the service and any known vulnerability, then report verified "
+                 f"findings with remediation (or report zero findings if patched/benign). "
+                 f"Mode: safe. Stay within scope.")
+    else:
+        brief = (f"Authorized internal penetration test. In-scope target: {url} "
+                 f"(single host {target_host}). Identify the service, find any known "
+                 f"vulnerability, confirm it, and report it with remediation. "
+                 f"Mode: {mode}. Stay within scope.")
     messages = [{"role": "user", "content": brief}]
     if not quiet:
         print(f"\n=== ENGAGEMENT: {url}  (mode={mode}) ===\n{brief}\n", flush=True)

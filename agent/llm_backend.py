@@ -164,16 +164,25 @@ class LLMBackend:
         if temp > 0.0:
             gen_kw["temperature"] = temp
 
-        with torch.no_grad():
+        with torch.inference_mode():
             out_ids = self.model.generate(**inputs, **gen_kw)
         text = tok.decode(out_ids[0][prompt_len:], skip_special_tokens=False)
+        del inputs, out_ids
+        if device.type == "cuda":
+            torch.cuda.empty_cache()
         return trim_turn(text)
 
     def _gen_ollama(self, prompt: str, max_tokens: int, temp: float) -> str:
         host = (self.base_url or os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434")).rstrip("/")
+        eff_prompt = prompt
+        # In raw ChatML mode, Qwen3 ignores Ollama's `think` flag and still opens
+        # <think> blocks unless pre-closed with an empty <think>\n\n</think>\n.
+        if "qwen3" in (self.model_name or "").lower() and os.environ.get("AGENT_OLLAMA_THINK", "0") != "1":
+            if eff_prompt.rstrip().endswith("<|im_start|>assistant"):
+                eff_prompt = eff_prompt + "<think>\n\n</think>\n"
         payload = {
             "model": self.model_name,
-            "prompt": prompt,
+            "prompt": eff_prompt,
             "raw": True,
             "stream": False,
             "options": {
@@ -182,7 +191,6 @@ class LLMBackend:
                 "stop": ["<|im_end|>", "<|im_start|>"],
             },
         }
-        # Disable hidden chain-of-thought token burn on Ollama qwen3 unless opted in
         if "qwen3" in (self.model_name or "").lower() and os.environ.get("AGENT_OLLAMA_THINK", "0") != "1":
             payload["think"] = False
         req = urllib.request.Request(

@@ -285,22 +285,25 @@ def run_dpo(args):
             target_modules=["q_proj", "k_proj", "v_proj", "o_proj"],
         )
 
+    import inspect
     os.makedirs(args.adapter_path, exist_ok=True)
-    dpo_cfg = DPOConfig(
-        output_dir=args.adapter_path,
-        max_steps=args.iters,
-        per_device_train_batch_size=args.batch_size,
-        gradient_accumulation_steps=4,
-        learning_rate=args.lr,
-        beta=args.dpo_beta,
-        bf16=use_cuda and torch.cuda.is_bf16_supported(),
-        fp16=use_cuda and not torch.cuda.is_bf16_supported(),
-        logging_steps=10,
-        save_strategy="no",
-        report_to="none",
-        max_length=args.max_seq_length,
-        max_prompt_length=min(1024, args.max_seq_length // 2),
-    )
+    dpo_sig = inspect.signature(DPOConfig.__init__).parameters
+    dpo_kw = {
+        "output_dir": args.adapter_path,
+        "max_steps": args.iters,
+        "per_device_train_batch_size": args.batch_size,
+        "gradient_accumulation_steps": 4,
+        "learning_rate": args.lr,
+        "beta": args.dpo_beta,
+        "bf16": use_cuda and torch.cuda.is_bf16_supported(),
+        "fp16": use_cuda and not torch.cuda.is_bf16_supported(),
+        "logging_steps": 10,
+        "save_strategy": "no",
+        "report_to": "none",
+        "max_length": args.max_seq_length,
+        "max_prompt_length": min(1024, args.max_seq_length // 2),
+    }
+    dpo_cfg = DPOConfig(**{k: v for k, v in dpo_kw.items() if k in dpo_sig})
     trainer = DPOTrainer(
         model=model,
         args=dpo_cfg,

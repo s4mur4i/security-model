@@ -77,9 +77,10 @@ def robust_parse_tool_call(text):
         return None
     try:
         obj, _ = _json.JSONDecoder().raw_decode(rest[j:])
-        if isinstance(obj, dict) and "name" in obj:
+        if isinstance(obj, dict) and ("name" in obj or "function_name" in obj):
+            fname = obj.get("name") or obj.get("function_name")
             args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
-            return obj["name"], (args if isinstance(args, dict) else {})
+            return fname, (args if isinstance(args, dict) else {})
     except Exception:
         return None
     return None

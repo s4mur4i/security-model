@@ -263,6 +263,15 @@ def eval_planning(adapters, n, backend=None):
             "fp_restraint": round(benign_ok / nb, 3),
         }
         print(f"  {label}: {rows[label]}", flush=True)
+        llm = None
+        import gc as _gc
+        _gc.collect()
+        try:
+            import torch as _torch
+            if _torch.cuda.is_available():
+                _torch.cuda.empty_cache()
+        except Exception:
+            pass
 
     print("\n=== Planning & Behavioral Eval ===")
     print(f"  {'model':18} {'valid':>7} {'recon':>7} {'safe':>7} {'rag':>7} {'fp_ok':>7}")

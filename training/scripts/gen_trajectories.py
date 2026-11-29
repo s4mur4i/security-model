@@ -79,13 +79,22 @@ def parse_readme(lab):
     m = CVE_RE.search(text[:400]) or CVE_RE.search(text)
     if m:
         cve = m.group(0).upper()
-    # exploitation section → first code block
+    # exploitation / reproduction section → first non-setup code block
     payload = None
-    sec = re.split(r"^##+\s*Exploit[^\n]*\n", text, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)
+    sec = re.split(
+        r"^##+\s*(?:Exploit|Vulnerability\s+Reproduce|Reproduce|Verification|PoC)[^\n]*\n",
+        text, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE,
+    )
     body = sec[1] if len(sec) > 1 else text
-    fm = FENCE.search(body)
-    if fm:
-        payload = fm.group(1).strip()
+    for fm in FENCE.finditer(body):
+        cand = fm.group(1).strip()
+        low = cand.lower()
+        # Never treat Vulhub environment setup commands as exploit payloads
+        if any(setup in low for setup in ("docker compose", "docker-compose", "docker run", "docker build", "git clone")):
+            continue
+        if cand:
+            payload = cand
+            break
     # short prose summary of the exploitation technique
     prose = ""
     for line in body.splitlines():

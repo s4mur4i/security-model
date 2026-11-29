@@ -502,6 +502,19 @@ def run_benchmark(
             stags = f" ({', '.join(scored['struggles'])})" if scored["struggles"] else ""
             print(f"{status} [{scored['steps']} steps, {scored['elapsed_sec']}s]{stags}", flush=True)
 
+        # Release GPU VRAM before loading the next model (critical when mixing
+        # Transformers/PEFT models with local Ollama 14B models on one 24GB GPU).
+        if llm is not None:
+            llm = None
+            import gc as _gc
+            _gc.collect()
+            try:
+                import torch as _torch
+                if _torch.cuda.is_available():
+                    _torch.cuda.empty_cache()
+            except Exception:
+                pass
+
     summary = aggregate_results(trials, baseline_model=baseline_model)
     summary["run_id"] = run_id
     summary["run_mode"] = run_mode
