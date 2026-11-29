@@ -192,3 +192,42 @@ def test_blend_live_and_synthetic_ratio_and_cap():
     # Tiny live set capped at 5x oversampling
     blended_small = trajectories_to_mlx.blend_live_and_synthetic(syn, [{"id": "l0"}], target_live_ratio=0.25)
     assert len(blended_small) == 95
+
+
+def test_live_benchmark_tool_and_parser_fixes():
+    # 1. Docker pull noise stripped cleanly
+    noisy = (
+        "Unable to find image 'secsi/whatweb:latest' locally\n"
+        "latest: Pulling from secsi/whatweb\n"
+        "d4f074cc3f16: Pulling fs layer\n"
+        "d4f074cc3f16: Download complete\n"
+        "Digest: sha256:abc123\n"
+        "Status: Downloaded newer image for secsi/whatweb:latest\n"
+        "http://host.docker.internal:18082 [200 OK] Title[OWASP Juice Shop]\n"
+    )
+    cleaned = runner._strip_docker_pull_noise(noisy)
+    assert "Pulling fs layer" not in cleaned
+    assert "OWASP Juice Shop" in cleaned
+
+    # 2. masscan on Docker bridge loopback falls back to port-aware nmap instead of crashing
+    with mock.patch.object(runner, "run_host_fallback", return_value="18082/tcp open http") as fb:
+        out = runner.run_tool("masscan", "127.0.0.1", port=18082)
+        assert "18082/tcp open" in out
+        fb.assert_called_once()
+        assert fb.call_args[0][0] == "nmap"
+        assert "18082" in " ".join(fb.call_args[0][1])
+
+    # 3. nmap preserves port hint from target_port or host:port
+    ctx = dispatch.AgentContext(target_host="127.0.0.1", target_port=18081, mode="safe")
+    with mock.patch.object(dispatch.shutil, "which", return_value=None), \
+         mock.patch.object(runner, "docker_available", return_value=True), \
+         mock.patch.object(runner, "run_host_fallback", return_value="18081/tcp open http Apache") as fb2:
+        res = dispatch.dispatch("run_tool", {"tool": "nmap", "target": "127.0.0.1"}, ctx)
+        assert "18081/tcp" in res
+        assert "18081" in " ".join(fb2.call_args[0][1])
+
+    # 4. Qwen3 `parameters` key + <think> stripping
+    qwen_raw = '<think>plan first</think>\n{"name": "run_tool", "parameters": {"tool": "httpx", "target": "http://127.0.0.1:18081/"}}'
+    trimmed = llm_backend.trim_turn(qwen_raw)
+    assert "<think>" not in trimmed
+    assert loop.robust_parse_tool_call(trimmed) == ("run_tool", {"tool": "httpx", "target": "http://127.0.0.1:18081/"})

@@ -61,9 +61,14 @@ def default_model_name(backend: str | None = None) -> str:
     return DEFAULT_HF_MODEL
 
 
+_THINK_BLOCK_RE = re.compile(r"<think>.*?</think>\s*", re.DOTALL | re.IGNORECASE)
+
+
 def trim_turn(text: str) -> str:
-    """Cut at the first turn boundary and keep a closed </tool_call> intact."""
+    """Cut at the first turn boundary, strip hidden `<think>` blocks if any,
+    and keep a closed </tool_call> intact."""
     text = text.split("<|im_end|>", 1)[0].split("<|im_start|>", 1)[0]
+    text = _THINK_BLOCK_RE.sub("", text)
     cut = text.find("</tool_call>")
     if cut != -1:
         text = text[: cut + len("</tool_call>")]
@@ -177,6 +182,9 @@ class LLMBackend:
                 "stop": ["<|im_end|>", "<|im_start|>"],
             },
         }
+        # Disable hidden chain-of-thought token burn on Ollama qwen3 unless opted in
+        if "qwen3" in (self.model_name or "").lower() and os.environ.get("AGENT_OLLAMA_THINK", "0") != "1":
+            payload["think"] = False
         req = urllib.request.Request(
             f"{host}/api/generate",
             data=json.dumps(payload).encode("utf-8"),

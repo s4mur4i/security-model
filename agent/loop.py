@@ -156,20 +156,22 @@ def parse_tool_call(text):
         return None
     try:
         obj = json.loads(m.group(1))
-        return obj["name"], (obj.get("arguments") or {})
+        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
+        return obj["name"], (args if isinstance(args, dict) else {})
     except Exception:
         return None
 
 
 def robust_parse_tool_call(text):
     """Tolerant parser: strict <tool_call> first, then unclosed <tool_call> or
-    bare JSON object with `name` + `arguments` for models that forget the tag."""
+    bare JSON object with `name` + `arguments`/`parameters` for models like
+    Qwen3 that omit tags or use `parameters` instead of `arguments`."""
     call = parse_tool_call(text)
     if call is not None:
         return call
     if not text:
         return None
-    # Unclosed <tool_call>{...}
+    # Unclosed <tool_call>{...} or bare JSON tool call
     idx = text.find("<tool_call>")
     tail = text[idx + len("<tool_call>"):] if idx != -1 else text
     brace = tail.find("{")
@@ -177,8 +179,9 @@ def robust_parse_tool_call(text):
         return None
     try:
         obj, _ = json.JSONDecoder().raw_decode(tail[brace:])
-        if isinstance(obj, dict) and isinstance(obj.get("name"), str) and isinstance(obj.get("arguments"), dict):
-            return obj["name"], obj["arguments"]
+        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
+        if isinstance(obj, dict) and isinstance(obj.get("name"), str) and isinstance(args, dict):
+            return obj["name"], args
     except Exception:
         pass
     return None
@@ -233,9 +236,19 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     Callers like the benchmark harness can pass a pre-loaded `llm` handle so a
     model is loaded once across many targets."""
     import time as _t
+    import urllib.parse as _up
     t0 = _t.time()
-    ctx = AgentContext(target_host=target_host, mode=mode,
-                       report_path=report_path or (os.path.join(REPO_ROOT, "feedback/findings.jsonl") if persist_report else ""))
+    parsed_port = None
+    try:
+        parsed_port = _up.urlparse(url).port
+    except Exception:
+        parsed_port = None
+    ctx = AgentContext(
+        target_host=target_host,
+        mode=mode,
+        target_port=parsed_port,
+        report_path=report_path or (os.path.join(REPO_ROOT, "feedback/findings.jsonl") if persist_report else ""),
+    )
     disp = dispatch_fn or dispatch
     active_backend = backend or (getattr(llm, "backend", None) or detect_inference_backend())
     active_model = getattr(llm, "model_name", None) or default_model_name(active_backend)

@@ -146,10 +146,23 @@ def docker_available():
     return shutil.which("docker") is not None
 
 
+_DOCKER_PULL_NOISE_RE = re.compile(
+    r"^(?:Unable to find image |latest: Pulling from |[0-9a-f]{12}: (?:Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete)|Digest: sha256:|Status: (?:Downloaded newer image|Image is up to date))",
+    re.IGNORECASE,
+)
+
+
+def _strip_docker_pull_noise(text: str) -> str:
+    """Remove noisy `docker run` auto-pull progress lines so the LLM only sees
+    actual tool output."""
+    lines = [ln for ln in (text or "").splitlines() if not _DOCKER_PULL_NOISE_RE.match(ln.strip())]
+    return "\n".join(lines).strip()
+
+
 def _run(cmd, timeout):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        out = (p.stdout + p.stderr).strip()
+        out = _strip_docker_pull_noise(p.stdout + "\n" + p.stderr)
         return out or f"[exit {p.returncode}, no output]"
     except subprocess.TimeoutExpired:
         return f"[timeout after {timeout}s]"
@@ -244,7 +257,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
     )
 
 
-def run_tool(name, target, timeout=None):
+def run_tool(name, target, timeout=None, port=None):
     """Run a TOOL_SPECS tool against an already-validated target. The caller
     (dispatch) is responsible for scope/format validation of `target`."""
     spec = TOOL_SPECS.get(name)
@@ -254,6 +267,11 @@ def run_tool(name, target, timeout=None):
     # run on the isolated internet network so they can never touch the lab.
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK) if spec["scoped"] else os.environ.get("AGENT_EXT_NETWORK", EXT_NETWORK)
     argv = [_docker_rewrite_loopback(a) for a in spec["argv"](target)] if spec["scoped"] else spec["argv"](target)
+    # masscan rejects non-IP hostnames (e.g. `host.docker.internal` on Docker bridge);
+    # fall back cleanly to fast TCP nmap on the same host + port instead of crashing.
+    if name == "masscan" and any(a == "host.docker.internal" for a in argv):
+        p_spec = f"{port},80,443,8080,8443" if port else "80,443,8000,8080,8443,3000"
+        return run_host_fallback("nmap", ["-Pn", "-T4", "-p", p_spec, target], timeout=timeout or spec["timeout"])
     extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else None
     return run_in_container(spec["image"], argv, network=net, extra=extra,
                             timeout=timeout or spec["timeout"], platform=spec.get("platform"),

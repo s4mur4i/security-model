@@ -506,6 +506,7 @@ class AgentContext:
     retriever: Retriever = None
     sessions: dict = field(default_factory=dict)   # post-exploit shells by id
     cookie_jar: object = None                      # persistent CookieJar for stateful HTTP flows
+    target_port: int | None = None                 # optional known port from engagement URL
     timeout: int = 120
 
     def __post_init__(self):
@@ -630,10 +631,21 @@ def _httpx_argv(url):
     tool = which_outside_venv("httpx")
     if tool:
         return [tool, "-u", url, "-title", "-tech-detect", "-status-code", "-silent"]
-    curl = shutil.which("curl")
-    if curl:
-        return [curl, "-sI", "-m", "15", url]
     return None
+
+
+def _http_fingerprint_fallback(url: str, ctx: AgentContext) -> str:
+    """In-process GET fingerprint (status + headers + HTML <title> + snippet)
+    used when neither native httpx nor Docker httpx is available."""
+    raw = _exec_http_spec({"method": "GET", "url": url}, ctx)
+    if not raw or raw.startswith("["):
+        return raw
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", raw, re.IGNORECASE | re.DOTALL)
+    title = " ".join(m_title.group(1).split())[:120] if m_title else ""
+    hdr_block = raw.split("\n\n", 1)[0]
+    if title:
+        return f"{hdr_block}\nTitle: {title}"
+    return raw[:1200]
 
 
 def _host_or_docker(name: str, host_argv: list[str] | None, docker_args: list[str], timeout: int) -> str:
@@ -966,14 +978,29 @@ def h_run_tool(args, ctx):
         return f"[run_tool: '{name}' not callable. Available: {', '.join(avail)}]"
     target = args.get("target") or ""
     ik = spec["input"]
+    port_hint = ctx.target_port
     if spec["scoped"]:
         if ik == "host":
-            # tolerate a URL where a host is expected (the model often passes the
-            # full URL) — extract the hostname before the scope check
-            raw = urllib.parse.urlparse(target).hostname or target if "://" in target else target
+            # tolerate a URL or host:port where a host is expected — preserve the
+            # port hint for port-aware nmap/masscan scans before scope checking
+            if "://" in target:
+                u_parsed = urllib.parse.urlparse(target)
+                raw = u_parsed.hostname or target
+                if u_parsed.port:
+                    port_hint = u_parsed.port
+            else:
+                if target.count(":") == 1 and target.rsplit(":", 1)[1].isdigit():
+                    port_hint = int(target.rsplit(":", 1)[1])
+                raw = target
             tgt = ctx.scope_host(raw)
         else:
             tgt = ctx.scope_url(target)
+            if tgt:
+                p_u = urllib.parse.urlparse(tgt).port
+                if p_u:
+                    port_hint = p_u
+                    if ctx.target_port is None:
+                        ctx.target_port = p_u
         if tgt is None:
             return f"[refused: {name} target outside scope ({ctx.target_host}) or malformed]"
     else:
@@ -984,12 +1011,21 @@ def h_run_tool(args, ctx):
         if tgt is None:
             return f"[refused: invalid {ik} '{target}' for {name}]"
     if host_spec:
-        argv = host_spec["argv"](tgt)
-        dargs = host_spec["docker_args"](tgt)
+        if name == "nmap" and port_hint:
+            p_list = f"{port_hint},80,443,8080,8443"
+            argv = ["nmap", "-sV", "-Pn", "-p", p_list, tgt]
+            dargs = ["-sV", "-Pn", "-p", p_list, tgt]
+        else:
+            argv = host_spec["argv"](tgt)
+            dargs = host_spec["docker_args"](tgt)
+        if name == "httpx" and argv is None and not runner.docker_available():
+            return _http_fingerprint_fallback(tgt, ctx)
         raw_out = _host_or_docker(name, argv, dargs, timeout=host_spec["timeout"])
+        if name == "httpx" and (not raw_out or raw_out.startswith("[exit") or raw_out.startswith("[tool not installed")):
+            return _http_fingerprint_fallback(tgt, ctx)
         post = host_spec.get("post")
         return post(raw_out) if callable(post) else raw_out
-    return runner.run_tool(name, tgt)
+    return runner.run_tool(name, tgt, port=port_hint)
 
 
 def h_write_report(args, ctx):
