@@ -200,8 +200,10 @@ def main():
     ntr, nva = len(blended_train), len(valid_rows)
     print(f"  wrote {ntr} train (syn={len(train_syn)}, live/wins={len(train_live_all)}, target_live_ratio={live_ratio:.2f}) + {nva} valid ({fmt}) → {out_dir}", flush=True)
     # show one sample length for sanity
-    sample = render(trajs[0])
-    print(f"  sample chars={len(sample)} (~{len(sample)//4} tokens)", flush=True)
+    first_traj = syn_trajs[0] if syn_trajs else (live_trajs[0] if live_trajs else None)
+    if first_traj is not None:
+        sample = render(first_traj)
+        print(f"  sample chars={len(sample)} (~{len(sample)//4} tokens)", flush=True)
 
 
 if __name__ == "__main__":
