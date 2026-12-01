@@ -156,14 +156,20 @@ def run_peft(args):
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
         )
-        load_kw["device_map"] = "auto"
+        load_kw["device_map"] = {"": 0}
     elif use_cuda:
         load_kw["torch_dtype"] = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        load_kw["device_map"] = "auto"
+        load_kw["device_map"] = {"": 0}
 
     model = AutoModelForCausalLM.from_pretrained(model_name, **load_kw)
     if use_4bit:
-        model = prepare_model_for_kbit_training(model)
+        model = prepare_model_for_kbit_training(
+            model,
+            use_gradient_checkpointing=args.gradient_checkpointing,
+            gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
+        )
+    if args.gradient_checkpointing:
+        model.config.use_cache = False
 
     lora_cfg = LoraConfig(
         r=args.lora_r,
@@ -188,6 +194,7 @@ def run_peft(args):
         return {k: torch.tensor(v, dtype=torch.long) for k, v in batch.items()}
 
     os.makedirs(args.adapter_path, exist_ok=True)
+    optim_name = "paged_adamw_8bit" if (use_cuda and has_module("bitsandbytes")) else "adamw_torch"
     targs = TrainingArguments(
         output_dir=args.adapter_path,
         max_steps=args.iters,
@@ -196,11 +203,14 @@ def run_peft(args):
         learning_rate=args.lr,
         bf16=use_cuda and torch.cuda.is_bf16_supported(),
         fp16=use_cuda and not torch.cuda.is_bf16_supported(),
+        tf32=use_cuda and torch.cuda.is_bf16_supported(),
+        optim=optim_name,
         logging_steps=20,
         save_strategy="no",
         report_to="none",
         remove_unused_columns=False,
         gradient_checkpointing=args.gradient_checkpointing,
+        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
     )
     trainer = Trainer(
         model=model,
@@ -273,10 +283,10 @@ def run_dpo(args):
             bnb_4bit_quant_type="nf4",
             bnb_4bit_use_double_quant=True,
         )
-        load_kw["device_map"] = "auto"
+        load_kw["device_map"] = {"": 0}
     elif use_cuda:
         load_kw["torch_dtype"] = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-        load_kw["device_map"] = "auto"
+        load_kw["device_map"] = {"": 0}
 
     model = AutoModelForCausalLM.from_pretrained(model_name, **load_kw)
     if use_4bit:

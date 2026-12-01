@@ -29,7 +29,33 @@ for p in (HERE, TRAIN_SCRIPTS):
     if p not in sys.path:
         sys.path.insert(0, p)
 
-from build_feedback_dataset import render_typed  # noqa: E402
+from build_feedback_dataset import render_typed, render_typed_messages  # noqa: E402
+
+_STALL_STOP_REASONS = frozenset({
+    "same_tool_stall", "repeated_identical_call", "tool_error_streak", "malformed_tool_call",
+})
+
+
+def _is_clean_teacher_win(rec: dict, typed: list[dict] | None) -> bool:
+    """Reject noisy/stalled teacher runs (e.g. write_report spam loops or
+    truncated runs with no final answer) so they never poison SFT/DPO data."""
+    if not typed:
+        return False
+    if (rec.get("stop_reason") or "") in _STALL_STOP_REASONS:
+        return False
+    struggles = set(rec.get("struggles") or [])
+    if struggles & {"loop_stall", "malformed_tool_calls", "false_positive_on_benign"}:
+        return False
+    # Reject runs that called write_report more than twice consecutively
+    wr_streak = 0
+    for r in typed:
+        if r.get("role") == "assistant" and r.get("tool") == "write_report":
+            wr_streak += 1
+            if wr_streak > 2:
+                return False
+        elif r.get("role") == "assistant":
+            wr_streak = 0
+    return True
 
 
 def _load_traj(run_dir: str, rel_path: str) -> list[dict] | None:
@@ -141,12 +167,21 @@ def export_benchmark_training(
             })
 
             if winners:
-                win_model, win_rec = winners[0]
-                win_typed = _load_traj(run_dir, win_rec.get("trajectory_file", ""))
-                win_text = render_typed(win_typed) if win_typed else None
-                if win_text:
+                clean_win = None
+                for win_model, win_rec in winners:
+                    wt = _load_traj(run_dir, win_rec.get("trajectory_file", ""))
+                    if _is_clean_teacher_win(win_rec, wt):
+                        clean_win = (win_model, win_rec, wt)
+                        break
+                if clean_win is None:
+                    continue
+                win_model, win_rec, win_typed = clean_win
+                win_text = render_typed(win_typed)
+                win_msgs = render_typed_messages(win_typed)
+                if win_text and win_msgs:
                     teacher_wins.append({
                         "text": win_text,
+                        "messages": win_msgs,
                         "meta": {
                             "source": "benchmark-teacher-win",
                             "run_id": run_id,
@@ -169,10 +204,14 @@ def export_benchmark_training(
                         })
         elif stu and stu_ok and include_student_wins:
             stu_typed = _load_traj(run_dir, stu.get("trajectory_file", ""))
+            if not _is_clean_teacher_win(stu, stu_typed):
+                continue
             stu_text = render_typed(stu_typed) if stu_typed else None
-            if stu_text:
+            stu_msgs = render_typed_messages(stu_typed) if stu_typed else None
+            if stu_text and stu_msgs:
                 teacher_wins.append({
                     "text": stu_text,
+                    "messages": stu_msgs,
                     "meta": {
                         "source": "benchmark-student-win",
                         "run_id": run_id,

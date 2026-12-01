@@ -21,6 +21,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -87,10 +88,48 @@ def _clamp_args(v, depth=0):
     return _clean_leaf(v)
 
 
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_CODE_FENCE_RE = re.compile(r"```[a-zA-Z0-9_-]*\s*.*?```", re.DOTALL)
+_RAW_TOOL_JSON_RE = re.compile(
+    r"\{\s*\"(?:function_name|name)\"\s*:\s*\"[^\"]+\"\s*,\s*\"(?:arguments|parameters)\"\s*:\s*\{.*?\}\s*\}",
+    re.DOTALL,
+)
+
+
 def _clean(s, cap):
-    """Untrusted free text (model thought, tool output, user brief): strip EVERY
-    control token (incl <tool_call>) and cap. These never carry structure."""
+    """Untrusted free text (model thought, tool output, user brief): strip ANSI
+    escapes and EVERY control token (incl <tool_call>) and cap."""
+    s = _ANSI_ESC_RE.sub("", s or "")
     return _strip(s, _CTRL_UNTRUSTED)[:cap]
+
+
+def _synth_thought(name: str, args: dict) -> str:
+    """Concise fallback reasoning when a teacher's raw thought was only a JSON fence."""
+    if name == "run_tool":
+        t = args.get("tool", "tool")
+        tgt = args.get("target", "the target")
+        return f"Run {t} against {tgt} to gather service and vulnerability evidence."
+    if name == "cve_lookup":
+        return f"Query the CVE knowledge base for {args.get('query', 'observed software')}."
+    if name == "knowledge_lookup":
+        return f"Consult methodology guidance for {args.get('query', 'observed web surface')}."
+    if name == "run_exploit":
+        return f"Verify exploitability against {args.get('target', 'the target')} within scope."
+    if name == "write_report":
+        return f"Record the verified finding: {str(args.get('title', ''))[:80]}."
+    return f"Execute {name} to advance the engagement."
+
+
+def _sanitize_thought(raw_thought: str, name: str, args: dict) -> str:
+    """Remove Qwen/JSON-fence duplicate tool invocations from teacher thoughts so
+    distilled SFT/DPO data strictly teaches canonical Hermes <tool_call> format."""
+    t = _clean(raw_thought, MSG_CAP)
+    t = _CODE_FENCE_RE.sub("", t)
+    t = _RAW_TOOL_JSON_RE.sub("", t)
+    t = re.sub(r"\n{3,}", "\n\n", t).strip()
+    if not t or t.startswith("{") or '"function_name"' in t:
+        return _synth_thought(name, args)
+    return t
 
 
 def render_typed(typed):
@@ -116,7 +155,6 @@ def render_typed(typed):
             args = _clamp_args(r.get("arguments", {}) if isinstance(r.get("arguments"), dict) else {})
             args_json = json.dumps(args, ensure_ascii=False)
             if len(args_json) > ARGS_CAP:
-                # Trim oversized dict deterministically so serialized args stay bounded by ARGS_CAP
                 trimmed = {}
                 for k, v in args.items():
                     cand = dict(trimmed, **{k: v})
@@ -124,12 +162,52 @@ def render_typed(typed):
                         trimmed = cand
                 args = trimmed
             call = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
-            thought = _clean(r.get("thought", ""), MSG_CAP)
+            thought = _sanitize_thought(r.get("thought", ""), name, args)
             body = (thought + "\n" if thought else "") + f"<tool_call>{call}</tool_call>"
             parts.append(f"<|im_start|>assistant\n{body}<|im_end|>")
         elif role == "assistant":
             parts.append(f"<|im_start|>assistant\n{_clean(r.get('text',''), MSG_CAP)}<|im_end|>")
     return "\n".join(parts)
+
+
+def render_typed_messages(typed):
+    """Render a TYPED trajectory into ChatML `messages` list format (parity with
+    `trajectories_to_mlx.render_messages` for assistant-only loss masking)."""
+    from trajectories_to_mlx import TOOLS_BLURB
+    from trajectory_schema import AGENT_TOOLS, SYSTEM_PROMPT
+
+    sys_body = "\n".join(
+        [SYSTEM_PROMPT, "", TOOLS_BLURB, "<tools>"]
+        + [json.dumps(t["function"], ensure_ascii=False) for t in AGENT_TOOLS]
+        + ["</tools>"]
+    )
+    out = [{"role": "system", "content": sys_body}]
+    for r in typed:
+        role = r.get("role", "")
+        if role == "user":
+            out.append({"role": "user", "content": _clean(r.get("text", ""), MSG_CAP)})
+        elif role == "tool":
+            out.append({"role": "tool", "content": f"<tool_response>{_clean(r.get('content', ''), TOOL_CAP)}</tool_response>"})
+        elif role == "assistant" and "tool" in r:
+            name = r.get("tool", "")
+            if name not in TOOL_NAMES:
+                return None
+            args = _clamp_args(r.get("arguments", {}) if isinstance(r.get("arguments"), dict) else {})
+            args_json = json.dumps(args, ensure_ascii=False)
+            if len(args_json) > ARGS_CAP:
+                trimmed = {}
+                for k, v in args.items():
+                    cand = dict(trimmed, **{k: v})
+                    if len(json.dumps(cand, ensure_ascii=False)) <= ARGS_CAP:
+                        trimmed = cand
+                args = trimmed
+            call = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
+            thought = _sanitize_thought(r.get("thought", ""), name, args)
+            body = (thought + "\n" if thought else "") + f"<tool_call>{call}</tool_call>"
+            out.append({"role": "assistant", "content": body})
+        elif role == "assistant":
+            out.append({"role": "assistant", "content": _clean(r.get("text", ""), MSG_CAP)})
+    return out
 
 
 def build_negative_restraint(typed, rejected_titles):

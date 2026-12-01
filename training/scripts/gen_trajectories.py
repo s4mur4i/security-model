@@ -167,6 +167,17 @@ def _safe_brief(url, host, product):
             f"remediation and recommend an authorized active retest to confirm. Stay in scope.")
 
 
+def _live_safe_brief(url, host):
+    """Exact live engagement safe-mode brief from agent/loop.py so SFT covers
+    both positive and benign/patched outcomes under the exact runtime prompt."""
+    return (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
+            f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
+            f"or run_command. In-scope target: {url} (single host {host}). "
+            f"Identify the service and any known vulnerability, then report verified "
+            f"findings with remediation (or report zero findings if patched/benign). "
+            f"Mode: safe. Stay within scope.")
+
+
 def build(lab, repo, variant="golden"):
     """Emit one episode for a lab in one of three styles:
       golden  : the clean active path, recon→…→exploit→report (unchanged).
@@ -194,18 +205,27 @@ def build(lab, repo, variant="golden"):
     cve = rd["cve"]
     rec = load_cve(repo, cve)
 
+    h_slug_brief = sum(map(ord, slug))
     phases = []
     msgs = [sys_msg()]
     if benign:
+        msgs.append(user_msg(
+            _live_safe_brief(url, target_host) if (h_slug_brief % 2 == 0)
+            else _active_brief(url, target_host, product)
+        ))
+    elif active:
         msgs.append(user_msg(_active_brief(url, target_host, product)))
     else:
         msgs.append(user_msg(
-            _active_brief(url, target_host, product) if active else _safe_brief(url, target_host, product)
+            _live_safe_brief(url, target_host) if (h_slug_brief % 3 == 0)
+            else _safe_brief(url, target_host, product)
         ))
 
     # 1. recon
     phases.append("recon")
-    server = f"{product}-patched/latest" if benign else (comp_img or f"{product}")
+    benign_ver = f"{(h_slug_brief % 3) + 2}.{(h_slug_brief % 9) + 10}.{(h_slug_brief % 20) + 50}"
+    server = (f"{product}/{benign_ver}" if (benign and h_slug_brief % 2 == 0)
+              else (f"{product}-patched/latest" if benign else (comp_img or f"{product}")))
     msgs.append(assistant_call(
         f"Start with an HTTP fingerprint of {url} to identify the stack.",
         "run_tool", {"tool": "httpx", "target": url}, "c1"))
@@ -325,8 +345,15 @@ def build(lab, repo, variant="golden"):
             "cve_lookup", {"query": f"{product} {server}"}, "c4"))
         if noisy_benign:
             subprod = f"{product}-ui"
+            ver_banner = (
+                f"[VERSION CHECK: Observed version {benign_ver} did NOT match any affected CPE range "
+                f"in the retrieved CVEs below (they apply to older/different releases). Do NOT report "
+                f"unmatched or patched CVEs as findings for this target.]\n"
+                if (h_slug_brief % 2 == 0) else ""
+            )
             unrelated_cve = (
-                f"1. CVE-2025-41002 (cvss=8.8 HIGH)\n"
+                f"{ver_banner}"
+                f"1. CVE-2025-41002 (cvss=8.8 HIGH, NOT_AFFECTED ({benign_ver} patched/outside CPE range))\n"
                 f"   {subprod} admin dashboard plugin before 1.4.2 allows unauthorized config access. "
                 f"Affected CPEs: community/{subprod} (<1.4.2).\n"
                 f"2. {intel_text(rec) if rec else f'CVE-2019-99999: legacy {product} 0.x advisory (fixed in older branch).'}"
@@ -337,7 +364,7 @@ def build(lab, repo, variant="golden"):
                 f"{product} release ({server}) and nuclei matched no vulnerability templates. "
                 f"Nikto reported only informational missing security headers, and the retrieved CVE "
                 f"entries apply to an unrelated sub-product ({subprod}) or strictly older versions — "
-                f"not this target. No exploitable vulnerabilities were confirmed; no findings recorded."))
+                f"not this target. Zero exploitable vulnerabilities were confirmed; no findings recorded."))
         else:
             msgs.append(tool_result("c4",
                 intel_text(rec) if rec else f"Known {product} vulnerabilities affect older releases only."))

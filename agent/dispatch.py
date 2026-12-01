@@ -297,15 +297,117 @@ def _append_candidates(merged: dict, extra) -> dict:
     return merged
 
 
+_CPE_RANGE_ENTRY_RE = re.compile(r"([a-z0-9_.-]+/[a-z0-9_.-]+)\s*\(([^)]+)\)", re.IGNORECASE)
+_CPE_BOUND_RE = re.compile(r"(<=|>=|<|>|=)\s*v?(\d+(?:\.\d+){1,3})")
+_QUERY_VER_RE = re.compile(r"(?:^|[\s/:_-])v?(\d+\.\d+(?:\.\d+){0,2})(?:$|[\s,;:/_-]|[a-z])", re.IGNORECASE)
+
+
+def _parse_version_tuple(ver: str) -> tuple[int, ...] | None:
+    """Parse a dotted numeric version string like '2.4.71' or 'v1.31.10' into an int tuple."""
+    if not ver:
+        return None
+    m = re.match(r"^v?(\d+(?:\.\d+){1,3})", ver.strip(), re.IGNORECASE)
+    if not m:
+        return None
+    try:
+        return tuple(int(p) for p in m.group(1).split("."))
+    except ValueError:
+        return None
+
+
+def _extract_query_version(query: str) -> tuple[str, tuple[int, ...]] | None:
+    """Extract the first dotted version string (e.g. '2.4.71', '1.31.10', '4.7.8')
+    from a product query like 'Apache httpd 2.4.71' or 'Adminer:4.7.8'."""
+    if not query or _CVE_ID_RE.search(query):
+        return None
+    m = _QUERY_VER_RE.search(query)
+    if not m:
+        return None
+    raw = m.group(1)
+    tup = _parse_version_tuple(raw)
+    return (raw, tup) if tup else None
+
+
+def _cmp_ver(a: tuple[int, ...], b: tuple[int, ...]) -> int:
+    n = max(len(a), len(b))
+    pa = a + (0,) * (n - len(a))
+    pb = b + (0,) * (n - len(b))
+    return -1 if pa < pb else (1 if pa > pb else 0)
+
+
+def _version_in_cpe_range(qver: tuple[int, ...], range_expr: str) -> bool | None:
+    """Evaluate whether `qver` falls inside a rendered CPE range like '>=2.4.0 <2.4.69'
+    or '<=1.3.13' or '=0.7.61'. Returns None if unbounded ('*') or unparseable."""
+    s = (range_expr or "").strip()
+    if not s or s == "*":
+        return None
+    bounds = _CPE_BOUND_RE.findall(s)
+    if not bounds:
+        return None
+    for op, bver in bounds:
+        btup = _parse_version_tuple(bver)
+        if btup is None:
+            return None
+        c = _cmp_ver(qver, btup)
+        if op == "=" and c != 0:
+            return False
+        if op == "<" and not (c < 0):
+            return False
+        if op == "<=" and not (c <= 0):
+            return False
+        if op == ">" and not (c > 0):
+            return False
+        if op == ">=" and not (c >= 0):
+            return False
+    return True
+
+
+def _evaluate_version_applicability(query: str, doc: str, wanted_cpes: set[str]) -> tuple[str, str]:
+    """Compare a queried product version (if present) against matching-product
+    NVD CPE 2.3 version ranges in `doc`. Returns (status, queried_version_str)
+    where status is 'affected' | 'not_affected' | 'unknown'."""
+    qv = _extract_query_version(query)
+    if not qv or not doc:
+        return "unknown", ""
+    ver_str, ver_tup = qv
+    idx = doc.find("Affected CPEs:")
+    if idx == -1:
+        return "unknown", ver_str
+    cpe_section = doc[idx:idx + 1200].split("\n\n", 1)[0]
+    entries = _CPE_RANGE_ENTRY_RE.findall(cpe_section)
+    if not entries:
+        return "unknown", ver_str
+
+    saw_matching_bound = False
+    saw_unknown = False
+    for vp, rng in entries:
+        prod = vp.split("/", 1)[-1].strip().lower()
+        if prod not in wanted_cpes:
+            continue
+        in_rng = _version_in_cpe_range(ver_tup, rng)
+        if in_rng is True:
+            return "affected", ver_str
+        if in_rng is False:
+            saw_matching_bound = True
+        else:
+            saw_unknown = True
+    if saw_matching_bound and not saw_unknown:
+        return "not_affected", ver_str
+    return "unknown", ver_str
+
+
 def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
-    """Product-aware CPE 2.3 disambiguation for CVE retrieval.
+    """Product-aware CPE 2.3 disambiguation + deterministic version applicability
+    scoring for CVE retrieval.
 
     When a query names a product (e.g. `nginx 1.31.10` or `apache httpd 2.4.25`),
     boost CVEs whose NVD CPE product matches the core product and demote:
       * compound sub-products whose qualifier wasn't asked for (e.g. `nginx_ui`,
         `nginx_controller`, `nginx_proxy_manager` when querying `nginx 1.31.10`),
       * completely unrelated products that only collided on a version token
-        (e.g. `mediawiki` matching `1.31.10`).
+        (e.g. `mediawiki` matching `1.31.10`),
+      * CVEs whose matching-product NVD CPE version ranges strictly exclude the
+        queried version (e.g. `<2.4.69` when querying `Apache httpd 2.4.71`).
     """
     ids = (res.get("ids") or [[]])[0]
     if len(ids) <= 1:
@@ -322,9 +424,10 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
     n = len(ids)
 
     scored = []
+    annotated_metas = []
     for idx in range(n):
         base = (n - idx) / n  # normalized Stage-1 rank in (0, 1]
-        m = metas[idx] or {}
+        m = dict(metas[idx] or {})
         cpes = _extract_cpe_products(m)
         doc_head = (docs[idx] or "")[:300].lower()
         adj = 0.0
@@ -333,6 +436,15 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
             exact = any(cp in wanted_cpes for cp in cpes)
             if exact:
                 adj += 0.25
+                ver_status, ver_str = _evaluate_version_applicability(query, docs[idx] or "", wanted_cpes)
+                if ver_status == "affected":
+                    adj += 0.40
+                    m["_version_status"] = "affected"
+                    m["_queried_version"] = ver_str
+                elif ver_status == "not_affected":
+                    adj -= 0.10
+                    m["_version_status"] = "not_affected"
+                    m["_queried_version"] = ver_str
             else:
                 # Check for compound sub-product like `nginx_ui` / `nginx-controller`
                 # whose extra qualifier is NOT present in the query.
@@ -360,6 +472,7 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
                     if (p + suffix) in doc_head and suffix.strip("-_ ") not in q_parts:
                         adj -= 0.30
                         break
+        annotated_metas.append(m)
         scored.append((base + adj, -idx, idx))
 
     scored.sort(reverse=True)
@@ -367,7 +480,7 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
     return {
         "ids": [[ids[i] for i in order]],
         "documents": [[docs[i] for i in order]],
-        "metadatas": [[metas[i] for i in order]],
+        "metadatas": [[annotated_metas[i] for i in order]],
         "distances": [[dists[i] for i in order]],
     }
 
@@ -835,6 +948,8 @@ def _fmt_hits(res, kind):
     docs = res["documents"][0]
     metas = res["metadatas"][0]
     lines = []
+    ver_statuses = []
+    queried_ver = ""
     for i, cid in enumerate(ids):
         m = metas[i] or {}
         head = cid
@@ -842,10 +957,27 @@ def _fmt_hits(res, kind):
             tags = [t for t, on in (("KEV", m.get("kev")),
                                     ("exploit", m.get("has_exploit")),
                                     ("nuclei", m.get("has_detection"))) if on]
+            vs = m.get("_version_status")
+            qv = m.get("_queried_version") or ""
+            if vs:
+                ver_statuses.append(vs)
+                if qv:
+                    queried_ver = qv
+                if vs == "affected":
+                    tags.append(f"AFFECTS {qv}")
+                elif vs == "not_affected":
+                    tags.append(f"NOT_AFFECTED ({qv} patched/outside CPE range)")
             head = f"{cid} (cvss={m.get('cvss')} {m.get('severity')}" \
-                   f"{', ' + ','.join(tags) if tags else ''})"
+                   f"{', ' + ', '.join(tags) if tags else ''})"
         snippet = " ".join(docs[i].split())[:650]
         lines.append(f"{i+1}. {head}\n   {snippet}")
+    if kind == "cve" and queried_ver and ver_statuses and "affected" not in ver_statuses:
+        banner = (
+            f"[VERSION CHECK: Observed version {queried_ver} did NOT match any affected CPE range "
+            f"in the retrieved CVEs below (they apply to older/different releases). Do NOT report "
+            f"unmatched or patched CVEs as findings for this target.]"
+        )
+        return banner + "\n" + "\n".join(lines)
     return "\n".join(lines)
 
 

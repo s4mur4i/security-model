@@ -255,12 +255,14 @@ _DOCKER_PULL_NOISE_RE = re.compile(
     r"^(?:Unable to find image |latest: Pulling from |[0-9a-f]{12}: (?:Pulling fs layer|Waiting|Downloading|Verifying Checksum|Download complete|Extracting|Pull complete)|Digest: sha256:|Status: (?:Downloaded newer image|Image is up to date))",
     re.IGNORECASE,
 )
+_ANSI_ESC_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 
 
 def _strip_docker_pull_noise(text: str) -> str:
-    """Remove noisy `docker run` auto-pull progress lines so the LLM only sees
-    actual tool output."""
-    lines = [ln for ln in (text or "").splitlines() if not _DOCKER_PULL_NOISE_RE.match(ln.strip())]
+    """Remove noisy `docker run` auto-pull progress lines and ANSI color codes
+    so the LLM and saved trajectories only see clean plain-text tool output."""
+    cleaned = _ANSI_ESC_RE.sub("", text or "")
+    lines = [ln for ln in cleaned.splitlines() if not _DOCKER_PULL_NOISE_RE.match(ln.strip())]
     return "\n".join(lines).strip()
 
 

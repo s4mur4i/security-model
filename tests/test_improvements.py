@@ -465,3 +465,61 @@ def test_ensure_safe_tempdir_redirects_windows_default_temp(tmp_path):
         assert os.path.isdir(expected)
         assert os.environ["TEMP"] == expected
         assert os.environ["TMP"] == expected
+
+
+def test_cpe_version_applicability_and_banner():
+    # Vulnerable version inside CPE range -> affected
+    doc_vuln = (
+        "CVE-2021-21311\nAdminer SSRF.\n\n"
+        "Affected CPEs: adminer/adminer (>=4.0.0 <4.7.9)"
+    )
+    st, ver = dispatch._evaluate_version_applicability("Adminer:4.7.8", doc_vuln, {"adminer"})
+    assert (st, ver) == ("affected", "4.7.8")
+
+    # Patched version outside CPE range -> not_affected
+    doc_patched = (
+        "CVE-2026-79768\nApache mod_userdir.\n\n"
+        "Affected CPEs: apache/http_server (>=2.4.0 <2.4.69)"
+    )
+    st2, ver2 = dispatch._evaluate_version_applicability("Apache httpd 2.4.71", doc_patched, {"http_server", "httpd"})
+    assert (st2, ver2) == ("not_affected", "2.4.71")
+
+    # Banner emitted when all annotated hits are not_affected
+    res = {
+        "ids": [["CVE-2026-79768"]],
+        "documents": [[doc_patched]],
+        "metadatas": [[{"cvss": 5.3, "severity": "MEDIUM", "_version_status": "not_affected", "_queried_version": "2.4.71"}]],
+        "distances": [[0.1]],
+    }
+    formatted = dispatch._fmt_hits(res, kind="cve")
+    assert "[VERSION CHECK: Observed version 2.4.71 did NOT match" in formatted
+    assert "NOT_AFFECTED" in formatted
+
+
+def test_render_typed_strips_qwen_json_fences_and_ansi():
+    import build_feedback_dataset as bfd
+
+    typed = [
+        {"role": "user", "text": "Authorized test"},
+        {
+            "role": "assistant",
+            "thought": '```json\n{"function_name": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}}\n```',
+            "tool": "run_tool",
+            "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"},
+        },
+        {"role": "tool", "content": "\x1b[32m200 OK\x1b[0m Apache"},
+        {"role": "assistant", "text": "Assessment complete."},
+    ]
+    txt = bfd.render_typed(typed)
+    assert txt is not None
+    assert '"function_name"' not in txt
+    assert "\x1b[" not in txt
+    assert "<tool_call>" in txt
+    msgs = bfd.render_typed_messages(typed)
+    assert msgs and msgs[0]["role"] == "system"
+    assert '"function_name"' not in json.dumps(msgs)
+
+
+def test_runner_strips_ansi_codes():
+    raw = "\x1b[92mCVE-2026-109618\x1b[0m [\x1b[31mcritical\x1b[0m] http://t"
+    assert runner._strip_docker_pull_noise(raw) == "CVE-2026-109618 [critical] http://t"

@@ -40,7 +40,7 @@ _CLASS_KEYWORDS = {
 # backends exceed the startup window or pull flaky images). Excluded from
 # auto-discovery; override via SKIP_VULHUB_PRODUCTS env (comma/space separated).
 SKIP_VULHUB_PRODUCTS = frozenset(
-    p for p in os.environ.get("SKIP_VULHUB_PRODUCTS", "activemq,airflow").replace(",", " ").split() if p
+    p for p in os.environ.get("SKIP_VULHUB_PRODUCTS", "activemq,airflow,budibase,cacti").replace(",", " ").split() if p
 )
 
 

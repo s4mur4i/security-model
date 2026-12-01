@@ -165,7 +165,7 @@ def main():
                     bucket.append(json.loads(line))
 
     # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files
-    extra_text_rows = []
+    extra_rows = []
     if "--include-benchmark-wins" in sys.argv or os.environ.get("INCLUDE_BENCHMARK_WINS") == "1":
         import glob as _glob
         for wp in sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl"))):
@@ -175,10 +175,16 @@ def main():
                     if not line:
                         continue
                     obj = json.loads(line)
-                    if obj.get("text"):
-                        extra_text_rows.append({"text": obj["text"]})
+                    # Skip legacy un-sanitized teacher wins containing raw Qwen JSON fences
+                    raw_txt = obj.get("text") or ""
+                    if '"function_name"' in raw_txt:
+                        continue
+                    if fmt == "messages" and isinstance(obj.get("messages"), list) and obj["messages"]:
+                        extra_rows.append({"messages": obj["messages"]})
+                    elif raw_txt:
+                        extra_rows.append({"text": raw_txt})
 
-    if not syn_trajs and not live_trajs and not extra_text_rows:
+    if not syn_trajs and not live_trajs and not extra_rows:
         print(f"  no trajectories in {traj_dir}", file=sys.stderr)
         sys.exit(1)
 
@@ -192,7 +198,7 @@ def main():
         rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
         (valid_rows if bucket < vfrac * 1000 else train_live).append(rec)
 
-    train_live_all = train_live + extra_text_rows
+    train_live_all = train_live + extra_rows
     blended_train = blend_live_and_synthetic(train_syn, train_live_all, target_live_ratio=live_ratio)
 
     with open(train_p, "w", encoding="utf-8") as ftr, open(valid_p, "w", encoding="utf-8") as fva:
