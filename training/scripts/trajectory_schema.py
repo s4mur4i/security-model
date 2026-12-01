@@ -75,14 +75,14 @@ AGENT_TOOLS = [
         "description": "Run one security tool against a target — the single surface for recon, "
                        "scanning and enumeration. Scoped tools hit the in-scope host: "
                        "httpx (HTTP fingerprint), nmap (port/service scan), nuclei (known-vuln "
-                       "scan), masscan (fast port sweep), nikto (web server), whatweb (web "
-                       "fingerprint), netexec (SMB enum). External tools (active mode) reach "
-                       "wider: theharvester/dnstwist (domain OSINT), sherlock (username), "
-                       "trivy/grype/syft (scan a container image ref), trufflehog (git-URL secrets). "
+                       "scan), ffuf (web directory/route discovery), masscan (fast port sweep), "
+                       "nikto (web server), whatweb (web fingerprint), netexec (SMB enum). "
+                       "External tools (active mode) reach wider: theharvester/dnstwist (domain OSINT), "
+                       "sherlock (username), trivy/grype/syft (scan a container image ref), trufflehog (git-URL secrets). "
                        "Each runs a safe fixed configuration; supply only the target.",
         "parameters": {"type": "object", "properties": {
             "tool": {"type": "string",
-                     "enum": ["httpx", "nmap", "nuclei", "masscan", "nikto", "whatweb",
+                     "enum": ["httpx", "nmap", "nuclei", "ffuf", "masscan", "nikto", "whatweb",
                               "netexec", "theharvester", "dnstwist", "sherlock",
                               "trivy", "grype", "syft", "trufflehog"]},
             "target": {"type": "string",

@@ -156,6 +156,11 @@ def exec_phase(phase: str) -> int:
                              REPO_ROOT, synth], env=env, cwd=REPO_ROOT).returncode
         if r1 != 0:
             return r1
+        webapp = os.path.join(REPO_ROOT, "data/processed/trajectories/webapp_synthetic.jsonl")
+        r2 = subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/gen_webapp_trajectories.py"),
+                             REPO_ROOT, webapp], env=env, cwd=REPO_ROOT).returncode
+        if r2 != 0:
+            return r2
         return subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/trajectories_to_mlx.py"),
                                os.path.join(REPO_ROOT, "data/processed/trajectories"),
                                os.path.join(REPO_ROOT, "data/processed/mlx")],

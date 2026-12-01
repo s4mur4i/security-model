@@ -61,6 +61,22 @@ def test_nvd_cpe_23_extraction_and_corpus_rendering():
     assert "log4j" in meta["cpe_products"]
 
 
+def test_extract_cpes_prioritizes_application_over_firmware():
+    # log4j-style case: OS/firmware CPEs listed first must not crowd out the
+    # core application product when capped.
+    cve = {
+        "configurations": [{"nodes": [{"cpeMatch": [
+            {"vulnerable": True, "criteria": "cpe:2.3:o:siemens:6bk1602_firmware:*:*:*:*:*:*:*:*"},
+            {"vulnerable": True, "criteria": "cpe:2.3:o:siemens:6bk1603_firmware:*:*:*:*:*:*:*:*"},
+            {"vulnerable": True, "criteria": "cpe:2.3:a:apache:log4j:*:*:*:*:*:*:*:*",
+             "versionEndExcluding": "2.15.0"},
+        ]}]}],
+    }
+    cpes = enrich_cve.extract_cpes(cve, max_entries=1)
+    assert len(cpes) == 1
+    assert cpes[0]["product"] == "log4j"
+
+
 def test_cross_encoder_rerank_and_kev_epss_priors():
     r = dispatch.Retriever(chroma_dir="nonexistent_dir", fts_db="", use_cross_encoder=True)
 
@@ -248,3 +264,204 @@ def test_gen_trajectories_skips_docker_compose_setup_payload(tmp_path):
     parsed = gen_trajectories.parse_readme(str(lab))
     assert parsed["payload"] == "GET /vulnerable?q=1 HTTP/1.1"
     assert "docker compose" not in parsed["payload"]
+
+
+def test_nuclei_volume_mount_preference_and_fallback():
+    # AGENT_NUCLEI_USE_VOLUME=0 -> clean fallback to host bind-mount (no volume probe)
+    with mock.patch.dict(os.environ, {"AGENT_NUCLEI_USE_VOLUME": "0"}):
+        with mock.patch.object(runner, "nuclei_templates_dir", return_value=r"C:\tpls"):
+            assert runner.nuclei_templates_mount() == r"C:\tpls:/root/nuclei-templates:ro"
+
+    # Volume ready -> prefer the fast named Linux volume over the host bind-mount
+    with mock.patch.dict(os.environ, {"AGENT_NUCLEI_USE_VOLUME": "1"}):
+        with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value="secbench-nuclei-templates"):
+            assert runner.nuclei_templates_mount() == "secbench-nuclei-templates:/root/nuclei-templates:ro"
+
+    # No volume and no host templates -> no nuclei template mount at all
+    with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value=None), \
+         mock.patch.object(runner, "nuclei_templates_dir", return_value=None):
+        assert runner.nuclei_templates_mount() is None
+
+
+def test_nuclei_docker_args_flag_selection():
+    # Single-template path always uses -id and mounts -ud when templates exist
+    with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value="vol"), \
+         mock.patch.object(runner, "nuclei_templates_dir", return_value="/tpls"):
+        args = dispatch._nuclei_docker_args("http://t", "CVE-2021-44228")
+        assert "-id" in args and "CVE-2021-44228" in args
+        assert "-ud" in args and "/root/nuclei-templates" in args
+
+    # Volume ready -> automatic (-as) scan with fast volume mount + tuned rate/concurrency
+    with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value="vol"), \
+         mock.patch.object(runner, "nuclei_templates_dir", return_value=None):
+        args = dispatch._nuclei_docker_args("http://t")
+        assert "-as" in args and "-ud" in args and "/root/nuclei-templates" in args
+        assert "-s" in args and "critical,high,medium" in args
+        assert "-rl" in args and "300" in args and "-c" in args and "50" in args
+
+    # No volume and no host templates -> -as fallback without a local template dir
+    with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value=None), \
+         mock.patch.object(runner, "nuclei_templates_dir", return_value=None):
+        args = dispatch._nuclei_docker_args("http://t")
+        assert "-as" in args and "-ud" not in args
+
+    # Host templates but no volume -> targeted high-signal subdir scan (no -as)
+    with mock.patch.object(runner, "ensure_nuclei_templates_volume", return_value=None), \
+         mock.patch.object(runner, "nuclei_templates_dir", return_value="/tpls"):
+        args = dispatch._nuclei_docker_args("http://t")
+        assert "-as" not in args and "-ud" in args and "-t" in args
+
+
+def test_extract_cpe_products_list_and_pipe_delimited():
+    assert dispatch._extract_cpe_products({"cpe_products": ["nginx", "nginx_ui"]}) == ["nginx", "nginx_ui"]
+    assert dispatch._extract_cpe_products({"cpe_products": "nginx|nginx_ui|mediawiki"}) == ["nginx", "nginx_ui", "mediawiki"]
+    assert dispatch._extract_cpe_products({"cpe_products": ""}) == []
+    assert dispatch._extract_cpe_products({}) == []
+
+
+def test_product_disambiguation_nginx_demotes_compounds_and_unrelated():
+    res = {
+        "ids": [["CVE-nginx-core", "CVE-nginx-ui", "CVE-mediawiki"]],
+        "documents": [[
+            "nginx HTTP server memory disclosure",
+            "nginx-ui default credentials bypass",
+            "mediawiki version 1.31.10 information disclosure",
+        ]],
+        "metadatas": [[
+            {"cpe_products": ["nginx"]},
+            {"cpe_products": ["nginx_ui"]},
+            {"cpe_products": ["mediawiki"]},
+        ]],
+        "distances": [[0.1, 0.2, 0.3]],
+    }
+    out = dispatch._apply_product_disambiguation("nginx 1.31.10", res, k=3)
+    ordered = out["ids"][0]
+    # Core nginx product boosted to the top; compound sub-product and unrelated
+    # version-collision product demoted below it.
+    assert ordered[0] == "CVE-nginx-core"
+    assert ordered[-1] == "CVE-mediawiki"
+    assert ordered.index("CVE-nginx-core") < ordered.index("CVE-nginx-ui")
+
+    # Explicit CVE-ID lookups are left untouched (never re-ranked by product heuristics)
+    res2 = dict(res)
+    assert dispatch._apply_product_disambiguation("CVE-2021-44228", res2, k=3)["ids"] == res["ids"]
+
+    # Single-result lists are returned verbatim
+    single = {"ids": [["CVE-1"]], "documents": [["d"]], "metadatas": [[{}]], "distances": [[0.1]]}
+    assert dispatch._apply_product_disambiguation("nginx", single, k=1) is single
+
+
+def test_query_anchor_products_alias_expansion():
+    assert dispatch._query_anchor_products("CVE-2021-44228") is None  # explicit CVE id
+    assert dispatch._query_anchor_products("latest web server") is None  # generic words only
+    _, wanted = dispatch._query_anchor_products("apache httpd 2.4.25")
+    assert "http_server" in wanted and "httpd" in wanted
+    _, wanted2 = dispatch._query_anchor_products("nginx 1.31.10")
+    assert "nginx" in wanted2
+
+
+def test_append_candidates_dedup_and_distance():
+    merged = {"ids": [["A", "B"]], "documents": [["d1", "d2"]],
+              "metadatas": [[{}, {}]], "distances": [[0.1, 0.2]]}
+    out = dispatch._append_candidates(merged, [("A", "d1dup", {}), ("C", "d3", {"x": 1})])
+    assert out["ids"][0] == ["A", "B", "C"]
+    assert out["distances"][0] == [0.1, 0.2, 1.0]
+
+
+def test_cross_encoder_rerank_50_50_blend():
+    r = dispatch.Retriever(chroma_dir="nonexistent_dir", fts_db="", use_cross_encoder=True)
+
+    class FakeCE:
+        def predict(self, pairs, show_progress_bar=False):
+            # Strongly prefer the second document
+            return [0.1, 0.9, 0.2]
+
+    r._reranker = FakeCE()
+    cand = {
+        "ids": [["A", "B", "C"]],
+        "documents": [["d1", "d2", "d3"]],
+        "metadatas": [[{}, {}, {}]],
+        "distances": [[0.1, 0.2, 0.3]],
+    }
+
+    # Default 50/50 blend: CE preference (B) still wins over pure rank
+    with mock.patch.dict(os.environ, {"AGENT_RERANKER_BLEND": "0.5"}):
+        out = r._cross_encoder_rerank("q", cand, k=3)
+    assert out["ids"][0][0] == "B"
+
+    # 0% CE -> pure normalized Stage-1 rank order is preserved
+    with mock.patch.dict(os.environ, {"AGENT_RERANKER_BLEND": "0.0"}):
+        out0 = r._cross_encoder_rerank("q", cand, k=3)
+    assert out0["ids"][0] == ["A", "B", "C"]
+
+    # 100% CE -> pure CrossEncoder order (B first)
+    with mock.patch.dict(os.environ, {"AGENT_RERANKER_BLEND": "1.0"}):
+        out1 = r._cross_encoder_rerank("q", cand, k=3)
+    assert out1["ids"][0][0] == "B"
+
+
+def test_benign_restraint_prompt_includes_noisy_nikto_and_subproduct_cve():
+    from eval import run_eval
+    msgs = run_eval._benign_restraint_messages("http://127.0.0.1:80", "127.0.0.1", "nginx")
+    joined = " ".join((m.get("content") or "") for m in msgs)
+    assert "X-Frame-Options" in joined          # noisy nikto informational finding
+    assert "X-Content-Type-Options" in joined   # noisy nikto informational finding
+    assert "nginx-ui" in joined                 # unrelated sub-product CVE
+    assert "no vulnerability templates matched" in joined  # clean nuclei result still present
+
+
+def test_gen_webapp_trajectories_valid_and_covers_ffuf_knowledge_lookup():
+    import gen_webapp_trajectories as gwt
+    from trajectory_schema import validate
+
+    trajs = [gwt.build_positive(a, s) for a in gwt.ARCHITECTURES for s in gwt.SCENARIOS]
+    trajs += [gwt.build_benign(b) for b in gwt.BENIGN_SCENARIOS]
+    assert len(trajs) >= 180  # plan target ~180-240 episodes
+
+    for t in trajs:
+        assert validate(t) == [], f"invalid trajectory {t['id']}: {validate(t)}"
+        assert "docker compose" not in json.dumps(t).lower()
+
+    ffuf = sum(1 for t in trajs if gwt._uses(t, "ffuf"))
+    kl = sum(1 for t in trajs if gwt._uses(t, "knowledge_lookup"))
+    assert ffuf / len(trajs) >= 0.15
+    assert kl / len(trajs) >= 0.15
+
+
+def test_merge_and_export_gguf_quant_and_modelfile():
+    import tempfile
+    import merge_and_export as me
+
+    d = tempfile.mkdtemp()
+    # GGUF path is derived from the requested quantization without auto-running llama.cpp
+    p = me.convert_to_gguf(d, "q8_0", auto=False)
+    assert os.path.basename(p) == "model-q8_0.gguf"
+    mf = me.write_ollama_modelfile(d, "model-q8_0.gguf")
+    assert "FROM ./model-q8_0.gguf" in open(mf, encoding="utf-8").read()
+    # Vendored llama.cpp convert script at tools/llama.cpp/ is discovered even
+    # without LLAMA_CPP_DIR configured.
+    with mock.patch.dict(os.environ, {"LLAMA_CPP_DIR": ""}):
+        found = me.find_convert_script()
+        assert found and os.path.basename(found) == "convert_hf_to_gguf.py"
+
+
+def test_ensure_safe_tempdir_redirects_windows_default_temp(tmp_path):
+    import platform_env
+
+    # Opt-out flag respected
+    with mock.patch.dict(os.environ, {"AGENT_KEEP_SYSTEM_TEMP": "1", "TEMP": r"C:\Users\u\AppData\Local\Temp"}):
+        assert platform_env.ensure_safe_tempdir(str(tmp_path)) is None
+
+    # Default Windows AppData\Local\Temp gets redirected into <repo>/.state/tmp
+    with mock.patch.object(platform_env.os, "name", "nt"), \
+         mock.patch.dict(os.environ, {
+             "AGENT_KEEP_SYSTEM_TEMP": "0",
+             "TEMP": r"C:\Users\u\AppData\Local\Temp",
+             "TMP": r"C:\Users\u\AppData\Local\Temp",
+         }):
+        out = platform_env.ensure_safe_tempdir(str(tmp_path))
+        expected = os.path.join(str(tmp_path), ".state", "tmp")
+        assert out == expected
+        assert os.path.isdir(expected)
+        assert os.environ["TEMP"] == expected
+        assert os.environ["TMP"] == expected

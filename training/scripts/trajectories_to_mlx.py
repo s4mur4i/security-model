@@ -2,7 +2,8 @@
 """Phase 3 — render agent trajectories into MLX-LM training text.
 
 Usage: python -I trajectories_to_mlx.py <traj_dir> <out_dir> [--valid-frac 0.1]
-  traj_dir : data/processed/trajectories (reads synthetic.jsonl + live.jsonl)
+  traj_dir : data/processed/trajectories (reads synthetic.jsonl +
+             webapp_synthetic.jsonl + live.jsonl)
   out_dir  : data/processed/mlx  ->  train.jsonl, valid.jsonl  ({"text": ...})
 
 Each trajectory becomes one training string in Hermes-3 / ChatML
@@ -153,7 +154,9 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
 
     syn_trajs, live_trajs = [], []
-    for name, bucket in (("synthetic.jsonl", syn_trajs), ("live.jsonl", live_trajs)):
+    for name, bucket in (("synthetic.jsonl", syn_trajs),
+                         ("webapp_synthetic.jsonl", syn_trajs),
+                         ("live.jsonl", live_trajs)):
         p = os.path.join(traj_dir, name)
         if os.path.exists(p):
             for line in open(p, encoding="utf-8"):

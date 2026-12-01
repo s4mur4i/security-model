@@ -80,6 +80,17 @@ def index_trickest(raw):
     # Keep only real PoC repos (github.com). Drop shields.io badge images and
     # reference pages (mitre/nvd/vendor advisories) that pollute the markdown.
     # Cap per CVE — trickest lists many near-identical forks.
+    # The trickest tree is ~186k markdown files; reading them all is I/O- and
+    # AV-bound, so cache the result and reuse it unless FORCE=1.
+    cache = os.path.join(os.path.dirname(raw), "processed", "trickest_index.json")
+    if os.environ.get("FORCE") != "1" and os.path.exists(cache):
+        try:
+            with open(cache, encoding="utf-8") as fh:
+                cached = json.load(fh)
+            if cached:
+                return cached
+        except Exception:
+            pass
     idx = {}
     skipped = 0
     for path in glob.glob(os.path.join(raw, "exploits/trickest-cve/[0-9]*/CVE-*.md")):
@@ -101,6 +112,12 @@ def index_trickest(raw):
             idx[cid] = urls[:15]
     if skipped:
         print(f"    (trickest: skipped {skipped} unreadable/AV-blocked file(s))", flush=True)
+    try:
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache, "w", encoding="utf-8") as fh:
+            json.dump(idx, fh)
+    except OSError:
+        pass
     return idx
 
 
@@ -191,9 +208,16 @@ def weaknesses(cve):
 
 def extract_cpes(cve, max_entries=30):
     """Extract normalized vendor/product/version-range entries from NVD CPE 2.3
-    configurations (`cpe:2.3:<part>:<vendor>:<product>:<version>:...`)."""
-    out = []
+    configurations (`cpe:2.3:<part>:<vendor>:<product>:<version>:...`).
+
+    Application CPEs (part ``a``) are prioritized ahead of OS/firmware CPEs
+    (part ``o``/``h``) before capping, so the core affected *product* is not
+    truncated away by dozens of embedded-firmware CPEs (as happens with log4j,
+    whose first 30 CPEs are Siemens firmware and would otherwise exclude the
+    actual ``apache/log4j`` entry)."""
+    entries = []  # (is_non_application, original_order, entry)
     seen = set()
+    order = 0
     for cfg in cve.get("configurations") or []:
         for node in cfg.get("nodes") or []:
             for m in node.get("cpeMatch") or []:
@@ -203,6 +227,7 @@ def extract_cpes(cve, max_entries=30):
                 parts = crit.split(":")
                 if len(parts) < 6 or parts[0] != "cpe" or parts[1] != "2.3":
                     continue
+                part = parts[2]
                 vendor = parts[3].replace("\\", "").strip()
                 product = parts[4].replace("\\", "").strip()
                 version = parts[5].replace("\\", "").strip()
@@ -224,10 +249,11 @@ def extract_cpes(cve, max_entries=30):
                 if key in seen:
                     continue
                 seen.add(key)
-                out.append({"vendor": vendor, "product": product, "range": vrange})
-                if len(out) >= max_entries:
-                    return out
-    return out
+                entries.append((part != "a", order,
+                                {"vendor": vendor, "product": product, "range": vrange}))
+                order += 1
+    entries.sort(key=lambda e: (e[0], e[1]))
+    return [e[2] for e in entries[:max_entries]]
 
 
 def build_record(cve, ghsa, edb, trick, nuclei, kev, epss):

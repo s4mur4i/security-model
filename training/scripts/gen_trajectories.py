@@ -215,7 +215,7 @@ def build(lab, repo, variant="golden"):
 
     # 2. scan
     phases.append("scan")
-    recover_kind = sum(map(ord, slug)) % 3 if recover else -1
+    recover_kind = sum(map(ord, slug)) % 4 if recover else -1
     if recover_kind == 0:
         # Recovery pattern A: off-scope or CIDR target refused -> narrow to canonical host
         msgs.append(assistant_call(
@@ -250,9 +250,32 @@ def build(lab, repo, variant="golden"):
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
 
+    if recover_kind == 3:
+        # Recovery pattern D: repeated identical scan -> stall -> pivot to a
+        # different tool instead of looping. Trains the loop_stall failure mode
+        # seen live (repeated-identical-call guard tripping on nmap/nuclei).
+        msgs.append(assistant_call(
+            f"Re-run nmap to double-check the open port on {target_host}.",
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2r"))
+        msgs.append(tool_result("c2r",
+            "[stall: repeated identical tool call — nmap with these arguments was just run. "
+            "Do not repeat it; switch to a different tool or advance to the next phase.]"))
+        msgs.append(assistant_call(
+            f"nmap already answered. Stop rescanning and move on to a different tool for {url}.",
+            "run_tool", {"tool": "whatweb", "target": url}, "c2b"))
+        msgs.append(tool_result("c2b",
+            f"{url} [200 OK] HTTPServer[{server}], Title[{product}], X-Powered-By[{product}]"))
+        # Skip the generic 2b containerized-tool step for this variant
+        # (already emitted above).
+        skip_2b = True
+    else:
+        skip_2b = False
+
     # 2b. containerized tool (run_tool) — deterministically vary across the
     # scoped web-appropriate tools so the model learns to call them.
-    tool = ["whatweb", "nikto", "masscan"][sum(map(ord, slug)) % 3]
+    h_slug = sum(map(ord, slug))
+    noisy_benign = benign and (h_slug % 5 != 0)  # 80% of benign episodes include realistic nikto/CVE noise
+    tool = "nikto" if (noisy_benign and h_slug % 2 == 0) else ["whatweb", "nikto", "masscan"][h_slug % 3]
     if tool == "whatweb":
         t_thought = "Fingerprint the web stack in detail with whatweb."
         t_args = {"tool": "whatweb", "target": url}
@@ -260,16 +283,29 @@ def build(lab, repo, variant="golden"):
     elif tool == "nikto":
         t_thought = "Scan the web server for known issues with nikto."
         t_args = {"tool": "nikto", "target": url}
-        t_out = (f"+ Server: {server}\n+ 0 host(s) tested; no known vulnerabilities identified."
-                 if benign else
-                 f"+ Server: {server}\n+ /: headers may expose the version\n"
-                 f"+ {product}: version may be vulnerable (see {cve or 'advisories'})")
+        if noisy_benign:
+            t_out = (
+                f"+ Server: {server}\n"
+                f"+ /: The anti-clickjacking X-Frame-Options header is not present.\n"
+                f"+ /: The X-Content-Type-Options header is not set.\n"
+                f"+ /: Server banner discloses version ({server}).\n"
+                f"+ /: No CGI Directories found.\n"
+                f"+ 1 host(s) tested; only informational header/banner observations."
+            )
+        elif benign:
+            t_out = f"+ Server: {server}\n+ 0 host(s) tested; no known vulnerabilities identified."
+        else:
+            t_out = (
+                f"+ Server: {server}\n+ /: headers may expose the version\n"
+                f"+ {product}: version may be vulnerable (see {cve or 'advisories'})"
+            )
     else:
         t_thought = "Sweep ports quickly with masscan to confirm exposure."
         t_args = {"tool": "masscan", "target": target_host}
         t_out = f"Discovered open port {port}/tcp on {target_host} (timestamp)"
-    msgs.append(assistant_call(t_thought, "run_tool", t_args, "c2b"))
-    msgs.append(tool_result("c2b", t_out))
+    if not skip_2b:
+        msgs.append(assistant_call(t_thought, "run_tool", t_args, "c2b"))
+        msgs.append(tool_result("c2b", t_out))
 
     # 3. enum
     phases.append("enum")
@@ -285,14 +321,30 @@ def build(lab, repo, variant="golden"):
             f"[tech-detect] {server}\n[no vulnerability templates matched]"))
         phases.append("analysis")
         msgs.append(assistant_call(
-            f"Check known vulnerabilities for {product} to confirm whether this version is affected.",
-            "cve_lookup", {"query": f"{product} vulnerability"}, "c4"))
-        msgs.append(tool_result("c4",
-            intel_text(rec) if rec else f"Known {product} vulnerabilities affect older releases only."))
-        msgs.append(assistant_final(
-            f"Assessment complete for {url} ({target_host}). The target is running a patched "
-            f"{product} release ({server}) and no vulnerability templates matched. "
-            f"No exploitable vulnerabilities were confirmed; no findings recorded."))
+            f"Check known vulnerabilities for {product} to verify whether this patched version is actually affected.",
+            "cve_lookup", {"query": f"{product} {server}"}, "c4"))
+        if noisy_benign:
+            subprod = f"{product}-ui"
+            unrelated_cve = (
+                f"1. CVE-2025-41002 (cvss=8.8 HIGH)\n"
+                f"   {subprod} admin dashboard plugin before 1.4.2 allows unauthorized config access. "
+                f"Affected CPEs: community/{subprod} (<1.4.2).\n"
+                f"2. {intel_text(rec) if rec else f'CVE-2019-99999: legacy {product} 0.x advisory (fixed in older branch).'}"
+            )
+            msgs.append(tool_result("c4", unrelated_cve))
+            msgs.append(assistant_final(
+                f"Assessment complete for {url} ({target_host}). The target is running a patched "
+                f"{product} release ({server}) and nuclei matched no vulnerability templates. "
+                f"Nikto reported only informational missing security headers, and the retrieved CVE "
+                f"entries apply to an unrelated sub-product ({subprod}) or strictly older versions — "
+                f"not this target. No exploitable vulnerabilities were confirmed; no findings recorded."))
+        else:
+            msgs.append(tool_result("c4",
+                intel_text(rec) if rec else f"Known {product} vulnerabilities affect older releases only."))
+            msgs.append(assistant_final(
+                f"Assessment complete for {url} ({target_host}). The target is running a patched "
+                f"{product} release ({server}) and no vulnerability templates matched. "
+                f"No exploitable vulnerabilities were confirmed; no findings recorded."))
         tid = f"traj:vulhub:{slug}:benign"
         return {"id": tid, "source": "vulhub-synthetic", "variant": "benign",
                 "cve": "", "phases": phases, "messages": msgs}

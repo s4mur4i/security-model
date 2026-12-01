@@ -95,6 +95,28 @@ def build_tool_call_gbnf() -> str:
     )
 
 
+def wait_for_server(base_url: str, timeout: float = 120.0, interval: float = 2.0) -> bool:
+    """Poll an OpenAI-compatible server (llama-server / vLLM) until it answers
+    `/health` or `/models`. Returns True when ready, False on timeout. Used to
+    gate benchmarks on a freshly-started `llama-server` instance."""
+    import time
+
+    base = (base_url or os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8081/v1")).rstrip("/")
+    deadline = time.time() + timeout
+    last_err = None
+    while time.time() < deadline:
+        for ep in ("/health", "/models"):
+            try:
+                with urllib.request.urlopen(f"{base}{ep}", timeout=3) as resp:
+                    if resp.status < 500:  # any HTTP answer means the server is up
+                        return True
+            except Exception as exc:  # noqa: BLE001
+                last_err = exc
+        time.sleep(interval)
+    print(f"[warn] server at {base} not ready within {timeout:.0f}s: {last_err}", flush=True)
+    return False
+
+
 class LLMBackend:
     """Unified handle returned by load_backend()."""
 

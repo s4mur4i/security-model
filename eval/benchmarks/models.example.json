@@ -51,6 +51,15 @@
       "notes": "Merged GGUF served via `llama-server` (2-4x faster tok/s; combine with AGENT_CONSTRAINED_TOOLS=1)"
     },
     {
+      "name": "ours-ollama-fast",
+      "backend": "ollama",
+      "model": "pentest-v6",
+      "adapter": "",
+      "is_ours": true,
+      "enabled": true,
+      "notes": "Our merged Q8_0 GGUF served via Ollama (6.5x faster than 4-bit Transformers). Register with: ollama create pentest-v6 -f training/checkpoints/merged-v6/Modelfile"
+    },
+    {
       "name": "extra-openai-compat",
       "backend": "openai_compat",
       "model": "gpt-4o-mini",

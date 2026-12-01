@@ -26,11 +26,13 @@ Networking: set AGENT_DOCKER_NETWORK to the docker network your target lab is on
 reachable as host.docker.internal; pass that as the target when the lab is bound
 to the Mac host.
 """
+import io
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tarfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -56,13 +58,106 @@ def seclists_dir():
     return None
 
 
+NUCLEI_TEMPLATES_VOLUME = os.environ.get("AGENT_NUCLEI_VOLUME", "secbench-nuclei-templates")
+_NUCLEI_VOL_READY = False
+# High-signal subdirectories synced into the fast Linux ext4 Docker volume so
+# nuclei avoids Windows NTFS -> WSL2 9p stat latency while supporting both
+# broad web scans and exact CVE template verification (-id CVE-...).
+NUCLEI_VOLUME_SUBDIRS = (
+    "http/default-logins",
+    "http/exposures",
+    "http/misconfiguration",
+    "http/exposed-panels",
+    "http/technologies",
+    "http/vulnerabilities",
+    "http/cves",
+    "network",
+)
+
+
 def nuclei_templates_dir():
     """Return the local nuclei-templates directory if present, else None.
-    Mounted read-only (/nuclei-templates:ro) into ephemeral nuclei containers
+    Mounted read-only (/root/nuclei-templates:ro) into ephemeral nuclei containers
     so they never re-download ~200MB of templates from GitHub on every call."""
     cand = os.environ.get("AGENT_NUCLEI_TEMPLATES") or os.path.join(REPO_ROOT, "data", "raw", "tools", "nuclei-templates")
     if cand and os.path.isdir(cand):
         return os.path.abspath(cand)
+    return None
+
+
+def ensure_nuclei_templates_volume(force: bool = False) -> str | None:
+    """Ensure a persistent Linux-filesystem Docker named volume holds the local
+    nuclei templates. On Windows Docker Desktop, reading thousands of YAML files
+    from an ext4 Docker volume is 10-20x faster than an NTFS bind-mount.
+    Returns the volume name on success, or None to fall back to bind-mounting."""
+    global _NUCLEI_VOL_READY
+    if os.environ.get("AGENT_NUCLEI_USE_VOLUME", "1") == "0":
+        return None
+    if not docker_available():
+        return None
+    vol = os.environ.get("AGENT_NUCLEI_VOLUME", NUCLEI_TEMPLATES_VOLUME)
+    if _NUCLEI_VOL_READY and not force:
+        return vol
+
+    # Fast check: does volume already exist with our sync marker?
+    if not force:
+        try:
+            chk = subprocess.run(
+                ["docker", "run", "--rm", "-v", f"{vol}:/dst:ro", "alpine", "test", "-f", "/dst/.secbench_synced"],
+                capture_output=True, text=True, timeout=20,
+            )
+            if chk.returncode == 0:
+                _NUCLEI_VOL_READY = True
+                return vol
+        except Exception:
+            return None
+
+    nt = nuclei_templates_dir()
+    if not nt:
+        return None
+
+    try:
+        subprocess.run(["docker", "volume", "create", vol], capture_output=True, text=True, timeout=20, check=True)
+        proc = subprocess.Popen(
+            [
+                "docker", "run", "--rm", "-i",
+                "-v", f"{vol}:/dst",
+                "alpine", "sh", "-c",
+                "rm -rf /dst/* /dst/.secbench_synced 2>/dev/null || true; tar -xf - -C /dst && touch /dst/.secbench_synced",
+            ],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        assert proc.stdin is not None
+        with tarfile.open(fileobj=proc.stdin, mode="w|") as tf:
+            for rel in NUCLEI_VOLUME_SUBDIRS:
+                src = os.path.join(nt, *rel.split("/"))
+                if os.path.exists(src):
+                    tf.add(src, arcname=rel)
+            for meta_file in (".nuclei-ignore", "TEMPLATES-STATS.json"):
+                mp = os.path.join(nt, meta_file)
+                if os.path.isfile(mp):
+                    tf.add(mp, arcname=meta_file)
+        proc.stdin.close()
+        _, err = proc.communicate(timeout=180)
+        if proc.returncode == 0:
+            _NUCLEI_VOL_READY = True
+            return vol
+    except Exception:
+        return None
+    return None
+
+
+def nuclei_templates_mount() -> str | None:
+    """Return the Docker `-v` mount spec for `/root/nuclei-templates:ro`,
+    preferring the fast Linux Docker volume and falling back to host bind-mount."""
+    vol = ensure_nuclei_templates_volume()
+    if vol:
+        return f"{vol}:/root/nuclei-templates:ro"
+    nt = nuclei_templates_dir()
+    if nt:
+        return f"{nt}:/root/nuclei-templates:ro"
     return None
 
 # Core images the runner already drives (pulled by default in Phase 0).
@@ -262,9 +357,9 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
     rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
     extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else []
     if name == "nuclei":
-        nt = nuclei_templates_dir()
-        if nt:
-            extra += ["-v", f"{nt}:/root/nuclei-templates:ro"]
+        mount = nuclei_templates_mount()
+        if mount:
+            extra += ["-v", mount]
     return run_in_container(
         image, rewritten, timeout=timeout, network=net, extra=extra or None,
         mount_seclists=(name == "ffuf"),

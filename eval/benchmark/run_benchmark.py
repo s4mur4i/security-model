@@ -70,6 +70,7 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
     CLI spec syntax:
       base                         -> baseline (auto backend, no adapter)
       ours                         -> our CURRENT adapter (auto backend)
+      ours-fast                    -> our merged GGUF via Ollama (AGENT_FAST_MODEL, default pentest-v6)
       adapter:<name>               -> local adapter checkpoint <name>
       ollama:<model_tag>           -> Ollama model (e.g. ollama:qwen3:14b)
       openai:<model>[@<base_url>]  -> OpenAI-compatible API model
@@ -84,6 +85,9 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
                 specs.append({"name": "baseline-base", "backend": "auto", "model": "", "adapter": "", "is_baseline": True})
             elif raw == "ours":
                 specs.append({"name": "ours-current", "backend": "auto", "model": "", "adapter": "CURRENT", "is_ours": True})
+            elif raw == "ours-fast":
+                m = os.environ.get("AGENT_FAST_MODEL", "pentest-v6")
+                specs.append({"name": f"ours-fast-ollama-{m}", "backend": "ollama", "model": m, "adapter": "", "is_ours": True})
             elif raw.startswith("adapter:"):
                 ad = raw.split(":", 1)[1]
                 specs.append({"name": f"ours-{ad}", "backend": "auto", "model": "", "adapter": ad, "is_ours": True})
@@ -424,7 +428,7 @@ def run_benchmark(
         print(f"  [resume] {len(done_keys)} trial(s) already completed — skipping them.", flush=True)
 
     import loop
-    from llm_backend import load_backend
+    from llm_backend import load_backend, wait_for_server
 
     for mspec in models:
         mname = mspec["name"]
@@ -441,6 +445,8 @@ def run_benchmark(
                 base_url=mspec.get("base_url") or None,
                 api_key_env=mspec.get("api_key_env") or "OPENAI_API_KEY",
             )
+            if backend == "openai_compat" and mspec.get("base_url"):
+                wait_for_server(mspec["base_url"])
 
         for t in targets:
             if (mname, t.id) in done_keys:

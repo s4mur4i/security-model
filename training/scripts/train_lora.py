@@ -200,6 +200,7 @@ def run_peft(args):
         save_strategy="no",
         report_to="none",
         remove_unused_columns=False,
+        gradient_checkpointing=args.gradient_checkpointing,
     )
     trainer = Trainer(
         model=model,
@@ -244,6 +245,15 @@ def run_dpo(args):
     if not rows:
         print(f"ERROR: no valid preference pairs in {pairs_path}", file=sys.stderr)
         sys.exit(1)
+
+    # Guard against overfitting: DPO on a handful of pairs (e.g. 7) collapses the
+    # model's general tool-calling ability. Refuse to run below MIN_DPO_PAIRS.
+    min_pairs = int(os.environ.get("MIN_DPO_PAIRS", "50"))
+    if len(rows) < min_pairs:
+        print(f"ERROR: only {len(rows)} preference pairs (< MIN_DPO_PAIRS={min_pairs}); "
+              f"refusing DPO to avoid overfit/catastrophic forgetting. "
+              f"Run a larger live benchmark first, or override with MIN_DPO_PAIRS.", file=sys.stderr)
+        sys.exit(2)
 
     model_name = args.model or os.environ.get("AGENT_HF_MODEL", "NousResearch/Hermes-3-Llama-3.1-8B")
     use_cuda = torch.cuda.is_available()
@@ -302,6 +312,7 @@ def run_dpo(args):
         "report_to": "none",
         "max_length": args.max_seq_length,
         "max_prompt_length": min(1024, args.max_seq_length // 2),
+        "gradient_checkpointing": args.gradient_checkpointing,
     }
     dpo_cfg = DPOConfig(**{k: v for k, v in dpo_kw.items() if k in dpo_sig})
     trainer = DPOTrainer(
@@ -330,6 +341,8 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-4)
     ap.add_argument("--mask-prompt", action="store_true",
                     help="MLX: mask loss on prompt/non-assistant turns")
+    ap.add_argument("--gradient-checkpointing", action="store_true",
+                    help="Trade compute for lower activation memory (helps when VRAM is contended)")
     ap.add_argument("--dpo", action="store_true", help="Run DPO preference tuning via trl.DPOTrainer")
     ap.add_argument("--dpo-data", default="", help="Path to preference_pairs.jsonl")
     ap.add_argument("--dpo-beta", type=float, default=0.1)

@@ -36,6 +36,13 @@ _CLASS_KEYWORDS = {
     "info_disclosure": ("information disclosure", "sensitive data", "memory leak", "exposure"),
 }
 
+# Vulhub products whose compose labs consistently fail to start (Java apps + DB
+# backends exceed the startup window or pull flaky images). Excluded from
+# auto-discovery; override via SKIP_VULHUB_PRODUCTS env (comma/space separated).
+SKIP_VULHUB_PRODUCTS = frozenset(
+    p for p in os.environ.get("SKIP_VULHUB_PRODUCTS", "activemq,airflow").replace(",", " ").split() if p
+)
+
 
 @dataclass
 class TargetSpec:
@@ -93,6 +100,8 @@ def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
         if not cves:
             cves = list(dict.fromkeys(m.upper() for m in CVE_RE.findall(readme)))[:3]
         product = os.path.basename(os.path.dirname(lab))
+        if product in SKIP_VULHUB_PRODUCTS:
+            continue
         slug = os.path.relpath(lab, vulhub_dir).replace("\\", "/")
         classes = infer_vuln_classes(title + "\n" + readme[:1500])
         specs.append(TargetSpec(
@@ -108,6 +117,7 @@ def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
             container_port=container_port,
             host_port=host_port,
             tags=["vulhub", product] + classes,
+            startup_timeout=180,  # Java apps + DB backends need a longer window
         ))
     return specs
 

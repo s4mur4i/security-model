@@ -328,11 +328,12 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         last_call = sig
         # guard 2: same effective tool hammered consecutively without advancing.
         # Allow up to 4 consecutive calls with distinct arguments for iterative
-        # lookup/HTTP exploration tools, and 3x for coarse scanners.
+        # lookup/HTTP exploration tools, and 3x for coarse scanners (a few
+        # iterative calls are legitimate — don't false-positive on them).
         ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
         same_name_streak = same_name_streak + 1 if ident == prev_name else 0
         prev_name = ident
-        max_streak = 3 if name in ("cve_lookup", "knowledge_lookup", "run_exploit") else 2
+        max_streak = 4 if name in ("cve_lookup", "knowledge_lookup", "run_exploit") else 3
         if same_name_streak >= max_streak:
             stop_reason = "same_tool_stall"
             if not quiet:

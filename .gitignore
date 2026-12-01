@@ -37,3 +37,8 @@ data/processed/mlx_feedback/
 training/checkpoints/CURRENT
 eval/results/benchmarks/
 eval/benchmarks/models.json
+tools/llama.cpp/
+pip-*/
+pytest-of-*/
+torchinductor_*/
+tmp*/

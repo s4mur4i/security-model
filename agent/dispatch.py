@@ -193,6 +193,185 @@ def _fts_query_str(query: str) -> str:
     return " OR ".join(_fts_tokens(query))
 
 
+_VERSION_TOK_RE = re.compile(r"^v?\d+(?:\.\d+){1,3}(?:[a-z0-9._-]*)?$", re.IGNORECASE)
+_PRODUCT_CPE_ALIASES = {
+    "nginx": {"nginx"},
+    "httpd": {"http_server", "httpd", "apache_http_server"},
+    "apache": {"http_server", "httpd", "apache_http_server"},
+    "tomcat": {"tomcat"},
+    "struts": {"struts", "struts2"},
+    "struts2": {"struts", "struts2"},
+    "wordpress": {"wordpress"},
+    "openssh": {"openssh"},
+    "redis": {"redis"},
+    "mysql": {"mysql"},
+    "mariadb": {"mariadb"},
+    "postgresql": {"postgresql"},
+    "postgres": {"postgresql"},
+    "php": {"php"},
+    "jenkins": {"jenkins"},
+    "grafana": {"grafana"},
+    "elasticsearch": {"elasticsearch"},
+    "activemq": {"activemq"},
+    "solr": {"solr"},
+    "shiro": {"shiro"},
+    "log4j": {"log4j"},
+    "drupal": {"drupal"},
+    "joomla": {"joomla"},
+    "gitlab": {"gitlab"},
+    "confluence": {"confluence", "confluence_server", "confluence_data_center"},
+    "jira": {"jira", "jira_server", "jira_data_center"},
+}
+_GENERIC_QUERY_WORDS = frozenset({
+    "server", "web", "app", "application", "service", "software", "version",
+    "latest", "patched", "debian", "ubuntu", "alpine", "linux", "windows",
+    "http", "https", "tcp", "port", "open", "rce", "sqli", "xss", "ssrf",
+    "xxe", "csrf", "idor", "lfi", "ssti", "cve", "cves", "exploit", "exploits",
+    "remote", "code", "execution", "injection", "bypass", "disclosure",
+    "traversal", "arbitrary", "file", "read", "upload", "deserialization",
+    "authentication", "authorization", "privilege", "escalation", "denial",
+    "buffer", "overflow", "command", "sql", "cross", "site", "scripting",
+    "path", "directory", "known", "critical", "high", "medium", "low",
+}) | _FTS_STOPWORDS
+
+
+def _extract_cpe_products(meta: dict) -> list[str]:
+    """Normalize `cpe_products` from either FTS meta_json (list) or Chroma (pipe-joined str)."""
+    raw = (meta or {}).get("cpe_products")
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        items = [x.strip().lower() for x in raw.split("|") if x.strip()]
+    elif isinstance(raw, (list, tuple)):
+        items = [str(x).strip().lower() for x in raw if str(x).strip()]
+    else:
+        return []
+    return items
+
+
+def _query_anchor_products(query: str) -> tuple[list[str], set[str]] | None:
+    """Return ``(anchor_prods, wanted_cpes)`` for a product-focused query, or None
+    when the query is not product-focused (generic / version-only / CVE id).
+    ``wanted_cpes`` is alias-expanded (e.g. ``httpd`` -> ``http_server``)."""
+    if _CVE_ID_RE.search(query or ""):
+        return None
+    raw_toks = [t.lower() for t in _FTS_TOKEN_RE.findall(query or "")]
+    prod_toks = [
+        t for t in raw_toks
+        if t not in _GENERIC_QUERY_WORDS and not _VERSION_TOK_RE.match(t) and len(t) >= 2
+    ]
+    if not prod_toks:
+        return None
+    anchor_prods = [t for t in prod_toks if t in _PRODUCT_CPE_ALIASES]
+    # Special case: "apache struts" / "apache tomcat" -> anchor on the specific
+    # sub-project, not the generic "apache" vendor token.
+    if "apache" in anchor_prods and len(anchor_prods) > 1:
+        anchor_prods = [t for t in anchor_prods if t != "apache"]
+    if not anchor_prods and len(prod_toks) <= 4:
+        anchor_prods = prod_toks[:2]
+    if not anchor_prods:
+        return None
+    wanted = set()
+    for p in anchor_prods:
+        wanted.add(p)
+        wanted.update(_PRODUCT_CPE_ALIASES.get(p, ()))
+    return anchor_prods, wanted
+
+
+def _append_candidates(merged: dict, extra) -> dict:
+    """Append extra ``(cid, doc, meta)`` candidates to a fused result dict,
+    deduplicating by id. Appended candidates carry distance 1.0 (they come from
+    metadata lookup, not dense ranking) and are re-ranked by the disambiguation."""
+    if not extra:
+        return merged
+    ids = merged["ids"][0]
+    have = set(ids)
+    for cid, doc, meta in extra:
+        if cid in have:
+            continue
+        have.add(cid)
+        ids.append(cid)
+        merged["documents"][0].append(doc)
+        merged["metadatas"][0].append(meta or {})
+        merged["distances"][0].append(1.0)
+    return merged
+
+
+def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
+    """Product-aware CPE 2.3 disambiguation for CVE retrieval.
+
+    When a query names a product (e.g. `nginx 1.31.10` or `apache httpd 2.4.25`),
+    boost CVEs whose NVD CPE product matches the core product and demote:
+      * compound sub-products whose qualifier wasn't asked for (e.g. `nginx_ui`,
+        `nginx_controller`, `nginx_proxy_manager` when querying `nginx 1.31.10`),
+      * completely unrelated products that only collided on a version token
+        (e.g. `mediawiki` matching `1.31.10`).
+    """
+    ids = (res.get("ids") or [[]])[0]
+    if len(ids) <= 1:
+        return res
+    result = _query_anchor_products(query)
+    if not result:
+        return res
+    anchor_prods, wanted_cpes = result
+    q_parts = set(re.findall(r"[a-z0-9]+", (query or "").lower()))
+
+    docs = res["documents"][0]
+    metas = res["metadatas"][0]
+    dists = res["distances"][0]
+    n = len(ids)
+
+    scored = []
+    for idx in range(n):
+        base = (n - idx) / n  # normalized Stage-1 rank in (0, 1]
+        m = metas[idx] or {}
+        cpes = _extract_cpe_products(m)
+        doc_head = (docs[idx] or "")[:300].lower()
+        adj = 0.0
+
+        if cpes:
+            exact = any(cp in wanted_cpes for cp in cpes)
+            if exact:
+                adj += 0.25
+            else:
+                # Check for compound sub-product like `nginx_ui` / `nginx-controller`
+                # whose extra qualifier is NOT present in the query.
+                sub_mismatch = False
+                any_overlap = False
+                for cp in cpes:
+                    cp_parts = [pt for pt in re.split(r"[_.-]+", cp) if pt]
+                    if any(pt in q_parts for pt in cp_parts if len(pt) >= 3):
+                        any_overlap = True
+                    for p in anchor_prods:
+                        if p in cp_parts and cp not in wanted_cpes:
+                            extra_parts = [pt for pt in cp_parts if pt != p and pt not in q_parts]
+                            if extra_parts:
+                                sub_mismatch = True
+                if sub_mismatch:
+                    adj -= 0.35
+                elif not any_overlap:
+                    # Completely unrelated product (e.g. MediaWiki on "nginx 1.31.10")
+                    adj -= 0.45
+        else:
+            # Lightweight fallback when CPE metadata isn't present on the record
+            for p in anchor_prods:
+                # Detect common compound product names in title/lead sentence
+                for suffix in (" ui", "-ui", "_ui", " controller", " proxy manager", " ingress", " unit"):
+                    if (p + suffix) in doc_head and suffix.strip("-_ ") not in q_parts:
+                        adj -= 0.30
+                        break
+        scored.append((base + adj, -idx, idx))
+
+    scored.sort(reverse=True)
+    order = [idx for _, _, idx in scored[:k]]
+    return {
+        "ids": [[ids[i] for i in order]],
+        "documents": [[docs[i] for i in order]],
+        "metadatas": [[metas[i] for i in order]],
+        "distances": [[dists[i] for i in order]],
+    }
+
+
 def _apply_intel_priors(res: dict, k: int, kev_boost: float = 0.08, epss_boost: float = 0.05) -> dict:
     """Optional live-triage tie-breaker: subtly boost actively exploited (CISA KEV)
     and high-EPSS CVEs within an already-relevant candidate set without overriding
@@ -287,8 +466,19 @@ class Retriever:
         dists = res["distances"][0]
         pairs = [(query, (d or "")[:1000]) for d in docs]
         try:
-            scores = ce.predict(pairs, show_progress_bar=False)
-            order = sorted(range(len(ids)), key=lambda i: float(scores[i]), reverse=True)[:k]
+            raw_scores = [float(s) for s in ce.predict(pairs, show_progress_bar=False)]
+            n = len(ids)
+            s_min, s_max = min(raw_scores), max(raw_scores)
+            span = (s_max - s_min) if (s_max - s_min) > 1e-9 else 1.0
+            ce_weight = float(os.environ.get("AGENT_RERANKER_BLEND", "0.5"))
+            ce_weight = max(0.0, min(1.0, ce_weight))
+            blended = []
+            for i in range(n):
+                rrf_norm = 1.0 - (i / max(n - 1, 1))
+                ce_norm = (raw_scores[i] - s_min) / span if (s_max - s_min) > 1e-9 else 0.5
+                blended.append(((1.0 - ce_weight) * rrf_norm + ce_weight * ce_norm, -i, i))
+            blended.sort(reverse=True)
+            order = [i for _, _, i in blended[:k]]
             return {
                 "ids": [[ids[i] for i in order]],
                 "documents": [[docs[i] for i in order]],
@@ -375,6 +565,32 @@ class Retriever:
         except Exception:
             return []
 
+    def _cpe_product_candidates(self, products, limit=40):
+        """Return CVEs whose NVD `cpe_products` metadata exactly matches one of
+        `products`. Expands the candidate set for product-focused queries so the
+        core product surfaces even when BM25/embedding rank it outside the
+        top-N window (decouples disambiguation from CPE tokens in the text)."""
+        conn = self._ensure_fts()
+        if conn is None:
+            return []
+        out, seen = [], set()
+        try:
+            for p in products:
+                sql = (
+                    "SELECT f.id, f.text, m.meta_json FROM cve_fts f "
+                    "LEFT JOIN cve_meta m ON f.id = m.id "
+                    "WHERE EXISTS (SELECT 1 FROM json_each(m.meta_json, '$.cpe_products') "
+                    "WHERE lower(json_each.value) = lower(?)) LIMIT ?"
+                )
+                for cid, doc, mjson in conn.execute(sql, (p, limit)):
+                    if cid in seen:
+                        continue
+                    seen.add(cid)
+                    out.append((cid, doc, json.loads(mjson) if mjson else {}))
+        except Exception:
+            return []
+        return out
+
     def exact_lookup(self, collection, ids):
         """Fetch exact document ids from FTS meta table or Chroma without vector search."""
         ids = [i.upper() for i in ids if i]
@@ -434,7 +650,7 @@ class Retriever:
                         "distances": [[0.0 for _ in top]],
                     }
 
-        stage1_k = max(k * 4, 40) if (rerank and (self.use_cross_encoder or prioritize_intel)) else k
+        stage1_k = max(k * 4, 40) if (rerank and (collection == "cve" or self.use_cross_encoder or prioritize_intel)) else k
         fts_rows = self._fts_search(collection, query, limit=max(k * 4, 40), where=where) if rerank else []
 
         dense_res = None
@@ -452,10 +668,19 @@ class Retriever:
                 merged = _rrf_fuse(dense_res, fts_rows, k=stage1_k, w_dense=0.65, w_fts=0.35)
             else:
                 merged = _rrf_fuse(dense_res, fts_rows, k=stage1_k, w_dense=0.32, w_fts=0.68)
+                # Product-aware candidate expansion: pull in CVEs whose metadata
+                # cpe_products matches the query's product, so the core product is
+                # present for disambiguation even if BM25/dense ranked it out.
+                wanted = _query_anchor_products(query)
+                if wanted:
+                    merged = _append_candidates(merged, self._cpe_product_candidates(wanted[1], limit=stage1_k))
+                merged = _apply_product_disambiguation(query, merged, k=stage1_k)
             if self.use_cross_encoder:
                 merged = self._cross_encoder_rerank(query, merged, k=max(k, 20) if prioritize_intel else k)
         elif dense_res is not None:
             merged = _rerank(query, dense_res, stage1_k) if (rerank and dense_res["ids"][0]) else dense_res
+            if rerank and collection == "cve":
+                merged = _apply_product_disambiguation(query, merged, k=stage1_k)
             if rerank and self.use_cross_encoder:
                 merged = self._cross_encoder_rerank(query, merged, k=max(k, 20) if prioritize_intel else k)
         elif exact_rows:
@@ -665,16 +890,23 @@ _SAFE_TEMPLATE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
 def _nuclei_docker_args(url: str, template_id: str | None = None) -> list[str]:
     runner = _agent_runner()
-    nt = runner.nuclei_templates_dir()
+    vol = runner.ensure_nuclei_templates_volume()
+    has_templates = bool(vol or runner.nuclei_templates_dir())
     if template_id:
         args = ["-u", url, "-id", template_id, "-duc", "-silent", "-timeout", "5"]
-        if nt:
+        if has_templates:
             args += ["-ud", "/root/nuclei-templates"]
         return args
-    # Targeted high-signal web templates over the mounted local repo so Windows
-    # Docker bind-mounts finish in ~10-20s instead of walking 10k+ YAML files.
+    # Automatic Wappalyzer-guided scan (-as) over the fast Linux Docker volume
+    # loads 6,700+ templates (CVEs, misconfigs, exposures, default-logins) and
+    # completes in ~3s instead of timing out over Windows NTFS bind mounts.
+    if vol:
+        return [
+            "-u", url, "-as", "-ud", "/root/nuclei-templates", "-duc",
+            "-s", "critical,high,medium", "-silent", "-timeout", "5", "-rl", "300", "-c", "50",
+        ]
     args = ["-u", url, "-s", "critical,high,medium", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
-    if nt:
+    if has_templates:
         args += [
             "-ud", "/root/nuclei-templates",
             "-t", "/root/nuclei-templates/http/default-logins",

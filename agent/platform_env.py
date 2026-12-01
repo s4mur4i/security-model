@@ -56,12 +56,38 @@ def load_env_local(repo_root: str = REPO_ROOT) -> dict[str, bool]:
 load_env_local()
 
 
+def ensure_safe_tempdir(repo_root: str = REPO_ROOT) -> str | None:
+    """On Windows, redirect TEMP/TMP to `<repo>/.state/tmp` unless explicitly
+    disabled (`AGENT_KEEP_SYSTEM_TEMP=1`). Prevents Chroma's Rust SQLite engine
+    from hitting `code 14: unable to open database file` when the system user
+    TEMP directory is congested or has broken ACLs."""
+    if os.environ.get("AGENT_KEEP_SYSTEM_TEMP") == "1":
+        return None
+    if os.name != "nt" and not sys.platform.startswith("win"):
+        return None
+    safe_tmp = os.path.join(repo_root, ".state", "tmp")
+    try:
+        os.makedirs(safe_tmp, exist_ok=True)
+        for var in ("TEMP", "TMP", "TMPDIR"):
+            cur = os.environ.get(var, "")
+            # Redirect default Windows AppData\Local\Temp or empty/repo-root TEMP
+            if not cur or "appdata\\local\\temp" in cur.lower() or os.path.normcase(cur) == os.path.normcase(repo_root):
+                os.environ[var] = safe_tmp
+        import tempfile
+        tempfile.tempdir = os.environ.get("TEMP", safe_tmp)
+        return os.environ.get("TEMP", safe_tmp)
+    except OSError:
+        return None
+
+
+ensure_safe_tempdir()
+
+
 def os_name() -> str:
     """Return normalized OS name: 'darwin', 'windows', or 'linux'."""
-    s = platform.system().lower()
-    if s.startswith("darwin"):
+    if sys.platform == "darwin":
         return "darwin"
-    if s.startswith("win") or s.startswith("msys") or s.startswith("cygwin"):
+    if os.name == "nt" or sys.platform.startswith(("win", "msys", "cygwin")):
         return "windows"
     return "linux"
 
