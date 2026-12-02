@@ -70,7 +70,7 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
     CLI spec syntax:
       base                         -> baseline (auto backend, no adapter)
       ours                         -> our CURRENT adapter (auto backend)
-      ours-fast                    -> our merged GGUF via Ollama (AGENT_FAST_MODEL, default pentest-v6)
+      ours-fast                    -> our merged GGUF via Ollama (AGENT_FAST_MODEL, default pentest-v7)
       adapter:<name>               -> local adapter checkpoint <name>
       ollama:<model_tag>           -> Ollama model (e.g. ollama:qwen3:14b)
       openai:<model>[@<base_url>]  -> OpenAI-compatible API model
@@ -86,7 +86,7 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
             elif raw == "ours":
                 specs.append({"name": "ours-current", "backend": "auto", "model": "", "adapter": "CURRENT", "is_ours": True})
             elif raw == "ours-fast":
-                m = os.environ.get("AGENT_FAST_MODEL", "pentest-v6")
+                m = os.environ.get("AGENT_FAST_MODEL", "pentest-v7")
                 specs.append({"name": f"ours-fast-ollama-{m}", "backend": "ollama", "model": m, "adapter": "", "is_ours": True})
             elif raw.startswith("adapter:"):
                 ad = raw.split(":", 1)[1]

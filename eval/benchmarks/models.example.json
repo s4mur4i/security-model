@@ -53,11 +53,11 @@
     {
       "name": "ours-ollama-fast",
       "backend": "ollama",
-      "model": "pentest-v6",
+      "model": "pentest-v7",
       "adapter": "",
       "is_ours": true,
       "enabled": true,
-      "notes": "Our merged Q8_0 GGUF served via Ollama (6.5x faster than 4-bit Transformers). Register with: ollama create pentest-v6 -f training/checkpoints/merged-v6/Modelfile"
+      "notes": "Our merged Q8_0 GGUF served via Ollama (6.5x faster than 4-bit Transformers). Register with: ollama create pentest-v7 -f training/checkpoints/merged-v7/Modelfile"
     },
     {
       "name": "extra-openai-compat",

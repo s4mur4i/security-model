@@ -183,18 +183,35 @@ def run_peft(args):
     model.print_trainable_parameters()
 
     def collate(features):
-        max_len = max(len(f["input_ids"]) for f in features)
+        raw_max = max(len(f["input_ids"]) for f in features)
+        # Bucket sequence length to multiples of 256 (capped at max_seq_length)
+        # so PyTorch's CUDA caching allocator reuses the same ~1GB lm_head
+        # logits buffer instead of fragmenting across hundreds of unique lengths.
+        bucket = 256
+        max_len = min(args.max_seq_length, ((raw_max + bucket - 1) // bucket) * bucket)
         pad_id = tok.pad_token_id
         batch = {"input_ids": [], "attention_mask": [], "labels": []}
         for f in features:
-            pad = max_len - len(f["input_ids"])
-            batch["input_ids"].append(f["input_ids"] + [pad_id] * pad)
-            batch["attention_mask"].append(f["attention_mask"] + [0] * pad)
-            batch["labels"].append(f["labels"] + [-100] * pad)
+            ids = f["input_ids"][:max_len]
+            att = f["attention_mask"][:max_len]
+            lbl = f["labels"][:max_len]
+            pad = max_len - len(ids)
+            batch["input_ids"].append(ids + [pad_id] * pad)
+            batch["attention_mask"].append(att + [0] * pad)
+            batch["labels"].append(lbl + [-100] * pad)
         return {k: torch.tensor(v, dtype=torch.long) for k, v in batch.items()}
 
     os.makedirs(args.adapter_path, exist_ok=True)
     optim_name = "paged_adamw_8bit" if (use_cuda and has_module("bitsandbytes")) else "adamw_torch"
+    from transformers import TrainerCallback
+
+    class _CudaCacheTrimCallback(TrainerCallback):
+        """Trim fragmented CUDA reserved blocks after each optimizer step so
+        Windows WDDM never spills past physical VRAM into slow system RAM."""
+        def on_step_end(self, _args, _state, _control, **kwargs):
+            if use_cuda:
+                torch.cuda.empty_cache()
+
     targs = TrainingArguments(
         output_dir=args.adapter_path,
         max_steps=args.iters,
@@ -205,6 +222,7 @@ def run_peft(args):
         fp16=use_cuda and not torch.cuda.is_bf16_supported(),
         tf32=use_cuda and torch.cuda.is_bf16_supported(),
         optim=optim_name,
+        dataloader_pin_memory=False,
         logging_steps=20,
         save_strategy="no",
         report_to="none",
@@ -218,6 +236,7 @@ def run_peft(args):
         train_dataset=train_ds,
         eval_dataset=valid_ds,
         data_collator=collate,
+        callbacks=[_CudaCacheTrimCallback()] if use_cuda else None,
     )
     trainer.train()
     model.save_pretrained(args.adapter_path)
