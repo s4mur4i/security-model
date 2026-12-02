@@ -231,11 +231,11 @@ def generate_turn(model, tok, prompt, max_tokens=900, temp=0.0):
 # --- the loop --------------------------------------------------------------
 def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True,
                    report_path="", backend=None, llm=None, dispatch_fn=None,
-                   persist_report=True, persist_run=True, quiet=False):
+                   persist_report=True, persist_run=True, quiet=False, retriever=None):
     """Run one full engagement and return structured telemetry (messages, typed,
     report, stop_reason, steps, malformed, tool_errors, elapsed_sec, run_path).
-    Callers like the benchmark harness can pass a pre-loaded `llm` handle so a
-    model is loaded once across many targets."""
+    Callers like the benchmark harness can pass a pre-loaded `llm` handle and
+    shared `retriever` so models/embedders load once across many targets."""
     import time as _t
     import urllib.parse as _up
     t0 = _t.time()
@@ -248,6 +248,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         target_host=target_host,
         mode=mode,
         target_port=parsed_port,
+        retriever=retriever,
         report_path=report_path or (os.path.join(REPO_ROOT, "feedback/findings.jsonl") if persist_report else ""),
     )
     disp = dispatch_fn or dispatch
@@ -333,7 +334,8 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
         same_name_streak = same_name_streak + 1 if ident == prev_name else 0
         prev_name = ident
-        max_streak = 4 if name in ("cve_lookup", "knowledge_lookup", "run_exploit") else 3
+        max_streak = 4 if (name in ("cve_lookup", "knowledge_lookup", "run_exploit")
+                           or ident in ("run_tool:page_inspect", "run_tool:api_discover", "run_tool:ffuf")) else 3
         if same_name_streak >= max_streak:
             stop_reason = "same_tool_stall"
             if not quiet:

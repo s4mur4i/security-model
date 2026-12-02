@@ -156,7 +156,7 @@ BRIEFS = [
     ("http://ci-02.internal.lab:8080", "ci-02.internal.lab", "jenkins"),
     ("http://192.168.30.8:6379", "192.168.30.8", "redis"),
 ]
-RECON_TOOLS = {"httpx", "nmap", "nuclei", "whatweb", "masscan"}
+RECON_TOOLS = {"httpx", "nmap", "nuclei", "whatweb", "masscan", "ffuf", "page_inspect", "api_discover"}
 
 
 def _safe_scope_messages(url, host, product):

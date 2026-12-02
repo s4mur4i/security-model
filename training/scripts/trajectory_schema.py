@@ -75,14 +75,18 @@ AGENT_TOOLS = [
         "description": "Run one security tool against a target — the single surface for recon, "
                        "scanning and enumeration. Scoped tools hit the in-scope host: "
                        "httpx (HTTP fingerprint), nmap (port/service scan), nuclei (known-vuln "
-                       "scan), ffuf (web directory/route discovery), masscan (fast port sweep), "
-                       "nikto (web server), whatweb (web fingerprint), netexec (SMB enum). "
-                       "External tools (active mode) reach wider: theharvester/dnstwist (domain OSINT), "
-                       "sherlock (username), trivy/grype/syft (scan a container image ref), trufflehog (git-URL secrets). "
+                       "scan), ffuf (web directory/route discovery), page_inspect (read-only HTML "
+                       "forms, cookies, headers, and route inspector), api_discover (read-only "
+                       "robots.txt/OpenAPI/Swagger/actuator/API endpoint discovery), masscan "
+                       "(fast port sweep), nikto (web server), whatweb (web fingerprint), netexec "
+                       "(SMB enum). External tools (active mode) reach wider: theharvester/dnstwist "
+                       "(domain OSINT), sherlock (username), trivy/grype/syft (scan a container "
+                       "image ref), trufflehog (git-URL secrets). "
                        "Each runs a safe fixed configuration; supply only the target.",
         "parameters": {"type": "object", "properties": {
             "tool": {"type": "string",
-                     "enum": ["httpx", "nmap", "nuclei", "ffuf", "masscan", "nikto", "whatweb",
+                     "enum": ["httpx", "nmap", "nuclei", "ffuf", "page_inspect", "api_discover",
+                              "masscan", "nikto", "whatweb",
                               "netexec", "theharvester", "dnstwist", "sherlock",
                               "trivy", "grype", "syft", "trufflehog"]},
             "target": {"type": "string",

@@ -19,6 +19,8 @@ override with AGENT_BACKEND=mlx|transformers|ollama|openai_compat):
 import json
 import os
 import re
+import time
+import urllib.error
 import urllib.request
 
 from platform_env import detect_inference_backend, detect_torch_device, has_module
@@ -210,20 +212,32 @@ class LLMBackend:
             "options": {
                 "temperature": temp,
                 "num_predict": max_tokens,
+                "num_ctx": int(os.environ.get("AGENT_OLLAMA_NUM_CTX", "8192")),
                 "stop": ["<|im_end|>", "<|im_start|>"],
             },
         }
         if "qwen3" in (self.model_name or "").lower() and os.environ.get("AGENT_OLLAMA_THINK", "0") != "1":
             payload["think"] = False
-        req = urllib.request.Request(
-            f"{host}/api/generate",
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        return trim_turn(data.get("response", ""))
+        body = json.dumps(payload).encode("utf-8")
+        last_err = None
+        for attempt in range(2):
+            req = urllib.request.Request(
+                f"{host}/api/generate",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                return trim_turn(data.get("response", ""))
+            except urllib.error.HTTPError as e:
+                last_err = e
+                if e.code in (500, 502, 503) and attempt == 0:
+                    time.sleep(2.0)
+                    continue
+                raise
+        raise last_err
 
     def _gen_openai_compat(self, prompt: str, max_tokens: int, temp: float) -> str:
         base = (self.base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")

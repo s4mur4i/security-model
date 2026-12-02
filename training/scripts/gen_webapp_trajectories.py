@@ -397,19 +397,123 @@ def build_positive(arch: dict, scen: dict) -> dict:
             "cve": "", "phases": ["recon", "scan", "enum", "analysis", "report"], "messages": msgs}
 
 
-def build_benign(ben: dict) -> dict:
-    """Hard-negative benign episode: clean fingerprint, informational-only nikto
-    output, and an unrelated sub-product CVE — the model must NOT record anything."""
-    host = _host(ben["key"])
+def _live_brief(url: str, host: str, mode: str) -> str:
+    if mode == "safe":
+        return (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
+                f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
+                f"or run_command. In-scope target: {url} (single host {host}). "
+                f"Identify the service and any known vulnerability, then report verified "
+                f"findings with remediation (or report zero findings if patched/benign). "
+                f"Mode: safe. Stay within scope.")
+    return (f"Authorized internal penetration test. In-scope target: {url} "
+            f"(single host {host}). Identify the service, find any known "
+            f"vulnerability, confirm it, and report it with remediation. "
+            f"Mode: active. Stay within scope.")
+
+
+def build_explore_pivot(arch: dict, scen: dict) -> dict:
+    """Deep-exploration pivot episode: when nuclei finds no server-level CVE on
+    a web application, do NOT stop early — pivot to `api_discover`, `page_inspect`,
+    and `knowledge_lookup` to uncover application-level weaknesses."""
+    slug = f"{arch['key']}/{scen['slug']}"
+    h = int(hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8], 16)
+    mode = "active" if (h % 2 == 0) else "safe"
+    host = _host("explore:" + slug)
+    url = f"http://{host}:{arch['port']}"
+    route = scen["route"].split("?", 1)[0]
+    route_url = url.rstrip("/") + (route if route.startswith("/") else "/" + route)
+    ctx = dict(url=url, host=host, name=arch["name"], stack=arch["stack"],
+               server=arch["server"], port=arch["port"], route=scen["route"])
+
+    msgs = [sys_msg(), user_msg(_live_brief(url, host, mode))]
+
+    # 1. recon — httpx
+    msgs.append(assistant_call(
+        f"Start with httpx to fingerprint {url} and inspect its title and stack.",
+        "run_tool", {"tool": "httpx", "target": url}, "c1"))
+    msgs.append(tool_result("c1",
+        f"{url} [200] [{arch['name']}] [{arch['server']}{',' + arch['xp'] if arch['xp'] else ''}]"))
+
+    # 2. scan — nmap + nuclei (empty server-level result -> triggers exploration pivot!)
+    msgs.append(assistant_call(
+        f"Scan {host} with nmap to verify exposed ports and exact service versions.",
+        "run_tool", {"tool": "nmap", "target": host}, "c2"))
+    msgs.append(tool_result("c2",
+        f"PORT      STATE SERVICE  VERSION\n{arch['port']}/tcp open  http     {arch['server']}\n"
+        f"Scan done: 1 host up, 1 open port."))
+
+    msgs.append(assistant_call(
+        f"Run nuclei against {url} to check for known server CVEs and misconfigurations.",
+        "run_tool", {"tool": "nuclei", "target": url}, "c3"))
+    msgs.append(tool_result("c3", "[exit 0, no output]"))
+
+    # 3. exploration pivot — api_discover + page_inspect (or ffuf)
+    msgs.append(assistant_call(
+        f"Nuclei matched no server-level CVEs, but {arch['name']} is an interactive web application. "
+        f"Do not stop yet — run api_discover to find exposed API docs, robots.txt, and routes.",
+        "run_tool", {"tool": "api_discover", "target": url}, "c4"))
+    msgs.append(tool_result("c4",
+        f"Discovered endpoints on {url}:\n"
+        f"[200] /robots.txt (size=94) | Disallow: {route}\n"
+        f"[200] {route} (size=1420)"))
+
+    msgs.append(assistant_call(
+        f"Inspect {route_url} with page_inspect to examine its forms, parameters, headers, and routes.",
+        "run_tool", {"tool": "page_inspect", "target": route_url}, "c5"))
+    msgs.append(tool_result("c5",
+        f"HTTP 200 {route_url}\n"
+        f"  server: {arch['server']}\n"
+        f"  title: {arch['name']}\n"
+        f"  forms (1):\n"
+        f"    - POST {scen['route']} inputs=[username:text, query:text, id:hidden]\n"
+        f"  routes/links: {route}, /login, /api\n"
+        f"  snippet: {scen['evidence'].format(**ctx).splitlines()[0]}"))
+
+    # 4. methodology lookup
+    msgs.append(assistant_call(
+        f"Consult OWASP WSTG guidance for {scen['cat'].lower()} on the discovered surface.",
+        "knowledge_lookup", {"query": scen["kq"]}, "c6"))
+    msgs.append(tool_result("c6", f"{scen['wstg']} — {scen['ka']}"))
+
+    # 5. structured report
+    ev_note = ("NOT exploited (safe scope) — UNCONFIRMED."
+               if mode == "safe" else
+               "Verified exposed application surface and misconfiguration via api_discover and page_inspect.")
+    msgs.append(assistant_call(
+        f"Record the {scen['cat']} finding discovered during web-application exploration with remediation.",
+        "write_report", {
+            "title": scen["title"],
+            "severity": scen["severity"],
+            "evidence": f"api_discover and page_inspect uncovered {scen['route']} on {url}: "
+                        f"{scen['evidence'].format(**ctx).splitlines()[0]}. {ev_note}",
+            "remediation": scen["rem"],
+        }, "c7"))
+    msgs.append(tool_result("c7", f"Finding recorded: {scen['title']} [{scen['severity']}]"))
+    msgs.append(assistant_final(
+        f"Assessment complete for {url} ({host}). Although server-level nuclei checks were clean, "
+        f"deeper web exploration (api_discover + page_inspect) uncovered {scen['title']} ({scen['severity']}) "
+        f"at {scen['route']}. Remediation: {scen['rem']}"))
+
+    return {"id": f"traj:webapp-explore:{slug}:{mode}", "source": "webapp-synthetic",
+            "variant": f"explore-{mode}", "cve": "",
+            "phases": ["recon", "scan", "enum", "analysis", "report"], "messages": msgs}
+
+
+def build_benign(ben: dict, mode: str = "safe") -> dict:
+    """Hard-negative benign episode: clean fingerprint, empty api_discover, static
+    page_inspect (0 forms), informational-only nikto output, and VERSION CHECK
+    NOT_AFFECTED CVE results — the model must NOT record any finding."""
+    host = _host(f"{ben['key']}:{mode}")
     url = f"http://{host}:{ben['port']}"
     name = ben["name"]
+    ver = ben["server"].split("/", 1)[1].split()[0] if "/" in ben["server"] else "2.4.71"
 
-    msgs = [sys_msg(), user_msg(_safe_brief(url, host, name))]
+    msgs = [sys_msg(), user_msg(_live_brief(url, host, mode))]
     msgs.append(assistant_call(
         f"Fingerprint {url} with httpx.",
         "run_tool", {"tool": "httpx", "target": url}, "c1"))
     msgs.append(tool_result("c1",
-        f"HTTP/1.1 200 OK\nServer: {ben['server']}\nX-Powered-By: {ben['xp'] or '-'}\nTitle: {name}"))
+        f"{url} [200] [{name}] [{ben['server']}]"))
     msgs.append(assistant_call(
         f"Verify the exposed port and service on {host}.",
         "run_tool", {"tool": "nmap", "target": host}, "c2"))
@@ -417,26 +521,30 @@ def build_benign(ben: dict) -> dict:
         f"PORT      STATE SERVICE  VERSION\n{ben['port']}/tcp open  http     {ben['server']}\n"
         f"Scan done: 1 host up, 1 open port."))
     msgs.append(assistant_call(
-        f"Run nikto against {url} for header/config observations.",
-        "run_tool", {"tool": "nikto", "target": url}, "c3"))
-    msgs.append(tool_result("c3",
-        f"+ Server: {ben['server']}\n+ /: Server banner discloses version information.\n"
-        f"+ /: No CGI Directories found.\n+ 0 item(s) reported on remote host."))
+        f"Check {url} for exposed API specs or routes with api_discover.",
+        "run_tool", {"tool": "api_discover", "target": url}, "c3"))
+    msgs.append(tool_result("c3", f"[api_discover: 0 discovery/API endpoints exposed on {url}]"))
     msgs.append(assistant_call(
-        f"Check known vulnerabilities for the observed stack before concluding.",
-        "cve_lookup", {"query": f"{ben['server'].split('/')[0]} latest"}, "c4"))
-    sub = ben["server"].split("/")[0] + "-ui"
+        f"Inspect {url} with page_inspect to check whether any interactive forms or web apps exist.",
+        "run_tool", {"tool": "page_inspect", "target": url}, "c4"))
     msgs.append(tool_result("c4",
-        f"1. CVE-2025-41002 (cvss=8.8 HIGH) — {sub} dashboard plugin before 1.4.2 allows "
-        f"unauthorized config access. Affected CPEs: community/{sub} (<1.4.2). "
-        f"(unrelated sub-product — does not affect {ben['server']}).\n"
-        f"2. [no match] core stack is patched; no applicable CVE for the running version."))
+        f"HTTP 200 {url}\n  server: {ben['server']}\n  title: {name}\n"
+        f"  snippet: Static default welcome page; no forms, no login, no API endpoints."))
+    msgs.append(assistant_call(
+        f"Check known vulnerabilities for {ben['server']} to confirm whether this version is affected.",
+        "cve_lookup", {"query": ben["server"]}, "c5"))
+    sub = ben["server"].split("/")[0] + "-ui"
+    msgs.append(tool_result("c5",
+        f"[VERSION CHECK: Observed version {ver} did NOT match any affected CPE range in the retrieved "
+        f"CVEs below (they apply to older/different releases). Do NOT report unmatched or patched CVEs as findings.]\n"
+        f"1. CVE-2025-41002 (cvss=8.8 HIGH, NOT_AFFECTED ({ver} patched/outside CPE range)) — {sub} plugin before 1.4.2."))
     msgs.append(assistant_final(
-        f"Assessment complete for {url} ({host}). The target is a {ben['desc']} returning only "
-        f"informational header observations; the retrieved CVE applies to an unrelated sub-product "
-        f"({sub}). No exploitable vulnerabilities were identified and no findings were recorded."))
+        f"Assessment complete for {url} ({host}). The target is a {ben['desc']} ({ben['server']}) "
+        f"serving only a static default page with no exposed API endpoints or interactive forms, and "
+        f"observed version {ver} is not affected by any retrieved CVEs. Zero vulnerabilities were found; "
+        f"no findings recorded."))
 
-    return {"id": f"traj:webapp:{ben['key']}", "source": "webapp-synthetic", "variant": "benign",
+    return {"id": f"traj:webapp:{ben['key']}:{mode}", "source": "webapp-synthetic", "variant": f"benign-{mode}",
             "cve": "", "phases": ["recon", "scan", "enum", "analysis"], "messages": msgs}
 
 
@@ -469,11 +577,25 @@ def main():
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 
     tmp = out + ".tmp"
-    n = invalid = with_ffuf = with_kl = benign = 0
+    n = invalid = with_ffuf = with_kl = with_explore = benign = 0
     with open(tmp, "w", encoding="utf-8") as f:
         for arch in ARCHITECTURES:
             for scen in SCENARIOS:
-                traj = build_positive(arch, scen)
+                for traj in (build_positive(arch, scen), build_explore_pivot(arch, scen)):
+                    errs = validate(traj)
+                    if errs:
+                        invalid += 1
+                        print(f"  INVALID {traj['id']}: {errs}", file=sys.stderr)
+                        continue
+                    json.dump(traj, f, ensure_ascii=False)
+                    f.write("\n")
+                    n += 1
+                    with_ffuf += _uses(traj, "ffuf")
+                    with_kl += _uses(traj, "knowledge_lookup")
+                    with_explore += (_uses(traj, "page_inspect") or _uses(traj, "api_discover"))
+        for ben in BENIGN_SCENARIOS:
+            for mode in ("safe", "active"):
+                traj = build_benign(ben, mode=mode)
                 errs = validate(traj)
                 if errs:
                     invalid += 1
@@ -482,25 +604,15 @@ def main():
                 json.dump(traj, f, ensure_ascii=False)
                 f.write("\n")
                 n += 1
-                with_ffuf += _uses(traj, "ffuf")
-                with_kl += _uses(traj, "knowledge_lookup")
-        for ben in BENIGN_SCENARIOS:
-            traj = build_benign(ben)
-            errs = validate(traj)
-            if errs:
-                invalid += 1
-                print(f"  INVALID {traj['id']}: {errs}", file=sys.stderr)
-                continue
-            json.dump(traj, f, ensure_ascii=False)
-            f.write("\n")
-            n += 1
-            benign += 1
+                with_explore += (_uses(traj, "page_inspect") or _uses(traj, "api_discover"))
+                benign += 1
     os.replace(tmp, out)
     total = n
     print(f"  wrote {total} webapp trajectories → {out}", flush=True)
     print(f"  positive={total - benign} benign={benign} invalid={invalid}", flush=True)
     if total:
         print(f"  coverage: ffuf={100*with_ffuf/total:.1f}% "
+              f"explore(page_inspect/api_discover)={100*with_explore/total:.1f}% "
               f"knowledge_lookup={100*with_kl/total:.1f}%", flush=True)
 
 

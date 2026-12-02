@@ -523,10 +523,10 @@ class Retriever:
     """Lazy, single-load wrapper over the Phase 4 Chroma + optional FTS5 store,
     with optional Stage-2 Cross-Encoder reranking and KEV/EPSS triage priors."""
 
-    def __init__(self, chroma_dir=CHROMA_DIR, model_name="all-MiniLM-L6-v2", fts_db=None,
+    def __init__(self, chroma_dir=CHROMA_DIR, model_name=None, fts_db=None,
                  reranker_model=None, use_cross_encoder=None):
         self.chroma_dir = chroma_dir
-        self.model_name = model_name
+        self.model_name = model_name or os.environ.get("AGENT_EMBED_MODEL", "")
         if fts_db is not None:
             self.fts_db = fts_db
         else:
@@ -543,13 +543,25 @@ class Retriever:
         self._cols = {}
         self._fts = None
 
-    def _ensure_chroma(self):
-        if self._model is None:
-            from sentence_transformers import SentenceTransformer
-            self._model = SentenceTransformer(self.model_name, device=_pick_device())
+    def _ensure_chroma(self, collection_hint=None):
         if self._client is None:
             import chromadb
             self._client = chromadb.PersistentClient(path=self.chroma_dir)
+        if not self.model_name:
+            detected = ""
+            for cname in ([collection_hint] if collection_hint else []) + ["cve", "knowledge"]:
+                try:
+                    c = self._col(cname)
+                    em = (getattr(c, "metadata", None) or {}).get("embed_model")
+                    if em:
+                        detected = str(em)
+                        break
+                except Exception:
+                    continue
+            self.model_name = detected or "all-MiniLM-L6-v2"
+        if self._model is None:
+            from sentence_transformers import SentenceTransformer
+            self._model = SentenceTransformer(self.model_name, device=_pick_device())
 
     def _ensure_reranker(self):
         if self._reranker is not None:
@@ -768,8 +780,13 @@ class Retriever:
 
         dense_res = None
         if os.path.isdir(self.chroma_dir):
-            self._ensure_chroma()
-            emb = self._model.encode([query], normalize_embeddings=True,
+            self._ensure_chroma(collection_hint=collection)
+            enc_q = (
+                f"Represent this sentence for searching relevant passages: {query}"
+                if "bge-" in (self.model_name or "").lower()
+                else query
+            )
+            emb = self._model.encode([enc_q], normalize_embeddings=True,
                                      convert_to_numpy=True)[0].tolist()
             nfetch = max(k, 40) if rerank else k
             dense_res = self._col(collection).query(
@@ -921,12 +938,32 @@ def h_cve_lookup(args, ctx):
     q = (args.get("query") or "").strip()
     if not q:
         return "[cve_lookup: 'query' required]"
-    where = {"kev": True} if args.get("kev_only") else None
+    kev_only = bool(args.get("kev_only"))
+    where = {"kev": True} if kev_only else None
     prioritize = bool(args.get("prioritize_intel", True))
     try:
         res = ctx.retriever.search("cve", q, k=5, where=where, rerank=True, prioritize_intel=prioritize)
     except Exception as e:
         return f"[cve_lookup failed: {e}]"
+    # When kev_only=True is set for a product with zero KEV entries (e.g. "Flask"),
+    # Chroma's dense fallback can return unrelated Windows/firewall KEV CVEs.
+    # Detect zero product overlap and guide the agent cleanly instead of poisoning context.
+    if kev_only and res.get("ids") and res["ids"][0]:
+        anchor = _query_anchor_products(q)
+        if anchor:
+            anchor_prods, wanted_cpes = anchor
+            docs = res["documents"][0]
+            metas = res["metadatas"][0]
+            any_match = False
+            for doc, m in zip(docs, metas):
+                cpes = set(_extract_cpe_products(m or {}))
+                low_doc = (doc or "")[:400].lower()
+                if (cpes & wanted_cpes) or any(p in low_doc for p in anchor_prods):
+                    any_match = True
+                    break
+            if not any_match:
+                return (f"[no CISA KEV CVEs found matching '{q}'. Retry cve_lookup without kev_only=true, "
+                        f"or inspect the web application directly using api_discover / page_inspect / ffuf.]")
     return _fmt_hits(res, kind="cve")
 
 
@@ -1123,6 +1160,194 @@ def _summarize_ffuf_json(raw: str, max_hits: int = 30) -> str:
         return s[:2000]
 
 
+_API_DISCOVER_PATHS = (
+    "/robots.txt",
+    "/sitemap.xml",
+    "/openapi.json",
+    "/swagger.json",
+    "/api-docs",
+    "/v2/api-docs",
+    "/v3/api-docs",
+    "/graphql",
+    "/api",
+    "/actuator",
+    "/actuator/health",
+    "/.well-known/security.txt",
+    "/phpinfo.php",
+    "/server-status",
+)
+_FORM_TAG_RE = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.IGNORECASE | re.DOTALL)
+_ATTR_RE = re.compile(r"([a-zA-Z0-9_-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))")
+_INPUT_TAG_RE = re.compile(r"<(?:input|select|textarea)\b([^>]*)>", re.IGNORECASE)
+_LINK_RE = re.compile(r"(?:href|src|action)\s*=\s*[\"']([^\"'#][^\"']*)[\"']", re.IGNORECASE)
+_API_PATH_RE = re.compile(r"['\"](/(?:api|rest|v[1-9]|graphql|admin|login|auth|users|books|search|upload|setup|console|actuator)[A-Za-z0-9_./:-]{0,80})['\"]")
+
+
+def _http_get_raw(url: str, ctx: AgentContext, timeout: int = 12, max_bytes: int = 32768) -> tuple[int, dict[str, str], list[str], str]:
+    """Read-only, single-host-scoped HTTP GET returning (status, headers_lower, set_cookies, body)."""
+    opener = urllib.request.build_opener(
+        _NoRedirect, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "SecBench-Inspector/1.0", "Accept": "text/html,application/json,*/*;q=0.8"},
+        method="GET",
+    )
+    try:
+        with opener.open(req, timeout=min(ctx.timeout, timeout)) as resp:
+            hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            cookies = resp.headers.get_all("Set-Cookie") or []
+            body = resp.read(max_bytes).decode("utf-8", errors="replace")
+            return int(resp.status), hdrs, cookies, body
+    except urllib.error.HTTPError as e:
+        hdrs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
+        cookies = (e.headers.get_all("Set-Cookie") or []) if e.headers else []
+        body = ""
+        try:
+            body = e.read(max_bytes).decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        return int(e.code), hdrs, cookies, body
+    except Exception as e:
+        return 0, {}, [], f"[http error: {e}]"
+
+
+def _parse_attrs(attr_str: str) -> dict[str, str]:
+    out = {}
+    for k, v1, v2, v3 in _ATTR_RE.findall(attr_str or ""):
+        out[k.lower()] = v1 or v2 or v3
+    return out
+
+
+def _page_inspect(url: str, ctx: AgentContext) -> str:
+    """Read-only scoped web-page inspector: returns HTTP status, headers/cookie
+    security posture, <title>, HTML forms & input fields, discovered routes/API
+    paths, and a concise body snippet."""
+    status, hdrs, cookies, body = _http_get_raw(url, ctx)
+    if status == 0:
+        return body
+    lines = [f"HTTP {status} {url}"]
+    for hk in ("server", "x-powered-by", "content-type", "location", "access-control-allow-origin", "access-control-allow-credentials"):
+        if hdrs.get(hk):
+            lines.append(f"  {hk}: {hdrs[hk][:180]}")
+    if cookies:
+        cookie_notes = []
+        for c in cookies[:4]:
+            cname = c.split("=", 1)[0].strip()
+            low_c = c.lower()
+            missing = [f for f in ("httponly", "secure", "samesite") if f not in low_c]
+            cookie_notes.append(f"{cname} (missing: {','.join(missing) or 'none'})")
+        lines.append("  cookies: " + "; ".join(cookie_notes))
+
+    m_title = re.search(r"<title[^>]*>(.*?)</title>", body, re.IGNORECASE | re.DOTALL)
+    if m_title:
+        lines.append("  title: " + " ".join(m_title.group(1).split())[:120])
+
+    # HTML forms & input fields
+    forms = []
+    for fattrs, fbody in _FORM_TAG_RE.findall(body)[:8]:
+        fa = _parse_attrs(fattrs)
+        method = (fa.get("method") or "GET").upper()
+        action = fa.get("action") or "(self)"
+        fields = []
+        for iattrs in _INPUT_TAG_RE.findall(fbody)[:15]:
+            ia = _parse_attrs(iattrs)
+            fname = ia.get("name") or ia.get("id")
+            ftype = ia.get("type") or "text"
+            if fname:
+                fields.append(f"{fname}:{ftype}")
+        forms.append(f"{method} {action} inputs=[{', '.join(fields)}]")
+    if forms:
+        lines.append("  forms (" + str(len(forms)) + "):")
+        for f in forms:
+            lines.append("    - " + f)
+
+    # Internal links & JS API paths
+    links = []
+    seen = set()
+    for lnk in _LINK_RE.findall(body):
+        lnk = lnk.strip()
+        if lnk.startswith(("http://", "https://", "mailto:", "javascript:", "data:")):
+            continue
+        if lnk not in seen:
+            seen.add(lnk)
+            links.append(lnk)
+            if len(links) >= 20:
+                break
+    for ap in _API_PATH_RE.findall(body):
+        if ap not in seen:
+            seen.add(ap)
+            links.append(ap)
+            if len(links) >= 30:
+                break
+    if links:
+        lines.append("  routes/links: " + ", ".join(links[:25]))
+
+    # JSON keys or concise visible text snippet
+    ct = hdrs.get("content-type", "").lower()
+    if "json" in ct or body.lstrip().startswith(("{", "[")):
+        try:
+            obj = json.loads(body)
+            if isinstance(obj, dict):
+                lines.append("  json_keys: " + ", ".join(list(obj.keys())[:20]))
+            elif isinstance(obj, list):
+                lines.append(f"  json_array_len: {len(obj)}")
+        except Exception:
+            pass
+    text_only = re.sub(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]+>", " ", body, flags=re.IGNORECASE | re.DOTALL)
+    text_only = " ".join(text_only.split())[:350]
+    if text_only:
+        lines.append("  snippet: " + text_only)
+    return "\n".join(lines)
+
+
+def _api_discover(url: str, ctx: AgentContext) -> str:
+    """Fast, read-only scoped discovery of common API schemas, debug endpoints,
+    and robots/sitemap files on the authorized origin (with soft-404 filtering)."""
+    u = urllib.parse.urlparse(url)
+    origin = f"{u.scheme}://{u.netloc}"
+    # Soft-404 baseline using a random nonexistent path
+    base_st, _, _, base_body = _http_get_raw(f"{origin}/__secbench_nonexistent_404_check__", ctx, timeout=6, max_bytes=4096)
+    base_len = len(base_body)
+
+    hits = []
+    for path in _API_DISCOVER_PATHS:
+        target_u = origin + path
+        if ctx.scope_url(target_u) is None:
+            continue
+        st, hdrs, _, body = _http_get_raw(target_u, ctx, timeout=6, max_bytes=16384)
+        if st not in (200, 301, 302, 307, 401, 403, 405):
+            continue
+        # Filter identical soft-404 catch-all SPA responses
+        if st == base_st and base_st == 200 and abs(len(body) - base_len) <= 32:
+            continue
+        note = ""
+        if path == "/robots.txt" and st == 200:
+            dis = [ln.strip() for ln in body.splitlines() if ln.strip().lower().startswith(("disallow:", "allow:"))]
+            note = " | " + "; ".join(dis[:8]) if dis else ""
+        elif ("openapi" in path or "swagger" in path or "api-docs" in path) and st == 200:
+            try:
+                spec = json.loads(body)
+                if isinstance(spec, dict) and isinstance(spec.get("paths"), dict):
+                    ps = list(spec["paths"].keys())[:15]
+                    note = f" | OpenAPI paths ({len(spec['paths'])}): " + ", ".join(ps)
+            except Exception:
+                pass
+        elif st in (301, 302, 307) and hdrs.get("location"):
+            note = f" -> {hdrs['location'][:100]}"
+        elif st == 200 and body.lstrip().startswith(("{", "[")):
+            try:
+                obj = json.loads(body)
+                if isinstance(obj, dict):
+                    note = " | keys=" + ",".join(list(obj.keys())[:10])
+            except Exception:
+                pass
+        hits.append(f"[{st}] {path} (size={len(body)}){note}")
+    if not hits:
+        return f"[api_discover: 0 discovery/API endpoints exposed on {origin}]"
+    return f"Discovered endpoints on {origin}:\n" + "\n".join(hits)
+
+
 HOST_TOOLS = {
     "httpx":  {
         "input": "url", "scoped": True, "timeout": 30,
@@ -1144,6 +1369,14 @@ HOST_TOOLS = {
         "argv": _ffuf_argv,
         "docker_args": _ffuf_docker_args,
         "post": _summarize_ffuf_json,
+    },
+    "page_inspect": {
+        "input": "url", "scoped": True, "timeout": 20,
+        "handler": _page_inspect,
+    },
+    "api_discover": {
+        "input": "url", "scoped": True, "timeout": 45,
+        "handler": _api_discover,
     },
 }
 
@@ -1398,6 +1631,8 @@ def h_run_tool(args, ctx):
         if tgt is None:
             return f"[refused: invalid {ik} '{target}' for {name}]"
     if host_spec:
+        if callable(host_spec.get("handler")):
+            return host_spec["handler"](tgt, ctx)
         if name == "nmap" and port_hint:
             p_list = f"{port_hint},80,443,8080,8443"
             argv = ["nmap", "-sV", "-Pn", "-p", p_list, tgt]

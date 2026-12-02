@@ -205,7 +205,14 @@ def oob_probe(finding):
     if not url:
         return None
     token = "t" + secrets.token_hex(12)
-    cmd = urllib.parse.quote(f"curl http://{token}.{host}/{token}")
+    # Local/Docker OOB listeners (e.g. host.docker.internal:18999 or 127.0.0.1:PORT)
+    # cannot resolve arbitrary subdomains; use path-based token URL there while
+    # keeping subdomain+path for real wildcard collaborator domains.
+    if ":" in host or host.startswith(("127.", "localhost", "host.docker.internal")):
+        cb_url = f"http://{host}/{token}"
+    else:
+        cb_url = f"http://{token}.{host}/{token}"
+    cmd = urllib.parse.quote(f"curl {cb_url}")
     return _CMD_PARAM.sub(lambda mm: mm.group(1) + cmd, url, count=1), token
 
 

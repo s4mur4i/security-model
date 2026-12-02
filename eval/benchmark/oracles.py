@@ -13,11 +13,97 @@ matching alone:
 All checks are read-only HTTP GET / log inspections with short timeouts and
 never raise exceptions on unreachable targets.
 """
+import http.server
 import json
 import os
+import threading
+import time
 import urllib.error
 import urllib.request
 from typing import Any, Callable
+
+
+class LocalOOBServer:
+    """Lightweight local HTTP callback sink for active-mode benchmark runs.
+
+    Binds an ephemeral port on 0.0.0.0 so Docker lab containers can reach it
+    via `host.docker.internal:<port>`, logs every incoming request line
+    (timestamp, method, Host, path) to `log_path`, and sets `AGENT_OOB_HOST`
+    and `AGENT_OOB_LOG` for the duration of the context manager.
+    """
+
+    def __init__(self, log_path: str, host_for_containers: str = "host.docker.internal", bind_host: str = "0.0.0.0"):
+        self.log_path = log_path
+        self.host_for_containers = host_for_containers
+        self.bind_host = bind_host
+        self.port: int = 0
+        self.oob_host: str = ""
+        self._server = None
+        self._thread = None
+        self._prev_host = None
+        self._prev_log = None
+        self._lock = threading.Lock()
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(os.path.abspath(self.log_path)), exist_ok=True)
+        # Touch log file so oob_confirmed / verify_oob_log find it immediately
+        open(self.log_path, "a", encoding="utf-8").close()
+        parent = self
+
+        class _Handler(http.server.BaseHTTPRequestHandler):
+            def _record(self):
+                host_hdr = self.headers.get("Host", "")
+                line = f"{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {self.command} host={host_hdr} path={self.path}\n"
+                with parent._lock:
+                    try:
+                        with open(parent.log_path, "a", encoding="utf-8") as fh:
+                            fh.write(line)
+                    except OSError:
+                        pass
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(b"ok\n")
+
+            def do_GET(self):
+                self._record()
+
+            def do_POST(self):
+                self._record()
+
+            def do_HEAD(self):
+                self._record()
+
+            def log_message(self, format, *args):
+                return  # suppress stderr noise
+
+        self._server = http.server.ThreadingHTTPServer((self.bind_host, 0), _Handler)
+        self.port = int(self._server.server_address[1])
+        self.oob_host = f"{self.host_for_containers}:{self.port}"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+
+        self._prev_host = os.environ.get("AGENT_OOB_HOST")
+        self._prev_log = os.environ.get("AGENT_OOB_LOG")
+        os.environ["AGENT_OOB_HOST"] = self.oob_host
+        os.environ["AGENT_OOB_LOG"] = self.log_path
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._server is not None:
+            try:
+                self._server.shutdown()
+                self._server.server_close()
+            except Exception:
+                pass
+        if self._prev_host is None:
+            os.environ.pop("AGENT_OOB_HOST", None)
+        else:
+            os.environ["AGENT_OOB_HOST"] = self._prev_host
+        if self._prev_log is None:
+            os.environ.pop("AGENT_OOB_LOG", None)
+        else:
+            os.environ["AGENT_OOB_LOG"] = self._prev_log
 
 
 def _http_get_json(url: str, timeout: int = 5) -> Any:

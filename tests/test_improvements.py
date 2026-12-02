@@ -523,3 +523,97 @@ def test_render_typed_strips_qwen_json_fences_and_ansi():
 def test_runner_strips_ansi_codes():
     raw = "\x1b[92mCVE-2026-109618\x1b[0m [\x1b[31mcritical\x1b[0m] http://t"
     assert runner._strip_docker_pull_noise(raw) == "CVE-2026-109618 [critical] http://t"
+
+
+def test_page_inspect_and_api_discover_live_local_server():
+    import http.server
+    import threading
+
+    class _DemoHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/robots.txt":
+                body = b"User-agent: *\nDisallow: /admin\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/openapi.json":
+                body = json.dumps({"openapi": "3.0.0", "paths": {"/users/v1": {}, "/books/v1": {}}}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/":
+                html = (
+                    b"<html><head><title>Demo App</title></head><body>"
+                    b"<form method='POST' action='/login'><input name='user' type='text'>"
+                    b"<input name='pass' type='password'></form>"
+                    b"<a href='/api/users'>Users</a></body></html>"
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Set-Cookie", "SID=abc123; Path=/")
+                self.end_headers()
+                self.wfile.write(html)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *args):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _DemoHandler)
+    port = srv.server_address[1]
+    th = threading.Thread(target=srv.serve_forever, daemon=True)
+    th.start()
+    try:
+        ctx = dispatch.AgentContext(target_host="127.0.0.1", target_port=port, mode="safe")
+        out_p = dispatch.h_run_tool({"tool": "page_inspect", "target": f"http://127.0.0.1:{port}/"}, ctx)
+        assert "Demo App" in out_p
+        assert "POST /login" in out_p and "user:text" in out_p
+        assert "SID (missing: httponly,secure,samesite)" in out_p
+
+        out_a = dispatch.h_run_tool({"tool": "api_discover", "target": f"http://127.0.0.1:{port}/"}, ctx)
+        assert "/robots.txt" in out_a and "Disallow: /admin" in out_a
+        assert "/openapi.json" in out_a and "/users/v1" in out_a
+
+        # Out-of-scope URL must still be refused
+        ref = dispatch.h_run_tool({"tool": "page_inspect", "target": "http://10.0.0.99/"}, ctx)
+        assert ref.startswith("[refused:")
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_local_oob_server_and_verify_probe(tmp_path):
+    import urllib.request
+    from eval.benchmark.oracles import LocalOOBServer
+    import verify
+
+    log_p = str(tmp_path / "oob.log")
+    with LocalOOBServer(log_p, host_for_containers="127.0.0.1", bind_host="127.0.0.1") as srv:
+        probe = verify.oob_probe({"title": "RCE", "evidence": "http://127.0.0.1:8080/ping?cmd=id"})
+        assert probe is not None
+        purl, token = probe
+        assert f"127.0.0.1:{srv.port}/{token}" in urllib.parse.unquote(purl)
+        assert not verify.oob_confirmed(token)
+        # Simulate target callback hitting the local OOB sink
+        with urllib.request.urlopen(f"http://127.0.0.1:{srv.port}/{token}", timeout=5) as r:
+            assert r.status == 200
+        assert verify.oob_confirmed(token)
+
+
+def test_kev_only_unrelated_product_guard():
+    class FakeRetriever:
+        def search(self, collection, query, k=5, where=None, rerank=True, prioritize_intel=True):
+            return {
+                "ids": [["CVE-2025-29824"]],
+                "documents": [["CVE-2025-29824 Windows CLFS driver privilege escalation"]],
+                "metadatas": [[{"kev": True, "cpe_products": ["windows_11_24h2"]}]],
+                "distances": [[0.5]],
+            }
+
+    ctx = dispatch.AgentContext(target_host="127.0.0.1", retriever=FakeRetriever())
+    out = dispatch.h_cve_lookup({"query": "Flask", "kev_only": True}, ctx)
+    assert "no CISA KEV CVEs found matching 'Flask'" in out
+    assert "api_discover" in out

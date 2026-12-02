@@ -313,7 +313,7 @@ TOOL_SPECS = {
     "nikto":     {"image": TOOL_IMAGES["nikto"], "input": "url", "scoped": True,
                   "argv": lambda t: ["-h", t], "timeout": 600, "mount_seclists": True},
     "whatweb":   {"image": TOOL_IMAGES["whatweb"], "input": "url", "scoped": True,
-                  "argv": lambda t: ["--no-errors", t], "timeout": 120},
+                  "argv": lambda t: ["--color=never", "-a", "1", t], "timeout": 120},
     "netexec":   {"image": TOOL_IMAGES["netexec"], "input": "host", "scoped": True,
                   "argv": lambda t: ["smb", t], "timeout": 300},
     # external — OSINT / supply-chain; reach beyond the host (active-gated in dispatch)

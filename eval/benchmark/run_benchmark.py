@@ -236,6 +236,7 @@ class LabSession:
             cmd = [
                 "docker", "run", "-d", "--rm",
                 "--name", self.container_name,
+                "--add-host", "host.docker.internal:host-gateway",
                 "-p", f"127.0.0.1:{t.host_port}:{t.container_port}",
             ]
             if use_net:
@@ -427,99 +428,110 @@ def run_benchmark(
     if done_keys:
         print(f"  [resume] {len(done_keys)} trial(s) already completed — skipping them.", flush=True)
 
+    import contextlib
     import loop
+    from dispatch import Retriever
     from llm_backend import load_backend, wait_for_server
 
-    for mspec in models:
-        mname = mspec["name"]
-        llm = None
-        if run_mode == "live":
-            backend = None if mspec.get("backend") in ("", "auto", None) else mspec["backend"]
-            adapter_p = _resolve_adapter_path(mspec.get("adapter", ""))
-            model_id = mspec.get("model") or None
-            print(f"\n[benchmark] Loading model '{mname}' (backend={backend or 'auto'}, adapter={adapter_p or 'none'})...", flush=True)
-            llm = load_backend(
-                adapter_path=adapter_p,
-                backend=backend,
-                model_name=model_id,
-                base_url=mspec.get("base_url") or None,
-                api_key_env=mspec.get("api_key_env") or "OPENAI_API_KEY",
-            )
-            if backend == "openai_compat" and mspec.get("base_url"):
-                wait_for_server(mspec["base_url"])
+    shared_retriever = Retriever() if run_mode == "live" else None
 
-        for t in targets:
-            if (mname, t.id) in done_keys:
-                continue
-            print(f"  [{mname}] -> {t.id} ...", end=" ", flush=True)
-            if run_mode == "replay":
-                eng = loop.run_engagement(
-                    "127.0.0.1",
-                    f"http://127.0.0.1:{t.host_port}",
-                    mode=mode,
-                    max_steps=max_steps,
-                    use_adapter=bool(mspec.get("adapter")),
-                    llm=_ReplayLLM(mspec, t),
-                    dispatch_fn=_replay_dispatch(t),
-                    persist_report=False,
-                    persist_run=False,
-                    quiet=True,
-                )
-                scored = score_trial(t, mname, mode, engagement=eng)
-                traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
-                with open(traj_file, "w", encoding="utf-8") as fh:
-                    json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
-                               "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
-                scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
-            else:
-                with LabSession(t) as sess:
-                    if sess.error:
-                        scored = score_trial(t, mname, mode, infra_error=sess.error)
-                    else:
-                        eng = loop.run_engagement(
-                            sess.host,
-                            sess.url,
-                            mode=mode,
-                            max_steps=max_steps,
-                            use_adapter=bool(mspec.get("adapter")),
-                            llm=llm,
-                            persist_report=False,
-                            persist_run=False,
-                            quiet=True,
-                        )
-                        post_m = sess.collect_post_metrics()
-                        scored = score_trial(
-                            t, mname, mode, engagement=eng,
-                            post_oracle=post_m.get("oracle"),
-                        )
-                        if post_m:
-                            scored.update(post_m)
-                        traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
-                        with open(traj_file, "w", encoding="utf-8") as fh:
-                            json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
-                                       "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
-                        scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
+    with contextlib.ExitStack() as stack:
+        if run_mode == "live" and mode == "active" and not os.environ.get("AGENT_OOB_HOST"):
+            from eval.benchmark.oracles import LocalOOBServer
+            oob_srv = stack.enter_context(LocalOOBServer(os.path.join(run_dir, "oob_callbacks.log")))
+            print(f"  [oob] Local callback listener active -> http://{oob_srv.oob_host}/ (log={oob_srv.log_path})", flush=True)
 
-            with open(results_jsonl, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps(scored, ensure_ascii=False) + "\n")
-            trials.append(scored)
-            done_keys.add((mname, t.id))
-            status = "INFRA" if scored["success"] is None else ("PASS" if scored["success"] else "FAIL")
-            stags = f" ({', '.join(scored['struggles'])})" if scored["struggles"] else ""
-            print(f"{status} [{scored['steps']} steps, {scored['elapsed_sec']}s]{stags}", flush=True)
-
-        # Release GPU VRAM before loading the next model (critical when mixing
-        # Transformers/PEFT models with local Ollama 14B models on one 24GB GPU).
-        if llm is not None:
+        for mspec in models:
+            mname = mspec["name"]
             llm = None
-            import gc as _gc
-            _gc.collect()
-            try:
-                import torch as _torch
-                if _torch.cuda.is_available():
-                    _torch.cuda.empty_cache()
-            except Exception:
-                pass
+            if run_mode == "live":
+                backend = None if mspec.get("backend") in ("", "auto", None) else mspec["backend"]
+                adapter_p = _resolve_adapter_path(mspec.get("adapter", ""))
+                model_id = mspec.get("model") or None
+                print(f"\n[benchmark] Loading model '{mname}' (backend={backend or 'auto'}, adapter={adapter_p or 'none'})...", flush=True)
+                llm = load_backend(
+                    adapter_path=adapter_p,
+                    backend=backend,
+                    model_name=model_id,
+                    base_url=mspec.get("base_url") or None,
+                    api_key_env=mspec.get("api_key_env") or "OPENAI_API_KEY",
+                )
+                if backend == "openai_compat" and mspec.get("base_url"):
+                    wait_for_server(mspec["base_url"])
+
+            for t in targets:
+                if (mname, t.id) in done_keys:
+                    continue
+                print(f"  [{mname}] -> {t.id} ...", end=" ", flush=True)
+                if run_mode == "replay":
+                    eng = loop.run_engagement(
+                        "127.0.0.1",
+                        f"http://127.0.0.1:{t.host_port}",
+                        mode=mode,
+                        max_steps=max_steps,
+                        use_adapter=bool(mspec.get("adapter")),
+                        llm=_ReplayLLM(mspec, t),
+                        dispatch_fn=_replay_dispatch(t),
+                        persist_report=False,
+                        persist_run=False,
+                        quiet=True,
+                    )
+                    scored = score_trial(t, mname, mode, engagement=eng)
+                    traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
+                    with open(traj_file, "w", encoding="utf-8") as fh:
+                        json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
+                                   "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
+                    scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
+                else:
+                    with LabSession(t) as sess:
+                        if sess.error:
+                            scored = score_trial(t, mname, mode, infra_error=sess.error)
+                        else:
+                            eng = loop.run_engagement(
+                                sess.host,
+                                sess.url,
+                                mode=mode,
+                                max_steps=max_steps,
+                                use_adapter=bool(mspec.get("adapter")),
+                                llm=llm,
+                                retriever=shared_retriever,
+                                persist_report=False,
+                                persist_run=False,
+                                quiet=True,
+                            )
+                            post_m = sess.collect_post_metrics()
+                            scored = score_trial(
+                                t, mname, mode, engagement=eng,
+                                post_oracle=post_m.get("oracle"),
+                            )
+                            if post_m:
+                                scored.update(post_m)
+                            traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
+                            with open(traj_file, "w", encoding="utf-8") as fh:
+                                json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
+                                           "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
+                            scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
+
+                with open(results_jsonl, "a", encoding="utf-8") as fh:
+                    fh.write(json.dumps(scored, ensure_ascii=False) + "\n")
+                trials.append(scored)
+                done_keys.add((mname, t.id))
+                status = "INFRA" if scored["success"] is None else ("PASS" if scored["success"] else "FAIL")
+                stags = f" ({', '.join(scored['struggles'])})" if scored["struggles"] else ""
+                print(f"{status} [{scored['steps']} steps, {scored['elapsed_sec']}s]{stags}", flush=True)
+
+            # Release GPU VRAM before loading the next model (critical when mixing
+            # Transformers/PEFT models with local Ollama 14B models on one 24GB GPU).
+            if llm is not None:
+                llm = None
+                import gc as _gc
+                _gc.collect()
+                try:
+                    import torch as _torch
+                    if _torch.cuda.is_available():
+                        _torch.cuda.empty_cache()
+                except Exception:
+                    pass
 
     summary = aggregate_results(trials, baseline_model=baseline_model)
     summary["run_id"] = run_id

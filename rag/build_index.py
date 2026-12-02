@@ -22,9 +22,18 @@ severity, kev, ransomware, epss, has_exploit, has_detection.
 import argparse
 import json
 import os
+import sys
+
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if os.path.join(_REPO_ROOT, "agent") not in sys.path:
+    sys.path.insert(0, os.path.join(_REPO_ROOT, "agent"))
+try:
+    import platform_env  # noqa: F401 — safe Windows TEMP fallback + .env.local HF_TOKEN
+except Exception:
+    pass
 
 DEFAULT_COLLECTION = "cve"
-DEFAULT_MODEL = "all-MiniLM-L6-v2"   # 384-dim, fast, good enough for recall@k
+DEFAULT_MODEL = os.environ.get("AGENT_EMBED_MODEL", "all-MiniLM-L6-v2")
 EMBED_BATCH = 512                     # sentence-transformers encode batch
 ADD_BATCH = 5000                      # docs per Chroma upsert
 
@@ -60,11 +69,12 @@ def flat_meta(m):
     return out
 
 
-def get_collection(chroma_dir, collection, create=False):
+def get_collection(chroma_dir, collection, create=False, embed_model=None):
     import chromadb
     client = chromadb.PersistentClient(path=chroma_dir)
     if create:
-        return client.get_or_create_collection(collection, metadata={"hnsw:space": "cosine"})
+        meta = {"hnsw:space": "cosine", "embed_model": embed_model or DEFAULT_MODEL}
+        return client.get_or_create_collection(collection, metadata=meta)
     return client.get_collection(collection)
 
 
@@ -81,7 +91,7 @@ def cmd_build(args):
             print("  FORCE — dropped existing collection", flush=True)
         except Exception:
             pass
-    col = get_collection(args.chroma_dir, args.collection, create=True)
+    col = get_collection(args.chroma_dir, args.collection, create=True, embed_model=args.model)
 
     existing = set()
     have = col.count()
@@ -99,6 +109,11 @@ def cmd_build(args):
     device = pick_device()
     print(f"  model={args.model} device={device}", flush=True)
     model = SentenceTransformer(args.model, device=device)
+    if device == "cuda":
+        try:
+            model = model.half()
+        except Exception:
+            pass
 
     ids, docs, metas = [], [], []
     added = skipped = 0
