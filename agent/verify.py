@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Phase 6/7 — finding verification + structured report.
 
 The agent's write_report records what it *claims* it found. This module decides
@@ -65,13 +65,13 @@ def classify_from_proof(kind: str, proof: dict | None) -> tuple[str, str]:
 
 
 def curated_detector(cand, ctx, dispatch_fn=None) -> dict | None:
-    """Tier-1 curated detector (nuclei single-template check).
+    """Tier-1 curated detector (nuclei template check), now trying EVERY
+    applicable template id so one clean template can't mask a hit on another.
 
-    Only fires when the candidate carries an explicit curated template id
-    (from RAG `has_detection` / `nuclei_templates` or nuclei recon). Returns
-    None when no curated template applies or when the detector errors so the
-    caller falls through to Tier-2 proof-shapes instead of falsely refuting.
-    """
+    Returns None when no curated template applies or all of them error (so the
+    caller falls through to Tier-2 proof-shapes instead of falsely refuting),
+    otherwise the strongest per-template result (first `observed`, else `absent`
+    if at least one template ran clean)."""
     enr = getattr(cand, "enrichment", None) or {}
     tids = []
     if enr.get("template_id"):
@@ -86,46 +86,53 @@ def curated_detector(cand, ctx, dispatch_fn=None) -> dict | None:
     if not tids:
         return None
 
-    template_id = tids[0]
     raw_url = enr.get("url") or (
         f"https://{cand.target}:{cand.port}" if getattr(cand, "port", None) in (443, 8443)
         else f"http://{cand.target}" + (f":{cand.port}" if getattr(cand, "port", None) else "")
     )
-    scoped = ctx.scope_url(raw_url)
-    if scoped is None:
-        return None
+    match_extra = [getattr(cand, "cve", "").lower()] if getattr(cand, "cve", "") else []
 
-    if dispatch_fn is not None:
-        res = dispatch_fn("run_tool", {"tool": "nuclei", "target": scoped, "template_id": template_id}, ctx)
-    else:
-        import dispatch as _disp
-        res = _disp.run_nuclei_template(scoped, template_id, ctx)
+    saw_absent = False
+    for template_id in tids:
+        scoped = ctx.scope_url(raw_url)
+        if scoped is None:
+            return None
+        if dispatch_fn is not None:
+            res = dispatch_fn("run_tool", {"tool": "nuclei", "target": scoped, "template_id": template_id}, ctx)
+        else:
+            import dispatch as _disp
+            res = _disp.run_nuclei_template(scoped, template_id, ctx)
 
-    txt = (res or "").strip()
-    if not txt:
-        return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} clean (no match)"}
-    low = txt.lower()
-    # Tool failure / missing template -> fall through (never falsely refute!)
-    if any(low.startswith(p) for p in ("[refused", "[timeout", "[tool not", "[docker not", "[no templates", "[unknown")):
-        return None
-    if low.startswith("[exit 0, no output]"):
-        return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} clean (no match)"}
-    if low.startswith("[exit "):
-        return None
+        txt = (res or "").strip()
+        if not txt:
+            saw_absent = True
+            continue
+        low = txt.lower()
+        # Tool failure / missing template -> try the next template (never falsely refute!)
+        if any(low.startswith(p) for p in ("[refused", "[timeout", "[tool not", "[docker not", "[no templates", "[unknown")):
+            continue
+        if low.startswith("[exit 0, no output]"):
+            saw_absent = True
+            continue
+        if low.startswith("[exit "):
+            continue
 
-    # Confirm the hit line actually matches this template_id or CVE (no misattribution!)
-    match_tokens = [template_id.lower()]
-    if getattr(cand, "cve", ""):
-        match_tokens.append(cand.cve.lower())
-    for line in txt.splitlines():
-        ll = line.lower()
-        if any(f"[{tok}]" in ll or tok in ll for tok in match_tokens):
-            return {
-                "signal": "observed",
-                "artifact": _clean(line, 300),
-                "reason": f"curated detector hit ({template_id})",
-            }
-    return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} did not match"}
+        # Confirm the hit line actually matches this template_id or CVE (no misattribution!)
+        match_tokens = [template_id.lower()] + match_extra
+        for line in txt.splitlines():
+            ll = line.lower()
+            if any(f"[{tok}]" in ll or tok in ll for tok in match_tokens):
+                return {
+                    "signal": "observed",
+                    "artifact": _clean(line, 300),
+                    "reason": f"curated detector hit ({template_id})",
+                }
+        # ran clean against this candidate -> remember, keep trying the rest
+        saw_absent = True
+
+    if saw_absent:
+        return {"signal": "absent", "artifact": "", "reason": f"curated templates {', '.join(tids)} did not match"}
+    return None
 
 
 def _stronger_proof(a, b):

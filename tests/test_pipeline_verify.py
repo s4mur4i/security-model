@@ -75,3 +75,24 @@ def test_verify_candidate_second_angle_confirms_after_clean_detector(monkeypatch
     )
     out = V.verify_candidate(cand, ctx, dispatch_fn=disp)
     assert out.verdict == V.CONFIRMED_OBSERVED and "[core]" in out.proof_artifact
+
+
+def test_curated_detector_tries_all_templates_not_just_first():
+    """One clean nuclei template must not mask a hit on a later template id."""
+    cand = C.make_candidate(
+        C.KIND_CVE, "CVE-2021-23017", "dev.example.internal", provenance="p", cve="CVE-2021-23017",
+        enrichment={"nuclei_templates": ["clean-first", "cve-2021-23017"], "url": "http://dev.example.internal"},
+    )
+    ctx = dispatch.AgentContext(target_host="dev.example.internal", mode="safe")
+    calls = []
+
+    def disp(name, args, c):
+        tid = args["template_id"]
+        calls.append(tid)
+        if tid == "clean-first":
+            return "[exit 0, no output]"
+        return "[cve-2021-23017] http://dev.example.internal vulnerable"
+
+    out = V.verify_candidate(cand, ctx, dispatch_fn=disp)
+    assert out.verdict == V.CONFIRMED_OBSERVED
+    assert calls == ["clean-first", "cve-2021-23017"]
