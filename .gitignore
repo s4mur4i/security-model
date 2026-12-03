@@ -16,6 +16,7 @@ logs/agent_runs/
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Phase run logs (regenerable)
 logs/*.log
