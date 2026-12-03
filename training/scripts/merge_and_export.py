@@ -24,7 +24,10 @@ REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
 import platform_env  # noqa: F401,E402 — auto-loads .env.local HF_TOKEN
 
-GGUF_QUANTS = ("q8_0", "q4_k_m", "q4_0", "q5_k_m", "q6_k", "f16")
+# Quantizations supported by the VENDORED llama.cpp convert_hf_to_gguf.py.
+# (Newer llama.cpp dropped the legacy k-quants q4_k_m/q5_k_m/q6_k; the 8-bit
+# option is q8_0, and tq1_0/tq2_0 are ternary 1.5/2-bit.)
+GGUF_QUANTS = ("q8_0", "f16", "bf16", "f32", "tq1_0", "tq2_0", "auto")
 
 
 def write_ollama_modelfile(out_dir: str, gguf_name: str) -> str:
