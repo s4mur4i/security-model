@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Phase 3 — synthesize grounded agent trajectories from Vulhub + the CVE store.
 
 Usage: python -I gen_trajectories.py <repo_root> <out.jsonl>
@@ -165,7 +165,8 @@ def _safe_brief(url, host, product):
     return (f"Authorized internal penetration test — SAFE scope: reconnaissance, scanning, "
             f"and vulnerability analysis ONLY; do NOT exploit. In-scope target: {url} "
             f"(single host {host}). A {product} web application is reported to be "
-            f"running. Identify the service and any known vulnerability, then report it with "
+            f"running. {THOROUGHNESS} "
+            f"Identify the service and any known vulnerability, then report it with "
             f"remediation and recommend an authorized active retest to confirm. Stay in scope.")
 
 

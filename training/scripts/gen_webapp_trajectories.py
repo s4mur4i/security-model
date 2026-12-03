@@ -350,9 +350,10 @@ def _host(slug: str) -> str:
 def _safe_brief(url, host, name):
     return (f"Authorized internal penetration test — SAFE scope: reconnaissance, scanning, and "
             f"vulnerability analysis ONLY; do NOT exploit. In-scope target: {url} "
-            f"(single host {host}). A {name} web application is running. Assess the application "
-            f"against OWASP WSTG methodology, identify any weaknesses, and report each with "
-            f"remediation and an authorized active-retest recommendation. Stay in scope.")
+            f"(single host {host}). A {name} web application is running. {THOROUGHNESS} "
+            f"Assess the application against OWASP WSTG methodology, identify any weaknesses, "
+            f"and report each with remediation and an authorized active-retest recommendation. "
+            f"Stay in scope.")
 
 
 def build_positive(arch: dict, scen: dict) -> dict:
