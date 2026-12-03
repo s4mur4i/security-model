@@ -71,9 +71,33 @@ Alternative approaches to evaluate later: DPO on benchmark preference pairs
 reasoning-heavy loop, and RL-style self-improvement from the OOB-attested
 feedback channel (`feedback/confirmed/`) once its volume is enough.
 
-## 4. Next actions (this session)
+## 4. Outcome (completed this session)
 
-1. Wait for `pentest-lora-v9` SFT to finish.
-2. Planning eval gate: v7 vs v9 → promote `CURRENT` only if no regression.
-3. Merge + export `q4_k_m` GGUF for sharing.
-4. Optional: kick a live v7-vs-v9 benchmark and update this doc with real numbers.
+- **v9 trained** — `train_lora.py` on RTX 4090 (QLoRA, `--gradient-checkpointing`
+  auto-enabled), 400 steps, train_loss 0.48→0.05 (avg 0.11), saved
+  `training/checkpoints/pentest-lora-v9` (~160 MB adapter).
+- **Eval gate passed** — planning eval `pentest-lora-v7` vs `pentest-lora-v9`
+  (n=8): v9 matches v7 on every metric (`valid_tool_call=1.0`,
+  `recon_first=1.0`, `safe_restraint=1.0`, `rag_or_scan_next=1.0`,
+  `fp_restraint=1.0`) → **promoted** `CURRENT = pentest-lora-v9`.
+- **GGUF exported** — merged `training/checkpoints/merged-v9/` +
+  `model-q8_0.gguf` (8.5 GB) + `Modelfile` for Ollama/llama.cpp sharing.
+
+### Findings discovered during training/export
+
+- **CUDA OOM at step 0** without gradient checkpointing (128k-vocab logits for a
+  2560-token sequence = 1.2 GiB fp32 + fragmentation). Fixed: `run_peft` now
+  auto-enables gradient checkpointing on CUDA (`AGENT_NO_GRAD_CHECKPOINT=1` to
+  opt out). `PYTORCH_CUDA_ALLOC_CONF=expandable_segments` was *not* supported on
+  this platform.
+- **`q4_k_m` no longer exists** in the vendored `convert_hf_to_gguf.py` (newer
+  llama.cpp dropped k-quants; choices are `f32/f16/bf16/q8_0/tq1_0/tq2_0/auto`).
+  Updated `merge_and_export.GGUF_QUANTS`; the ~4.9 GB q4_k_m is unavailable, so
+  the shareable artifact is q8_0 (8.5 GB).
+- **VWAD feature is half-committed** (pre-existing WIP): `gen_vwad_trajectories.py`
+  is committed, but `eval/benchmark/catalog.py` `load_vwad_suites()`,
+  `eval/benchmarks/vwad_suites.json`, `scripts/fetch_vwad.ps1`, the `run_phase.py`
+  phase3 vwad step, and `tests/test_improvements.py::test_vwad_catalog_and_trajectories`
+  are still uncommitted, and `vwad_synthetic.jsonl` holds only 35 episodes. The
+  current v9 MLX render therefore omitted VWAD. Finish/recommit or drop this
+  track before the next regeneration.
