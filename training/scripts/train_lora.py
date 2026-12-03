@@ -120,7 +120,13 @@ def run_peft(args):
         sys.exit(1)
 
     use_cuda = torch.cuda.is_available()
-    print(f"[train_lora: peft] model={model_name} cuda={use_cuda}", flush=True)
+    # Auto-enable gradient checkpointing on CUDA: the 128k-vocab logits of a
+    # 2560-token sequence (1.2 GiB fp32) plus activations OOM a 24 GB GPU
+    # without it. Set AGENT_NO_GRAD_CHECKPOINT=1 to opt out on larger GPUs.
+    if use_cuda and os.environ.get("AGENT_NO_GRAD_CHECKPOINT", "0") != "1":
+        args.gradient_checkpointing = True
+    print(f"[train_lora: peft] model={model_name} cuda={use_cuda} "
+          f"grad_checkpoint={args.gradient_checkpointing}", flush=True)
     tok = AutoTokenizer.from_pretrained(model_name)
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
