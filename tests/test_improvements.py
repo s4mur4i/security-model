@@ -465,6 +465,28 @@ def test_webapp_main_rebalances_benign_ratio(tmp_path, monkeypatch):
     assert ratio >= 0.15, f"benign ratio too low: {ratio:.2%}"
 
 
+def test_vwad_catalog_and_trajectories():
+    from eval.benchmark import catalog
+    import gen_vwad_trajectories as gvt
+    from trajectory_schema import validate
+
+    targets = catalog.load_vwad_suites()
+    assert len(targets) >= 5
+    for t in targets:
+        assert t.id.startswith("vwad:")
+        assert t.runner_kind in ("compose", "docker_image")
+        assert t.vuln_classes
+
+    trajs = [gvt.build(t, cls, gvt.CLASS_SCENARIOS[cls])
+             for t in targets for cls in t.vuln_classes if cls in gvt.CLASS_SCENARIOS]
+    assert len(trajs) >= 20
+    for tr in trajs:
+        assert validate(tr) == [], f"invalid {tr['id']}: {validate(tr)}"
+        assert "docker compose" not in json.dumps(tr).lower()
+    assert all(gvt._uses(tr, "knowledge_lookup") for tr in trajs)
+    assert sum(1 for tr in trajs if gvt._uses(tr, "ffuf")) / len(trajs) >= 0.5
+
+
 def test_merge_and_export_gguf_quant_and_modelfile():
     import tempfile
     import merge_and_export as me

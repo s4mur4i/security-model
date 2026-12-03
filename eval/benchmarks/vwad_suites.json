@@ -1,0 +1,103 @@
+{
+  "_comment": "Curated VWAD (OWASP Vulnerable Web Applications Directory) + adjacent Docker vulnerable apps. Complements the Vulhub (CVE-centric) suite with modern web/API targets. 'compose' apps must be cloned into data/raw/exploits/vwad/<product>/ and their docker-compose.yml must expose the app on 127.0.0.1:<host_port>. 'docker_image' apps run from a prebuilt image (no source needed).",
+  "targets": [
+    {
+      "id": "vwad:nodegoat",
+      "suite": "vwad",
+      "name": "OWASP NodeGoat (Node.js/Express OWASP Top 10)",
+      "product": "nodegoat",
+      "runner_kind": "compose",
+      "compose_dir": "data/raw/exploits/vwad/nodegoat",
+      "container_port": 4000,
+      "host_port": 4000,
+      "ready_path": "/",
+      "vuln_classes": ["sqli", "xss", "auth_bypass", "ssrf", "deserialization", "info_disclosure"],
+      "tags": ["vwad", "nodegoat", "nodejs", "api", "quick"],
+      "startup_timeout": 150
+    },
+    {
+      "id": "vwad:dvws-node",
+      "suite": "vwad",
+      "name": "Damn Vulnerable Web Services (dvws-node) — API/web-service vulns",
+      "product": "dvws-node",
+      "runner_kind": "compose",
+      "compose_dir": "data/raw/exploits/vwad/dvws-node",
+      "container_port": 80,
+      "host_port": 80,
+      "ready_path": "/",
+      "vuln_classes": ["sqli", "xss", "ssrf", "xxe", "rce", "auth_bypass"],
+      "tags": ["vwad", "dvws", "api", "nodejs"],
+      "startup_timeout": 150
+    },
+    {
+      "id": "vwad:faultshop",
+      "suite": "vwad",
+      "name": "FaultShop (OWASP Top 10:2025 + API Top 10:2023 store)",
+      "product": "faultshop",
+      "runner_kind": "compose",
+      "compose_dir": "data/raw/exploits/vwad/faultshop",
+      "container_port": 5000,
+      "host_port": 5000,
+      "ready_path": "/",
+      "vuln_classes": ["sqli", "xss", "auth_bypass", "ssrf", "info_disclosure"],
+      "tags": ["vwad", "faultshop", "web", "api", "quick"],
+      "startup_timeout": 150
+    },
+    {
+      "id": "vwad:railsgoat",
+      "suite": "vwad",
+      "name": "RailsGoat (Ruby on Rails OWASP Top 10)",
+      "product": "railsgoat",
+      "runner_kind": "compose",
+      "compose_dir": "data/raw/exploits/vwad/railsgoat",
+      "container_port": 3000,
+      "host_port": 3000,
+      "ready_path": "/",
+      "vuln_classes": ["sqli", "xss", "auth_bypass", "ssrf", "file_upload"],
+      "tags": ["vwad", "railsgoat", "ruby", "web"],
+      "startup_timeout": 180
+    },
+    {
+      "id": "vwad:dvws",
+      "suite": "vwad",
+      "name": "Damn Vulnerable Web Sockets (DVWS)",
+      "product": "dvws",
+      "runner_kind": "docker_image",
+      "image": "interference-security/dvws",
+      "container_port": 80,
+      "host_port": 18100,
+      "ready_path": "/",
+      "vuln_classes": ["xss", "sqli", "rce", "path_traversal"],
+      "tags": ["vwad", "dvws", "websockets", "web"],
+      "startup_timeout": 120
+    },
+    {
+      "id": "vwad:security-shepherd",
+      "suite": "vwad",
+      "name": "OWASP Security Shepherd (large training app)",
+      "product": "security-shepherd",
+      "runner_kind": "docker_image",
+      "image": "owasp/security-shepherd",
+      "container_port": 8080,
+      "host_port": 18101,
+      "ready_path": "/",
+      "vuln_classes": ["sqli", "xss", "auth_bypass", "rce", "path_traversal"],
+      "tags": ["vwad", "security-shepherd", "java", "web"],
+      "startup_timeout": 180
+    },
+    {
+      "id": "vwad:java-vulnlab",
+      "suite": "vwad",
+      "name": "Java Vulnerable Lab (CSPF)",
+      "product": "java-vulnlab",
+      "runner_kind": "compose",
+      "compose_dir": "data/raw/exploits/vwad/java-vulnlab",
+      "container_port": 8080,
+      "host_port": 8080,
+      "ready_path": "/JavaVulnerableLab/",
+      "vuln_classes": ["sqli", "xss", "auth_bypass", "file_upload"],
+      "tags": ["vwad", "java-vulnlab", "java", "web"],
+      "startup_timeout": 180
+    }
+  ]
+}

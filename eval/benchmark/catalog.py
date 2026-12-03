@@ -3,10 +3,15 @@
 
 Unifies:
   * Vulhub labs        — auto-discovered from data/raw/exploits/vulhub/*/*
+  * VWAD apps          — curated Docker vulnerable apps (OWASP VWAD / NodeGoat /
+                         dvws-node / FaultShop / RailsGoat / DVWS) defined in
+                         eval/benchmarks/vwad_suites.json
   * OWASP / Web apps   — DVWA, Juice Shop, WebGoat, VAmPI, Mutillidae, bWAPP, DVNA
   * Benign controls    — stock nginx / httpd containers to measure False Positive Rate
   * Custom / VulnHub   — external VM targets (IP/URL) or custom Docker Compose labs
                          defined in eval/benchmarks/suites.json
+  * Any compose lab    — discover_compose_labs() auto-discovers docker-compose.yml
+                         labs in an arbitrary cloned collection (Vulhub, VulnLab, …)
 """
 import glob
 import json
@@ -16,7 +21,9 @@ from dataclasses import asdict, dataclass, field
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DEFAULT_VULHUB_DIR = os.path.join(REPO_ROOT, "data", "raw", "exploits", "vulhub")
+DEFAULT_VWAD_DIR = os.path.join(REPO_ROOT, "data", "raw", "exploits", "vwad")
 DEFAULT_SUITES_JSON = os.path.join(REPO_ROOT, "eval", "benchmarks", "suites.json")
+DEFAULT_VWAD_SUITES_JSON = os.path.join(REPO_ROOT, "eval", "benchmarks", "vwad_suites.json")
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d{4,}", re.IGNORECASE)
 PORT_RE = re.compile(r"-\s*[\"']?(\d{2,5}):(\d{2,5})[\"']?")
@@ -77,13 +84,15 @@ def infer_vuln_classes(text: str) -> list[str]:
     return found or ["other"]
 
 
-def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
-    """Auto-discover all Vulhub labs with a docker-compose.yml."""
-    if not os.path.isdir(vulhub_dir):
+def discover_compose_labs(lab_dir: str, suite: str = "vulhub") -> list[TargetSpec]:
+    """Auto-discover docker-compose.yml labs in an arbitrary cloned lab collection
+    (Vulhub, VulnLab, …), tagging each target with `suite`. Shared by every
+    compose-based provider so new collections can be added without new code."""
+    if not os.path.isdir(lab_dir):
         return []
     labs = sorted({
         os.path.dirname(p)
-        for p in glob.glob(os.path.join(vulhub_dir, "*", "*", "docker-compose.yml"))
+        for p in glob.glob(os.path.join(lab_dir, "*", "*", "docker-compose.yml"))
     })
     specs = []
     for lab in labs:
@@ -100,13 +109,13 @@ def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
         if not cves:
             cves = list(dict.fromkeys(m.upper() for m in CVE_RE.findall(readme)))[:3]
         product = os.path.basename(os.path.dirname(lab))
-        if product in SKIP_VULHUB_PRODUCTS:
+        if suite == "vulhub" and product in SKIP_VULHUB_PRODUCTS:
             continue
-        slug = os.path.relpath(lab, vulhub_dir).replace("\\", "/")
+        slug = os.path.relpath(lab, lab_dir).replace("\\", "/")
         classes = infer_vuln_classes(title + "\n" + readme[:1500])
         specs.append(TargetSpec(
-            id=f"vulhub:{slug}",
-            suite="vulhub",
+            id=f"{suite}:{slug}",
+            suite=suite,
             name=title or slug,
             product=product,
             runner_kind="compose",
@@ -116,10 +125,15 @@ def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
             compose_dir=lab,
             container_port=container_port,
             host_port=host_port,
-            tags=["vulhub", product] + classes,
+            tags=[suite, product] + classes,
             startup_timeout=180,  # Java apps + DB backends need a longer window
         ))
     return specs
+
+
+def discover_vulhub(vulhub_dir: str = DEFAULT_VULHUB_DIR) -> list[TargetSpec]:
+    """Auto-discover all Vulhub labs with a docker-compose.yml."""
+    return discover_compose_labs(vulhub_dir, suite="vulhub")
 
 
 def load_manifest_suites(manifest_path: str = DEFAULT_SUITES_JSON) -> list[TargetSpec]:
@@ -152,6 +166,16 @@ def load_manifest_suites(manifest_path: str = DEFAULT_SUITES_JSON) -> list[Targe
     return out
 
 
+def load_vwad_suites(manifest_path: str = DEFAULT_VWAD_SUITES_JSON) -> list[TargetSpec]:
+    """Load the curated VWAD (OWASP Vulnerable Web Applications Directory) Docker
+    apps. Relative `compose_dir` entries are resolved against REPO_ROOT."""
+    specs = load_manifest_suites(manifest_path)
+    for s in specs:
+        if s.compose_dir and not os.path.isabs(s.compose_dir):
+            s.compose_dir = os.path.join(REPO_ROOT, s.compose_dir)
+    return specs
+
+
 def load_catalog(
     suites: list[str] | None = None,
     tags: list[str] | None = None,
@@ -159,9 +183,14 @@ def load_catalog(
     limit: int | None = None,
     vulhub_dir: str = DEFAULT_VULHUB_DIR,
     manifest_path: str = DEFAULT_SUITES_JSON,
+    vwad_manifest_path: str = DEFAULT_VWAD_SUITES_JSON,
 ) -> list[TargetSpec]:
-    """Return filtered list of TargetSpecs across Vulhub + manifest suites."""
-    all_targets = load_manifest_suites(manifest_path) + discover_vulhub(vulhub_dir)
+    """Return filtered list of TargetSpecs across Vulhub + VWAD + manifest suites."""
+    all_targets = (
+        load_manifest_suites(manifest_path)
+        + load_vwad_suites(vwad_manifest_path)
+        + discover_vulhub(vulhub_dir)
+    )
     if suites and "all" not in suites:
         wanted = {s.lower() for s in suites}
         all_targets = [t for t in all_targets if t.suite.lower() in wanted]
