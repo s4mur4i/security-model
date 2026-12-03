@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Phase 3 — synthesize safe-scope trajectories for VWAD vulnerable apps.
 
 Usage: python -I gen_vwad_trajectories.py <repo_root> <out.jsonl>
@@ -232,7 +232,7 @@ def main():
                 with_kl += _uses(traj, "knowledge_lookup")
     os.replace(tmp, out)
     total = n
-    print(f"  wrote {total} vwad trajectories → {out}", flush=True)
+    print(f"  wrote {total} vwad trajectories -> {out}", flush=True)
     print(f"  targets={len(targets)} invalid={invalid}", flush=True)
     if total:
         print(f"  coverage: ffuf={100*with_ffuf/total:.1f}% knowledge_lookup={100*with_kl/total:.1f}%", flush=True)
