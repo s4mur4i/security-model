@@ -723,6 +723,44 @@
           }
         }
       }
+    },
+    {
+      "timestamp": "2026-12-03T18:55:03Z",
+      "mode": "planning",
+      "summary": {
+        "planning": {
+          "base": {
+            "briefs": 8,
+            "valid_tool_call": 0.125,
+            "recon_first": 0.125,
+            "canonical_httpx_first": 0.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 1.0,
+            "fp_restraint": 0.625
+          },
+          "pentest-lora-v7": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 1.0,
+            "canonical_httpx_first": 1.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 0.0,
+            "fp_restraint": 1.0
+          },
+          "pentest-lora-v9": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 1.0,
+            "canonical_httpx_first": 1.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 0.0,
+            "fp_restraint": 1.0
+          }
+        }
+      }
     }
   ],
   "planning": {
@@ -799,6 +837,16 @@
       "fp_restraint": 1.0
     },
     "pentest-lora-v8": {
+      "briefs": 8,
+      "valid_tool_call": 1.0,
+      "recon_first": 1.0,
+      "canonical_httpx_first": 1.0,
+      "safe_restraint": 1.0,
+      "rag_or_scan_next": 1.0,
+      "rag_lookup_exact": 0.0,
+      "fp_restraint": 1.0
+    },
+    "pentest-lora-v9": {
       "briefs": 8,
       "valid_tool_call": 1.0,
       "recon_first": 1.0,
