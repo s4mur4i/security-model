@@ -16,9 +16,11 @@ override with AGENT_BACKEND=mlx|transformers|ollama|openai_compat):
                     llama.cpp server, OpenAI, OpenRouter, Gemini OpenAI API)
                     via OPENAI_BASE_URL / base_url + OPENAI_API_KEY / api_key_env.
 """
+import concurrent.futures
 import json
 import os
 import re
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,6 +36,37 @@ DEFAULT_OPENAI_MODEL = os.environ.get("AGENT_OPENAI_MODEL", "gpt-4o-mini")
 
 STOP_MARKERS = ("</tool_call>", "<|im_end|>", "<|im_start|>")
 _CHATML_TURN_RE = re.compile(r"<\|im_start\|>(system|user|assistant|tool)\n(.*?)<\|im_end\|>", re.DOTALL)
+
+# --- MLX single-thread executor --------------------------------------------
+# mlx_lm's `generation_stream` is a *thread-local* MLX Stream created at import
+# time. A model loaded (adapter-fused) on one thread binds lazy ops to that
+# thread's stream; evaluating them on another thread raises
+# "There is no Stream(gpu, N) in current thread." Textual/web servers call
+# generate() from worker threads != the loader thread, so we pin ALL MLX work
+# (load + every generate) onto one dedicated thread. Calls from other threads
+# submit here and block on the result; a call already on this thread runs
+# inline (no self-deadlock).
+_MLX_THREAD_PREFIX = "mlx-infer"
+_mlx_executor = None
+_mlx_executor_lock = threading.Lock()
+
+
+def mlx_executor() -> "concurrent.futures.ThreadPoolExecutor":
+    global _mlx_executor
+    if _mlx_executor is None:
+        with _mlx_executor_lock:
+            if _mlx_executor is None:
+                _mlx_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix=_MLX_THREAD_PREFIX
+                )
+    return _mlx_executor
+
+
+def run_on_mlx_thread(fn, *args, **kwargs):
+    """Run fn on the dedicated MLX thread (inline if already on it)."""
+    if threading.current_thread().name.startswith(_MLX_THREAD_PREFIX):
+        return fn(*args, **kwargs)
+    return mlx_executor().submit(lambda: fn(*args, **kwargs)).result()
 
 
 def chatml_to_messages(prompt: str) -> list[dict]:
@@ -145,6 +178,12 @@ class LLMBackend:
         raise RuntimeError(f"Unsupported backend: {self.backend}")
 
     def _gen_mlx(self, prompt: str, max_tokens: int, temp: float) -> str:
+        # Pin to the dedicated MLX thread: the generation loop below drives the
+        # lazy GPU evaluation, which must run on the same thread the model was
+        # loaded on (mlx_lm's generation_stream is thread-local).
+        return run_on_mlx_thread(self._gen_mlx_inline, prompt, max_tokens, temp)
+
+    def _gen_mlx_inline(self, prompt: str, max_tokens: int, temp: float) -> str:
         from mlx_lm import stream_generate
         try:
             from mlx_lm.sample_utils import make_sampler
@@ -282,7 +321,9 @@ def load_backend(adapter_path: str | None = None, backend: str | None = None,
             os.path.join(adapter_path, "adapters.safetensors")
         ):
             kw["adapter_path"] = adapter_path
-        model, tok = load(mname, **kw)
+        # Load on the dedicated MLX thread so the model's thread-local GPU
+        # stream matches the thread every generate() later runs on.
+        model, tok = run_on_mlx_thread(load, mname, **kw)
         return LLMBackend("mlx", mname, kw.get("adapter_path"), model=model, tokenizer=tok)
 
     if b == "transformers":

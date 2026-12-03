@@ -73,6 +73,26 @@ else
     warn "macOS Intel — CPU only, no training stack. Use cloud GPU for fine-tuning."
 fi
 
+# --- llama.cpp (vendored, for GGUF export / Ollama) ------------------------
+# Cloned into tools/llama.cpp/ (gitignored). merge_and_export.py auto-discovers
+# convert_hf_to_gguf.py here without LLAMA_CPP_DIR set. Idempotent: pulls if
+# present. Set AGENT_SKIP_LLAMACPP=1 to skip (offline / no GGUF export needed).
+LLAMACPP_DIR="$REPO_ROOT/tools/llama.cpp"
+if [ "${AGENT_SKIP_LLAMACPP:-0}" = "1" ]; then
+    info "AGENT_SKIP_LLAMACPP=1 — skipping llama.cpp vendor."
+elif [ -f "$LLAMACPP_DIR/convert_hf_to_gguf.py" ]; then
+    log "llama.cpp present ($LLAMACPP_DIR)"
+    git -C "$LLAMACPP_DIR" pull --ff-only &>/dev/null \
+        && log "llama.cpp updated" || warn "llama.cpp pull skipped (continuing)"
+elif command -v git &>/dev/null; then
+    info "Vendoring llama.cpp into tools/llama.cpp (GGUF export)..."
+    git clone --depth 1 https://github.com/ggml-org/llama.cpp "$LLAMACPP_DIR" &>/dev/null \
+        && log "llama.cpp vendored" \
+        || warn "llama.cpp clone failed (GGUF export unavailable until cloned)."
+else
+    warn "git not found — cannot vendor llama.cpp (GGUF export unavailable)."
+fi
+
 # --- Docker ----------------------------------------------------------------
 # Pre-pull the agent's tool-runner images so Phase 5 never blocks on a multi-GB
 # download mid-engagement. Image names come from agent/runner.py (single source

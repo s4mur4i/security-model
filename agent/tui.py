@@ -28,6 +28,7 @@ import re
 import sys
 import threading
 import time
+import traceback
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,6 +38,21 @@ for p in (REPO_ROOT, HERE, os.path.join(REPO_ROOT, "training", "scripts")):
         sys.path.insert(0, p)
 
 from sanitize import sanitize_untrusted  # noqa: E402
+
+
+def _dump_traceback(where: str) -> str:
+    """Write the active exception's full traceback to logs/tui_error.log and
+    return the saved path. The TUI only shows str(e); this keeps the stack."""
+    try:
+        log_dir = os.path.join(REPO_ROOT, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        path = os.path.join(log_dir, "tui_error.log")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} [{where}] =====\n")
+            fh.write(traceback.format_exc())
+        return path
+    except Exception:
+        return ""
 
 PRIVILEGED_TOOLS = frozenset({"run_exploit", "run_command"})
 
@@ -582,7 +598,9 @@ def _build_textual_app(llm, ctx, backend_name: str, model_name: str, use_adapter
                 md = R.render_markdown(rep)
                 self.post_message(AgentEvent("assistant", {"text": md}))
             except Exception as e:
-                self.post_message(AgentEvent("error", {"message": str(e)}))
+                p = _dump_traceback("pipeline")
+                suffix = f" (full traceback: {p})" if p else ""
+                self.post_message(AgentEvent("error", {"message": f"{e}{suffix}"}))
             finally:
                 self._busy = False
 
@@ -626,7 +644,9 @@ def _build_textual_app(llm, ctx, backend_name: str, model_name: str, use_adapter
                     self.messages.append({"role": "assistant", "content": out})
                     self.post_message(AgentEvent("assistant", {"text": out}))
             except Exception as e:
-                self.post_message(AgentEvent("error", {"message": str(e)}))
+                p = _dump_traceback("chat")
+                suffix = f" (full traceback: {p})" if p else ""
+                self.post_message(AgentEvent("error", {"message": f"{e}{suffix}"}))
             finally:
                 self.post_message(AgentEvent("done", {}))
                 self._busy = False
