@@ -161,6 +161,11 @@ def exec_phase(phase: str) -> int:
                              REPO_ROOT, webapp], env=env, cwd=REPO_ROOT).returncode
         if r2 != 0:
             return r2
+        vwad = os.path.join(REPO_ROOT, "data/processed/trajectories/vwad_synthetic.jsonl")
+        r3 = subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/gen_vwad_trajectories.py"),
+                             REPO_ROOT, vwad], env=env, cwd=REPO_ROOT).returncode
+        if r3 != 0:
+            return r3
         return subprocess.run([py, "-X", "utf8", "-I", os.path.join(REPO_ROOT, "training/scripts/trajectories_to_mlx.py"),
                                os.path.join(REPO_ROOT, "data/processed/trajectories"),
                                os.path.join(REPO_ROOT, "data/processed/mlx")],
@@ -228,7 +233,8 @@ def exec_phase(phase: str) -> int:
             for pp in sorted(_glob.glob(os.path.join(REPO_ROOT, "data/processed/trajectories/benchmark_*/preference_pairs.jsonl"))):
                 with open(pp, encoding="utf-8") as fh:
                     pair_rows.extend(l for l in fh if l.strip())
-            if len(pair_rows) >= 10:
+            min_dpo = int(os.environ.get("MIN_DPO_PAIRS", "50"))
+            if len(pair_rows) >= min_dpo:
                 dpo_file = os.path.join(REPO_ROOT, "data/processed/mlx_feedback/dpo_pairs.jsonl")
                 with open(dpo_file, "w", encoding="utf-8") as out:
                     out.writelines(r if r.endswith("\n") else r + "\n" for r in pair_rows)

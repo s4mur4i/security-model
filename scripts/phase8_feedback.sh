@@ -52,7 +52,8 @@ if rows:
 print(len(rows))
 PYEOF
     )
-    if [ "${DPO_COUNT:-0}" -ge 10 ]; then
+    MIN_DPO="${MIN_DPO_PAIRS:-50}"
+    if [ "${DPO_COUNT:-0}" -ge "$MIN_DPO" ]; then
         CAND="${NEW}-dpo"
         info "Running Stage-2 Turn-Level DPO ($DPO_COUNT pairs) -> $CAND..."
         "$PY" -I "$REPO_ROOT/training/scripts/train_lora.py" \
@@ -61,7 +62,7 @@ PYEOF
             --adapter-path "$CKPT/$CAND" \
             --iters "${DPO_ITERS:-100}" || { warn "DPO stage failed; falling back to SFT candidate $NEW."; CAND="$NEW"; }
     else
-        info "RUN_DPO=1 set, but only ${DPO_COUNT:-0} preference pairs found (<10); keeping SFT candidate $NEW."
+        info "RUN_DPO=1 set, but only ${DPO_COUNT:-0} preference pairs found (<${MIN_DPO}); keeping SFT candidate $NEW."
     fi
 fi
 
