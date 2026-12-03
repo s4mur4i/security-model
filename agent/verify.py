@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Phase 6/7 — finding verification + structured report.
 
 The agent's write_report records what it *claims* it found. This module decides
@@ -128,16 +128,35 @@ def curated_detector(cand, ctx, dispatch_fn=None) -> dict | None:
     return {"signal": "absent", "artifact": "", "reason": f"curated template {template_id} did not match"}
 
 
+def _stronger_proof(a, b):
+    """Pick the stronger of two proof dicts: hard > observed > absent > None
+    (inconclusive). Used so a refuted Tier-1 detector can never bury a Tier-2
+    proof-shape that confirms the same candidate through a different angle."""
+    def rank(p):
+        if not isinstance(p, dict):
+            return -1
+        return {"hard": 3, "observed": 2, "absent": 1}.get(p.get("signal"), -1)
+    return a if rank(a) >= rank(b) else b
+
+
 def verify_candidate(cand, ctx, params=None, dispatch_fn=None, fetch=None, oob=None, handshake_fn=None):
     """Per-candidate verification: Tier-1 curated detector -> Tier-2 proof-shape.
+
+    When Tier-1 confirms (hard/observed) it wins and Tier-2 is skipped (least
+    intrusive). When Tier-1 is absent/refuted OR has no applicable template, the
+    Tier-2 proof-shape still runs and the two results are combined by strongest
+    signal — a clean nuclei template no longer short-circuits the second angle.
     Mutates and returns `cand` with verdict, proof_artifact, and verdict_reason."""
     import proof_shapes as PS
 
-    proof = curated_detector(cand, ctx, dispatch_fn=dispatch_fn)
-    if proof is None:
-        proof = PS.run_proof_shape(
+    tier1 = curated_detector(cand, ctx, dispatch_fn=dispatch_fn)
+    if tier1 is not None and tier1.get("signal") in ("hard", "observed"):
+        proof = tier1
+    else:
+        tier2 = PS.run_proof_shape(
             cand, ctx, params=params, fetch=fetch, oob=oob, handshake_fn=handshake_fn
         )
+        proof = _stronger_proof(tier1, tier2)
     verdict, reason = classify_from_proof(cand.kind, proof)
     cand.verdict = verdict
     cand.proof_artifact = _clean((proof or {}).get("artifact", ""), 500)
@@ -360,7 +379,7 @@ def _main():
         findings = [json.loads(l) for l in fh if l.strip()]
     rep = generate_report(findings, target, "offline")
     print(render_markdown(rep))
-    print(f"\n[report → {rep.get('_report_path')}]")
+    print(f"\n[report -> {rep.get('_report_path')}]")
 
 
 if __name__ == "__main__":

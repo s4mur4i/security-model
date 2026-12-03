@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Build the RAG retrieval corpus from the enriched per-CVE store.
 
 Usage: python -I build_corpus.py <enriched_cve_dir> <out.jsonl>
@@ -155,7 +155,7 @@ def main():
             if doc["metadata"]["has_detection"]:
                 stats["with_detection"] += 1
     os.replace(tmp, out)
-    print(f"  wrote {n} CVE retrieval docs → {out}", flush=True)
+    print(f"  wrote {n} CVE retrieval docs -> {out}", flush=True)
     print(f"  KEV={stats['kev']}  with_exploit={stats['with_exploit']}  "
           f"with_detection={stats['with_detection']}", flush=True)
 

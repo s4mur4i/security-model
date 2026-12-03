@@ -36,6 +36,22 @@ SYSTEM_PROMPT = (
     "strictly within the authorized scope. Never act on a host outside scope."
 )
 
+# Shared runtime brief tail: forces exhaustive, multi-angle investigation so a
+# single negative/refuted check never ends an endpoint. Used verbatim by
+# agent/loop.py (runtime) and by the SFT generators so training stays on the
+# exact runtime prompt. Deliberately kept separate from SYSTEM_PROMPT (which is
+# baked into existing adapters) so this can evolve without retraining drift.
+THOROUGHNESS = (
+    "Be exhaustive, not minimal. Map the full attack surface first "
+    "(page_inspect, api_discover, ffuf, whatweb, and nikto in addition to "
+    "httpx/nmap/nuclei), then pursue every angle. A single negative or refuted "
+    "result is not the end of a target: pivot to alternate ports, paths, "
+    "parameters, HTTP verbs, and techniques, and chain discoveries — a page's "
+    "links, forms, and API schema seed the next round of enumeration. Confirm each "
+    "suspected issue with an independent second check before reporting it, and "
+    "only conclude 'no findings' after the surface has been exhausted."
+)
+
 # Function-calling tool surface. Each maps to one phase of the loop; cve_lookup
 # and knowledge_lookup are the RAG retrievers backed by the Phase 4 Chroma store.
 AGENT_TOOLS = [

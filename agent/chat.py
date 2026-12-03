@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Interactive agent TUI (Phase 5) — ask questions, see answers, in the terminal.
 
 A freeform, conversational front end to the same model + tools that loop.py
@@ -170,7 +170,7 @@ def answer_one(llm, ctx, messages):
             return out
         name, args = call
         messages.append({"role": "assistant", "content": out})
-        print(dim(f"  → tool[{step}] ") + cyan(_tool_label(name, args)), flush=True)
+        print(dim(f"  -> tool[{step}] ") + cyan(_tool_label(name, args)), flush=True)
         # Human-in-the-loop gate for trust-boundary-crossing tools: injected
         # content in a prior tool result can steer the model, so execution of a
         # privileged tool requires the operator's OK (scope + mode gates in
@@ -316,7 +316,7 @@ def main():
             break
         if not line.strip():
             continue
-        # Convenience: bare "target is X" / "target X" (no slash) → /target X, so a
+        # Convenience: bare "target is X" / "target X" (no slash) -> /target X, so a
         # host said in prose actually sets scope instead of silently being chatted.
         m = re.match(r"^\s*target\s*(?:is\s+|=\s*|\s+)(\S+)\s*$", line, re.IGNORECASE)
         if m and not line.startswith("/"):

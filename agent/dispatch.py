@@ -1650,22 +1650,36 @@ def h_run_tool(args, ctx):
     return runner.run_tool(name, tgt, port=port_hint)
 
 
+_VALID_SEVERITIES = frozenset({"critical", "high", "medium", "low", "info"})
+
+
 def h_write_report(args, ctx):
     # Fields are model-supplied (attacker-influenced). Cap each, stamp
     # provenance so injected content is attributable, and mark the source.
     # NOTE: feedback/findings.jsonl is UNTRUSTED input anywhere it is later
     # consumed (training / RAG) — treat it like any other model output.
+    title = _cap(args.get("title", ""), 200)
+    severity = _cap(args.get("severity", ""), 32).strip().lower()
+    if not title:
+        return "[write_report: 'title' required]"
+    # Guard against hedged "findings" that carry no real severity (e.g. the
+    # v8 failure mode `write_report(severity="N/A")` on clean controls). An
+    # invalid/absent severity is NOT a finding — reject it so it is never
+    # persisted or counted as a false positive; the model should instead
+    # conclude "zero findings".
+    if severity not in _VALID_SEVERITIES:
+        return (f"[write_report: invalid severity '{severity or '(empty)'}' — use one of "
+                f"critical/high/medium/low/info, or do NOT record a finding if nothing is "
+                f"actually vulnerable (report zero findings instead)]")
     finding = {
-        "title": _cap(args.get("title", ""), 200),
-        "severity": _cap(args.get("severity", ""), 32),
+        "title": title,
+        "severity": severity,
         "evidence": _cap(args.get("evidence", ""), 2000),
         "remediation": _cap(args.get("remediation", ""), 1000),
         "target": ctx.target_host,
         "mode": ctx.mode,
         "source": "agent-report",
     }
-    if not finding["title"]:
-        return "[write_report: 'title' required]"
     if ctx.report_path:
         try:
             os.makedirs(os.path.dirname(ctx.report_path), exist_ok=True)

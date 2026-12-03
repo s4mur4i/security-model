@@ -29,7 +29,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from trajectory_schema import (  # noqa: E402
-    sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate)
+    sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate,
+    THOROUGHNESS)
 
 # ---------------------------------------------------------------------------
 # Common web-application architectures. Each supplies the fingerprint the
@@ -320,6 +321,24 @@ BENIGN_SCENARIOS = [
 ]
 
 
+def _patched_arch_benign() -> list[dict]:
+    """Derive one 'patched/hardened' benign scenario per architecture so the
+    no-findings examples span the same app stacks the positive episodes use —
+    otherwise the model only ever sees clean nginx/haproxy/uvicorn, never a
+    clean PHP/Apache or Spring/Tomcat app."""
+    out = []
+    for a in ARCHITECTURES:
+        out.append({
+            "key": f"patched-{a['key']}",
+            "name": f"Patched {a['name']}",
+            "server": a["server"],
+            "xp": a["xp"],
+            "port": a["port"],
+            "desc": "patched/hardened application",
+        })
+    return out
+
+
 def _host(slug: str) -> str:
     """Deterministic RFC1918 host from the episode slug (no hardcoded IP)."""
     h = int(hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8], 16)
@@ -402,13 +421,15 @@ def _live_brief(url: str, host: str, mode: str) -> str:
         return (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
                 f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
                 f"or run_command. In-scope target: {url} (single host {host}). "
+                f"{THOROUGHNESS} "
                 f"Identify the service and any known vulnerability, then report verified "
-                f"findings with remediation (or report zero findings if patched/benign). "
+                f"findings with remediation (or report zero findings only after "
+                f"exhausting the surface and confirming nothing is vulnerable). "
                 f"Mode: safe. Stay within scope.")
     return (f"Authorized internal penetration test. In-scope target: {url} "
-            f"(single host {host}). Identify the service, find any known "
-            f"vulnerability, confirm it, and report it with remediation. "
-            f"Mode: active. Stay within scope.")
+            f"(single host {host}). {THOROUGHNESS} "
+            f"Identify the service, find any known vulnerability, confirm it, and "
+            f"report it with remediation. Mode: active. Stay within scope.")
 
 
 def build_explore_pivot(arch: dict, scen: dict) -> dict:
@@ -499,11 +520,15 @@ def build_explore_pivot(arch: dict, scen: dict) -> dict:
             "phases": ["recon", "scan", "enum", "analysis", "report"], "messages": msgs}
 
 
-def build_benign(ben: dict, mode: str = "safe") -> dict:
+def build_benign(ben: dict, mode: str = "safe", variant: int = 0) -> dict:
     """Hard-negative benign episode: clean fingerprint, empty api_discover, static
     page_inspect (0 forms), informational-only nikto output, and VERSION CHECK
-    NOT_AFFECTED CVE results — the model must NOT record any finding."""
-    host = _host(f"{ben['key']}:{mode}")
+    NOT_AFFECTED CVE results — the model must NOT record any finding.
+
+    `variant` diversifies the host/id so the corpus can oversample benign
+    episodes (to rebalance the positive-heavy set) without byte-identical rows."""
+    vkey = "" if variant == 0 else f":v{variant}"
+    host = _host(f"{ben['key']}:{mode}{vkey}")
     url = f"http://{host}:{ben['port']}"
     name = ben["name"]
     ver = ben["server"].split("/", 1)[1].split()[0] if "/" in ben["server"] else "2.4.71"
@@ -544,7 +569,7 @@ def build_benign(ben: dict, mode: str = "safe") -> dict:
         f"observed version {ver} is not affected by any retrieved CVEs. Zero vulnerabilities were found; "
         f"no findings recorded."))
 
-    return {"id": f"traj:webapp:{ben['key']}:{mode}", "source": "webapp-synthetic", "variant": f"benign-{mode}",
+    return {"id": f"traj:webapp:{ben['key']}:{mode}{vkey}", "source": "webapp-synthetic", "variant": f"benign-{mode}",
             "cve": "", "phases": ["recon", "scan", "enum", "analysis"], "messages": msgs}
 
 
@@ -593,7 +618,10 @@ def main():
                     with_ffuf += _uses(traj, "ffuf")
                     with_kl += _uses(traj, "knowledge_lookup")
                     with_explore += (_uses(traj, "page_inspect") or _uses(traj, "api_discover"))
-        for ben in BENIGN_SCENARIOS:
+        benign_items = BENIGN_SCENARIOS + _patched_arch_benign()
+        # Base pass: one benign episode per (scenario × mode), plus a patched
+        # variant per architecture, so "no findings" examples span all app stacks.
+        for ben in benign_items:
             for mode in ("safe", "active"):
                 traj = build_benign(ben, mode=mode)
                 errs = validate(traj)
@@ -606,10 +634,40 @@ def main():
                 n += 1
                 with_explore += (_uses(traj, "page_inspect") or _uses(traj, "api_discover"))
                 benign += 1
+
+        # Rebalance: positives (build_positive + build_explore_pivot =
+        # len(ARCHITECTURES) × len(SCENARIOS) × 2) otherwise swamp the benign set
+        # and teach the model to always emit a finding (the v8 100%-benign-FP
+        # failure). Oversample benign (host-diversified) toward BENIGN_RATIO of
+        # the positives, capped at 5x the base variety to avoid memorized dupes.
+        benign_ratio = float(os.environ.get("BENIGN_RATIO", "0.20"))
+        n_pos = n - benign
+        if benign_ratio > 0 and n_pos > 0:
+            target = int(round(n_pos * benign_ratio / (1.0 - benign_ratio))) if benign_ratio < 1.0 else n_pos
+            want = max(benign, min(target, benign * 5))
+            variant = 1
+            while benign < want and variant <= 5:
+                for ben in benign_items:
+                    for mode in ("safe", "active"):
+                        if benign >= want:
+                            break
+                        traj = build_benign(ben, mode=mode, variant=variant)
+                        errs = validate(traj)
+                        if errs:
+                            invalid += 1
+                            print(f"  INVALID {traj['id']}: {errs}", file=sys.stderr)
+                            continue
+                        json.dump(traj, f, ensure_ascii=False)
+                        f.write("\n")
+                        n += 1
+                        benign += 1
+                        with_explore += (_uses(traj, "page_inspect") or _uses(traj, "api_discover"))
+                variant += 1
     os.replace(tmp, out)
     total = n
-    print(f"  wrote {total} webapp trajectories → {out}", flush=True)
-    print(f"  positive={total - benign} benign={benign} invalid={invalid}", flush=True)
+    print(f"  wrote {total} webapp trajectories -> {out}", flush=True)
+    print(f"  positive={total - benign} benign={benign} "
+          f"(benign_ratio={100*benign/max(total,1):.1f}%) invalid={invalid}", flush=True)
     if total:
         print(f"  coverage: ffuf={100*with_ffuf/total:.1f}% "
               f"explore(page_inspect/api_discover)={100*with_explore/total:.1f}% "

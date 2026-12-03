@@ -71,3 +71,38 @@ def test_dedup_collapses_identical_ids():
     a = C.make_candidate(C.KIND_CVE, "x", "t", provenance="p", cve="CVE-1")
     b = C.make_candidate(C.KIND_CVE, "x", "t", provenance="q", cve="CVE-1")
     assert len(C.dedup([a, b])) == 1
+
+
+def test_extract_deep_recon_api_discover_ffuf_and_login_form():
+    """Deep recon outputs (api_discover / ffuf / page_inspect) become grounded,
+    verifiable candidates instead of being ignored — the surface behind a bare
+    endpoint is now enumerated."""
+    recon = {
+        "api_discover": (
+            "Discovered endpoints on http://dev.example.internal:\n"
+            "[200] /.git/config (size=80)\n"
+            "[200] /actuator (size=100)\n"
+            "[200] /robots.txt (size=40)\n"
+        ),
+        "ffuf": "[200] http://dev.example.internal/backup.zip (size=99)",
+        "page_inspect": (
+            "HTTP 200 http://dev.example.internal/\n"
+            "  forms (1):\n"
+            "    - POST /login inputs=[username:text,password:password]\n"
+            "  routes/links: /admin, /console, /about\n"
+        ),
+    }
+    cands = C.extract_candidates(recon, "dev.example.internal", None)
+    # exposure endpoints with a code-owned signature surface
+    assert any(c.kind == C.KIND_ENDPOINT and "/.git/config" in c.title and "api_discover:" in c.provenance for c in cands)
+    assert any(c.kind == C.KIND_ENDPOINT and "/actuator" in c.title for c in cands)
+    # noise path /robots.txt is filtered out (no interesting-token match)
+    assert not any("robots.txt" in c.title for c in cands)
+    # ffuf hidden path surfaces
+    assert any(c.kind == C.KIND_ENDPOINT and "backup.zip" in c.title and "ffuf:" in c.provenance for c in cands)
+    # login form -> default-credential candidate
+    assert any(c.kind == C.KIND_DEFAULT_CRED and "/login" in c.title for c in cands)
+    # discovered routes filtered to the interesting surface (/about dropped)
+    assert any(c.kind == C.KIND_ENDPOINT and "/admin" in c.title for c in cands)
+    assert any(c.kind == C.KIND_ENDPOINT and "/console" in c.title for c in cands)
+    assert not any("/about" in c.title for c in cands)

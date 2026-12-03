@@ -97,6 +97,15 @@ def stage_recon(ctx: D.AgentContext, url: str, gen, disp, max_steps: int = 4, on
         ("nmap", {"tool": "nmap", "target": ctx.target_host}),
         ("nuclei", {"tool": "nuclei", "target": url}),
     ]
+    # Deep recon breadth: read-only surface mapping that turns a bare endpoint
+    # into candidates (exposed files, API schemas, forms, hidden routes). Skip in
+    # "fast" mode (AGENT_RECON_DEPTH=fast) for quick benchmark smoke runs.
+    if os.environ.get("AGENT_RECON_DEPTH", "deep").strip().lower() != "fast":
+        planned += [
+            ("page_inspect", {"tool": "page_inspect", "target": url}),
+            ("api_discover", {"tool": "api_discover", "target": url}),
+            ("ffuf", {"tool": "ffuf", "target": url}),
+        ]
     for tool_name, targs in planned:
         _emit(on_event, "tool_start", stage="recon", tool=f"run_tool:{tool_name}", arguments=targs)
         out = _call_tool_scoped("run_tool", targs, ctx, STAGE_ALLOWED_TOOLS["recon"], disp)
@@ -305,6 +314,81 @@ def stage_exploit_verify(
     return cands
 
 
+def _pivot_discover(ctx, verified, disp, ret, deadline, fetch=None, oob=None,
+                    handshake_fn=None, on_event=None, max_origins=3):
+    """Second-angle pass: a candidate that came back REFUTED or INCONCLUSIVE is
+    not the end of its surface — re-open it with read-only discovery
+    (page_inspect / api_discover / ffuf) so hidden endpoints, API schemas, and
+    login forms behind it become new grounded candidates. Bounded by the wall-
+    clock deadline and `max_origins`; never fabricates candidates (every new one
+    still flows through candidates.extract_candidates with real provenance)."""
+    if time.time() >= deadline:
+        return []
+    origins, seen = [], set()
+    for c in verified:
+        if c.verdict not in (V.REFUTED, V.INCONCLUSIVE):
+            continue
+        u = ((c.enrichment or {}).get("url") or "").strip()
+        if not u:
+            scheme = "https" if getattr(c, "port", None) in (443, 8443) else "http"
+            u = f"{scheme}://{c.target}" + (f":{c.port}" if getattr(c, "port", None) else "")
+        scoped = ctx.scope_url(u) if u else None
+        if scoped and scoped not in seen:
+            seen.add(scoped)
+            origins.append(scoped)
+        if len(origins) >= max_origins:
+            break
+    if not origins:
+        return []
+
+    _emit(on_event, "stage_start", stage="pivot", origins=origins)
+    new_recon = {}
+    for origin in origins:
+        for tool, targs in (
+            ("page_inspect", {"tool": "page_inspect", "target": origin}),
+            ("api_discover", {"tool": "api_discover", "target": origin}),
+            ("ffuf", {"tool": "ffuf", "target": origin}),
+        ):
+            if time.time() >= deadline:
+                break
+            _emit(on_event, "tool_start", stage="pivot", tool=f"run_tool:{tool}", arguments=targs)
+            out = _call_tool_scoped("run_tool", targs, ctx, STAGE_ALLOWED_TOOLS["recon"], disp)
+            new_recon.setdefault(tool, "")
+            if out:
+                new_recon[tool] += ("\n" if new_recon[tool] else "") + out
+            _emit(on_event, "tool_done", stage="pivot", tool=f"run_tool:{tool}", preview=out[:300])
+
+    if not any(new_recon.get(k) for k in ("page_inspect", "api_discover", "ffuf")):
+        _emit(on_event, "stage_done", stage="pivot", count=0)
+        return []
+
+    existing = {c.id for c in verified}
+    fresh = [c for c in C.extract_candidates(new_recon, ctx.target_host, ret) if c.id not in existing]
+    _emit(
+        on_event, "candidates_extracted", stage="pivot", count=len(fresh),
+        candidates=[{"id": c.id, "kind": c.kind, "title": c.title, "severity": c.severity} for c in fresh],
+    )
+    if not fresh:
+        _emit(on_event, "stage_done", stage="pivot", count=0)
+        return []
+
+    out = []
+    for cand in fresh:
+        if time.time() >= deadline:
+            cand.verdict = V.SKIPPED
+            cand.verdict_reason = "wall-clock deadline exceeded"
+        else:
+            V.verify_candidate(cand, ctx, dispatch_fn=disp, fetch=fetch, oob=oob, handshake_fn=handshake_fn)
+        _emit(
+            on_event, "candidate_verified", index=len(out) + 1, total=len(fresh), id=cand.id,
+            title=cand.title, kind=cand.kind, verdict=cand.verdict, reason=cand.verdict_reason,
+            artifact=cand.proof_artifact,
+        )
+        out.append(cand)
+    _emit(on_event, "stage_done", stage="pivot", count=len(out))
+    return out
+
+
 def stage_summary(ctx: D.AgentContext, records: list[C.Candidate], gen, on_event=None) -> str:
     """Stage 5a: Model executive summary strictly over verified candidate records."""
     _emit(on_event, "stage_start", stage="summary")
@@ -376,6 +460,10 @@ def run_pipeline(
     verified = stage_exploit_verify(
         ctx, cands, gen, disp, deadline,
         fetch=fetch, oob=oob, handshake_fn=handshake_fn, on_event=on_event,
+    )
+    verified = verified + _pivot_discover(
+        ctx, verified, disp, ret, deadline, fetch=fetch, oob=oob,
+        handshake_fn=handshake_fn, on_event=on_event,
     )
     summary = stage_summary(ctx, verified, gen, on_event=on_event)
 

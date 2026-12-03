@@ -8,6 +8,7 @@ Core invariant:
 """
 import hashlib
 import re
+import urllib.parse
 from dataclasses import dataclass, field
 
 KIND_CVE = "cve"
@@ -56,6 +57,31 @@ _ENDPOINT_TAG_RE = re.compile(
 )
 _CRED_TAG_RE = re.compile(r"(default-login|default-cred|weak-pass|unauth-admin)", re.IGNORECASE)
 _TLS_TAG_RE = re.compile(r"(ssl|tls|cipher|certificate|weak-cipher)", re.IGNORECASE)
+
+# Deep-recon parsers (page_inspect / api_discover / ffuf outputs).
+_API_DISCOVER_ORIGIN_RE = re.compile(r"Discovered endpoints on (https?://\S+):?", re.IGNORECASE)
+_API_DISCOVER_HIT_RE = re.compile(r"^\s*\[(\d{3})\]\s+(\S+)(?:\s+\(size=\d+\))?", re.IGNORECASE)
+_FFUF_HIT_RE = re.compile(r"^\s*\[(\d{3})\]\s+(https?://\S+)(?:\s+\(size=\d+\))?", re.IGNORECASE)
+_PAGE_BASE_URL_RE = re.compile(r"^HTTP \d+ (\S+)", re.IGNORECASE | re.MULTILINE)
+_PAGE_FORM_RE = re.compile(r"^\s*-\s+([A-Z]+)\s+(\S+)\s+inputs=\[([^\]]*)\]", re.IGNORECASE | re.MULTILINE)
+_PAGE_ROUTES_RE = re.compile(r"routes/links:\s*(.+)$", re.IGNORECASE | re.MULTILINE)
+# High-signal surface worth promoting to a verifiable candidate (exposure /
+# secret / admin / API / debug paths). Filters out /robots.txt-style noise.
+_INTERESTING_PATH_RE = re.compile(
+    r"(\.git|\.env|\.bak|backup|actuator|phpinfo|server-status|swagger|openapi|"
+    r"api-docs|passwd|admin|login|console|debug|config|upload|install|setup|"
+    r"\.conf|\.sql|\.log|\.pem|\.key|ds-store)",
+    re.IGNORECASE,
+)
+
+
+def _resolve_url(base_url: str, ref: str) -> str:
+    """Resolve a relative path/route against a page base URL (in-scope origin)."""
+    if not ref:
+        return base_url or ""
+    if base_url:
+        return urllib.parse.urljoin(base_url.rstrip("/") + "/", ref)
+    return ref
 
 
 @dataclass
@@ -335,6 +361,96 @@ def extract_candidates(recon: dict[str, str], target: str, retriever=None) -> li
                     provenance=prov,
                     severity=sev,
                     enrichment={"template_id": tid, "has_detection": True, "url": hit_url},
+                ))
+
+    # 4. Parse deep-recon outputs (api_discover / ffuf / page_inspect) so the
+    #    surface behind an otherwise "clean" endpoint becomes verifiable
+    #    candidates. These tools were added to stage_recon precisely because a
+    #    bare httpx/nmap/nuclei pass can't see exposed files, API schemas, login
+    #    forms, or hidden routes.
+    ad_raw = recon.get("api_discover", "")
+    if not _is_empty_or_error(ad_raw):
+        origin = ""
+        mh = _API_DISCOVER_ORIGIN_RE.search(ad_raw)
+        if mh:
+            origin = mh.group(1)
+        for raw_line in ad_raw.splitlines():
+            line = raw_line.strip()
+            m = _API_DISCOVER_HIT_RE.match(line)
+            if not m:
+                continue
+            path = m.group(2)
+            if not _INTERESTING_PATH_RE.search(path):
+                continue
+            hit_url = (origin.rstrip("/") + path) if origin else f"http://{target}{path}"
+            out.append(make_candidate(
+                KIND_ENDPOINT,
+                f"Exposed endpoint {path} on {target}",
+                target,
+                provenance=f"api_discover: {line[:220]}",
+                severity="medium",
+                enrichment={"url": hit_url},
+            ))
+
+    ff_raw = recon.get("ffuf", "")
+    if not _is_empty_or_error(ff_raw):
+        for raw_line in ff_raw.splitlines():
+            line = raw_line.strip()
+            m = _FFUF_HIT_RE.match(line)
+            if not m:
+                continue
+            hit_url = m.group(2).rstrip(".,);'\"")
+            path = urllib.parse.urlparse(hit_url).path or "/"
+            if not _INTERESTING_PATH_RE.search(path):
+                continue
+            out.append(make_candidate(
+                KIND_ENDPOINT,
+                f"Discovered path {path} on {target}",
+                target,
+                provenance=f"ffuf: {line[:220]}",
+                severity="info",
+                enrichment={"url": hit_url},
+            ))
+
+    pi_raw = recon.get("page_inspect", "")
+    if not _is_empty_or_error(pi_raw):
+        base_url = ""
+        mb = _PAGE_BASE_URL_RE.search(pi_raw)
+        if mb:
+            base_url = mb.group(1)
+        # login/auth forms -> default-credential candidates (active-mode auth attempt)
+        for fm in _PAGE_FORM_RE.finditer(pi_raw):
+            meth, action, fields = fm.group(1), fm.group(2), fm.group(3)
+            blob = f"{action} {fields}".lower()
+            if "password" not in blob and not _LOGIN_HINT_RE.search(blob):
+                continue
+            form_url = base_url if action in ("(self)", "", "-") else _resolve_url(base_url, action)
+            out.append(make_candidate(
+                KIND_DEFAULT_CRED,
+                f"Login form ({action}) on {target}",
+                target,
+                provenance=f"page_inspect: {fm.group(0)[:220]}",
+                severity="medium",
+                enrichment={"url": form_url},
+            ))
+        # discovered routes/links -> endpoint candidates (exposure-filtered)
+        mr = _PAGE_ROUTES_RE.search(pi_raw)
+        if mr:
+            for lnk in re.split(r"[,;]", mr.group(1)):
+                lnk = lnk.strip().strip("[]'\"")
+                if not lnk or lnk.startswith(("http://", "https://", "mailto:", "javascript:", "#")):
+                    continue
+                if not lnk.startswith("/"):
+                    lnk = "/" + lnk
+                if not _INTERESTING_PATH_RE.search(lnk):
+                    continue
+                out.append(make_candidate(
+                    KIND_ENDPOINT,
+                    f"Linked route {lnk} on {target}",
+                    target,
+                    provenance=f"page_inspect: routes/links {lnk}",
+                    severity="info",
+                    enrichment={"url": _resolve_url(base_url, lnk)},
                 ))
 
     return dedup(out)

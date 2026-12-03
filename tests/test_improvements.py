@@ -428,6 +428,43 @@ def test_gen_webapp_trajectories_valid_and_covers_ffuf_knowledge_lookup():
     assert kl / len(trajs) >= 0.15
 
 
+def test_webapp_benign_rebalance_patched_arch_and_variants():
+    """Benign episodes must span all app stacks (patched-arch) and support
+    host-diversified oversampling so the corpus isn't positive-only."""
+    import gen_webapp_trajectories as gwt
+
+    patched = gwt._patched_arch_benign()
+    assert len(patched) == len(gwt.ARCHITECTURES)
+    assert all(p["key"].startswith("patched-") for p in patched)
+
+    b0 = gwt.build_benign(gwt.BENIGN_SCENARIOS[0], mode="safe", variant=0)
+    b1 = gwt.build_benign(gwt.BENIGN_SCENARIOS[0], mode="safe", variant=1)
+    assert b0["id"] != b1["id"]
+    # a benign episode must never record a finding
+    assert not gwt._uses(b0, "write_report")
+    assert not gwt._uses(b1, "write_report")
+
+
+def test_webapp_main_rebalances_benign_ratio(tmp_path, monkeypatch):
+    """Running the generator with BENIGN_RATIO set must oversample benign
+    episodes so the positive-heavy set no longer teaches always-report."""
+    import gen_webapp_trajectories as gwt
+
+    out = tmp_path / "webapp_synthetic.jsonl"
+    monkeypatch.setenv("FORCE", "1")
+    monkeypatch.setenv("BENIGN_RATIO", "0.20")
+    monkeypatch.setattr(sys, "argv", ["gen_webapp_trajectories.py", str(tmp_path), str(out)])
+    gwt.main()
+
+    rows = [json.loads(l) for l in open(out, encoding="utf-8") if l.strip()]
+    benign = [r for r in rows if str(r.get("variant", "")).startswith("benign")]
+    assert len(rows) > 300
+    # base variety (4 + 6 architectures) × 2 modes = 20, oversampled toward 20%;
+    # the 5x cap keeps it ~15-25% rather than the original ~2%.
+    ratio = len(benign) / len(rows)
+    assert ratio >= 0.15, f"benign ratio too low: {ratio:.2%}"
+
+
 def test_merge_and_export_gguf_quant_and_modelfile():
     import tempfile
     import merge_and_export as me

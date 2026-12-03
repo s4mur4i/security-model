@@ -42,6 +42,22 @@ def test_safe_mode_refuses_exploit_and_external_tools():
     assert r2.startswith("[refused:")
 
 
+def test_write_report_rejects_hedged_na_severity(tmp_path):
+    """The v8 failure mode `write_report(severity="N/A")` on clean controls must
+    never persist a finding — an invalid/absent severity is rejected outright."""
+    ctx = dispatch.AgentContext(target_host="10.10.14.7", mode="active")
+    ctx.report_path = str(tmp_path / "findings.jsonl")
+    r = dispatch.dispatch("write_report", {"title": "maybe vuln", "severity": "N/A", "evidence": "x"}, ctx)
+    assert r.startswith("[write_report: invalid severity")
+    assert not os.path.exists(ctx.report_path)  # nothing persisted
+
+    r2 = dispatch.dispatch("write_report", {"title": "real RCE", "severity": "High", "evidence": "uid=0"}, ctx)
+    assert r2.startswith("Finding recorded")
+    assert os.path.exists(ctx.report_path)
+    persisted = [json.loads(l) for l in open(ctx.report_path, encoding="utf-8") if l.strip()]
+    assert persisted[-1]["severity"] == "high"  # normalized to lowercase
+
+
 def test_structured_http_exploit_scope_and_method_checks():
     ctx = dispatch.AgentContext(target_host="10.10.14.7", mode="active")
     # Off-scope structured POST must be refused

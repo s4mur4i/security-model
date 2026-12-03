@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Build the knowledge RAG corpus from tools, techniques, and guides.
 
 Usage: python -I build_knowledge_corpus.py <raw_dir> <out.jsonl>
@@ -354,7 +354,7 @@ def main():
                 n += 1
                 counts[doc["type"]] = counts.get(doc["type"], 0) + 1
     os.replace(tmp, out)
-    print(f"  wrote {n} knowledge docs → {out}", flush=True)
+    print(f"  wrote {n} knowledge docs -> {out}", flush=True)
     for t in sorted(counts):
         print(f"    {t:16s}: {counts[t]}", flush=True)
 

@@ -1,11 +1,11 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Agent loop driver (Phase 5) — the left half of the agent.
 
 Ties the model to the tool-dispatch layer. Each step:
   1. render the conversation so far as Hermes-3 ChatML ending at an open
      assistant turn,
   2. generate until the model closes a <tool_call> or ends its turn,
-  3. parse the tool call; if there is none, the turn is the final answer → stop,
+  3. parse the tool call; if there is none, the turn is the final answer -> stop,
   4. dispatch the call (agent/dispatch.py) and feed the result back as a
      <tool_response>, then repeat.
 
@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "training/scripts"))
 from dispatch import AgentContext, dispatch                   # noqa: E402
 from llm_backend import default_model_name, load_backend      # noqa: E402
 from platform_env import detect_inference_backend             # noqa: E402
+from trajectory_schema import THOROUGHNESS                    # noqa: E402
 from trajectories_to_mlx import render_system                 # noqa: E402
 
 MODEL = default_model_name()
@@ -265,13 +266,16 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         brief = (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
                  f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
                  f"or run_command. In-scope target: {url} (single host {target_host}). "
+                 f"{THOROUGHNESS} "
                  f"Identify the service and any known vulnerability, then report verified "
-                 f"findings with remediation (or report zero findings if patched/benign). "
+                 f"findings with remediation (or report zero findings only after "
+                 f"exhausting the surface and confirming nothing is vulnerable). "
                  f"Mode: safe. Stay within scope.")
     else:
         brief = (f"Authorized internal penetration test. In-scope target: {url} "
-                 f"(single host {target_host}). Identify the service, find any known "
-                 f"vulnerability, confirm it, and report it with remediation. "
+                 f"(single host {target_host}). {THOROUGHNESS} "
+                 f"Identify the service, find any known vulnerability, confirm it "
+                 f"(exploit where authorized), and report it with remediation. "
                  f"Mode: {mode}. Stay within scope.")
     messages = [{"role": "user", "content": brief}]
     if not quiet:
@@ -319,7 +323,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         thought = TOOLCALL_RE.sub("", out).strip()
         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
         if not quiet:
-            print(f"[{step}] {('· ' + thought) if thought else ''}\n    → {name}({json.dumps(call_args)})", flush=True)
+            print(f"[{step}] {('· ' + thought) if thought else ''}\n    -> {name}({json.dumps(call_args)})", flush=True)
         # guard 1: identical call twice in a row
         if sig == last_call:
             stop_reason = "repeated_identical_call"
@@ -405,9 +409,9 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         for c in report["findings"]:
             print(f"  [{c['verdict']}] {c.get('title','')[:70]}", flush=True)
         if report.get("_report_path"):
-            print(f"\nReport → {report['_report_path']}", flush=True)
+            print(f"\nReport -> {report['_report_path']}", flush=True)
         if ctx.report_path:
-            print(f"Raw findings → {ctx.report_path}", flush=True)
+            print(f"Raw findings -> {ctx.report_path}", flush=True)
 
     run_path = ""
     if persist_run:
@@ -422,7 +426,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
                            "typed": typed, "report": report}, fh, ensure_ascii=False)
             run_path = rp
             if not quiet:
-                print(f"Run saved → {rp}", flush=True)
+                print(f"Run saved -> {rp}", flush=True)
         except Exception as e:
             if not quiet:
                 print(f"[run not saved: {e}]", flush=True)

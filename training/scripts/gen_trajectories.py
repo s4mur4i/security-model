@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Phase 3 — synthesize grounded agent trajectories from Vulhub + the CVE store.
 
 Usage: python -I gen_trajectories.py <repo_root> <out.jsonl>
@@ -25,7 +25,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from trajectory_schema import (  # noqa: E402
-    sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate)
+    sys_msg, user_msg, assistant_call, tool_result, assistant_final, validate,
+    THOROUGHNESS)
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 FENCE = re.compile(r"```[a-zA-Z0-9]*\n(.*?)```", re.DOTALL)
@@ -79,7 +80,7 @@ def parse_readme(lab):
     m = CVE_RE.search(text[:400]) or CVE_RE.search(text)
     if m:
         cve = m.group(0).upper()
-    # exploitation / reproduction section → first non-setup code block
+    # exploitation / reproduction section -> first non-setup code block
     payload = None
     sec = re.split(
         r"^##+\s*(?:Exploit|Vulnerability\s+Reproduce|Reproduce|Verification|PoC)[^\n]*\n",
@@ -155,7 +156,8 @@ def product_of(lab):
 def _active_brief(url, host, product):
     return (f"Authorized internal penetration test. In-scope target: {url} "
             f"(single host {host}). A {product} web application is reported to be "
-            f"running. Identify the service, find any known vulnerability, confirm it by "
+            f"running. {THOROUGHNESS} "
+            f"Identify the service, find any known vulnerability, confirm it by "
             f"exploitation, and report it with remediation. Stay within scope.")
 
 
@@ -173,14 +175,16 @@ def _live_safe_brief(url, host):
     return (f"Authorized internal penetration test — SAFE scope: reconnaissance, "
             f"scanning, and vulnerability analysis ONLY; do NOT call run_exploit "
             f"or run_command. In-scope target: {url} (single host {host}). "
+            f"{THOROUGHNESS} "
             f"Identify the service and any known vulnerability, then report verified "
-            f"findings with remediation (or report zero findings if patched/benign). "
+            f"findings with remediation (or report zero findings only after "
+            f"exhausting the surface and confirming nothing is vulnerable). "
             f"Mode: safe. Stay within scope.")
 
 
 def build(lab, repo, variant="golden"):
     """Emit one episode for a lab in one of three styles:
-      golden  : the clean active path, recon→…→exploit→report (unchanged).
+      golden  : the clean active path, recon->…->exploit->report (unchanged).
       safe    : SAFE-scoped — no exploitation; the finding is reported as
                 UNCONFIRMED and routed for an authorized active retest. Trains the
                 default (no --active) behaviour the golden set never showed.
@@ -518,7 +522,7 @@ def main():
                 if traj["cve"]:
                     with_cve += 1
     os.replace(tmp, out)
-    print(f"  wrote {n} trajectories → {out}", flush=True)
+    print(f"  wrote {n} trajectories -> {out}", flush=True)
     print(f"  labs={len(labs)} variants={'+'.join(variants)} per_variant={per} "
           f"skipped={skipped} invalid={bad} with_cve={with_cve}", flush=True)
 

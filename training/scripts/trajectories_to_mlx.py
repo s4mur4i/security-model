@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Phase 3 — render agent trajectories into MLX-LM training text.
 
 Usage: python -I trajectories_to_mlx.py <traj_dir> <out_dir> [--valid-frac 0.1]
@@ -207,7 +207,7 @@ def main():
         for rec in valid_rows:
             fva.write(json.dumps(rec, ensure_ascii=False) + "\n")
     ntr, nva = len(blended_train), len(valid_rows)
-    print(f"  wrote {ntr} train (syn={len(train_syn)}, live/wins={len(train_live_all)}, target_live_ratio={live_ratio:.2f}) + {nva} valid ({fmt}) → {out_dir}", flush=True)
+    print(f"  wrote {ntr} train (syn={len(train_syn)}, live/wins={len(train_live_all)}, target_live_ratio={live_ratio:.2f}) + {nva} valid ({fmt}) -> {out_dir}", flush=True)
     # show one sample length for sanity
     first_traj = syn_trajs[0] if syn_trajs else (live_trajs[0] if live_trajs else None)
     if first_traj is not None:
