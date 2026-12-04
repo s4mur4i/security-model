@@ -76,9 +76,61 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int) -> dict:
     }
 
 
+def _adapter_has_nan(path: str) -> bool:
+    """True if any tensor in a .safetensors adapter is non-finite (NaN/Inf).
+    A late-step gradient blowup in mlx_lm leaves the SAVED final adapter all-NaN
+    (observed on pentest-lora-v10), yet mlx_lm still exits 0 — so the caller must
+    check the artifact, not just the return code."""
+    try:
+        from safetensors.numpy import load_file
+        import numpy as np
+        for v in load_file(path).values():
+            v = v.astype(np.float32)
+            if np.isnan(v).any() or np.isinf(v).any():
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _guard_mlx_collapse(adapter_path: str) -> None:
+    """mlx_lm saves the LAST step as adapters.safetensors even when that step
+    collapsed to NaN. If it did, fall back to the newest clean 0000NNN_*.safetensors
+    checkpoint (save_every) so a single blown step doesn't ship a dead adapter."""
+    import glob
+    import shutil
+    final = os.path.join(adapter_path, "adapters.safetensors")
+    if not os.path.exists(final) or not _adapter_has_nan(final):
+        return
+    ckpts = sorted(glob.glob(os.path.join(adapter_path, "[0-9]*_adapters.safetensors")))
+    for c in reversed(ckpts):
+        if not _adapter_has_nan(c):
+            shutil.copyfile(c, final)
+            print(f"[train_lora: mlx] WARNING final step collapsed to NaN — "
+                  f"fell back to clean checkpoint {os.path.basename(c)}.", flush=True)
+            return
+    raise SystemExit("[train_lora: mlx] ERROR training collapsed to NaN and no "
+                     "clean checkpoint exists — lower --lr or --iters and retrain.")
+
+
 def run_mlx(args):
     py = venv_python(REPO_ROOT)
     model = args.model or "mlx-community/Hermes-3-Llama-3.1-8B-4bit"
+    # MLX wants a gentler LR than CUDA/PEFT: it collapses to NaN at higher rates.
+    mlx_lr = args.lr if args.lr is not None else 1e-5
+    # mlx_lm's `lora` CLI has --learning-rate but no rank flag; rank/scale come
+    # from a YAML config. Write one so --lr and --lora-r are actually honored
+    # (previously both were silently dropped on this backend).
+    os.makedirs(args.adapter_path, exist_ok=True)
+    cfg_path = os.path.join(args.adapter_path, "_mlx_train_config.yaml")
+    with open(cfg_path, "w", encoding="utf-8") as fh:
+        fh.write(
+            f"learning_rate: {mlx_lr}\n"
+            f"lora_parameters:\n"
+            f"  rank: {args.lora_r}\n"
+            f"  scale: 20.0\n"
+            f"  dropout: 0.0\n"
+        )
     cmd = [
         py, "-m", "mlx_lm", "lora",
         "--model", model,
@@ -88,6 +140,8 @@ def run_mlx(args):
         "--batch-size", str(args.batch_size),
         "--num-layers", str(args.num_layers),
         "--max-seq-length", str(args.max_seq_length),
+        "--learning-rate", str(mlx_lr),
+        "-c", cfg_path,
         "--adapter-path", args.adapter_path,
     ]
     # Auto-enable --mask-prompt on MLX when train.jsonl uses chat `messages` format
@@ -103,7 +157,10 @@ def run_mlx(args):
         cmd.append("--mask-prompt")
     print("[train_lora: mlx]", " ".join(cmd), flush=True)
     p = subprocess.run(cmd)
-    sys.exit(p.returncode)
+    if p.returncode != 0:
+        sys.exit(p.returncode)
+    _guard_mlx_collapse(args.adapter_path)
+    sys.exit(0)
 
 
 def run_peft(args):
@@ -223,7 +280,7 @@ def run_peft(args):
         max_steps=args.iters,
         per_device_train_batch_size=args.batch_size,
         gradient_accumulation_steps=4,
-        learning_rate=args.lr,
+        learning_rate=(args.lr if args.lr is not None else 2e-4),
         bf16=use_cuda and torch.cuda.is_bf16_supported(),
         fp16=use_cuda and not torch.cuda.is_bf16_supported(),
         tf32=use_cuda and torch.cuda.is_bf16_supported(),
@@ -373,7 +430,10 @@ def main():
     ap.add_argument("--num-layers", type=int, default=8)
     ap.add_argument("--max-seq-length", type=int, default=2560)
     ap.add_argument("--lora-r", type=int, default=16)
-    ap.add_argument("--lr", type=float, default=2e-4)
+    ap.add_argument("--lr", type=float, default=None,
+                    help="Adam learning rate. Default depends on backend: "
+                         "2e-4 on CUDA/PEFT, 1e-5 on MLX (higher MLX LRs risk "
+                         "late-step NaN collapse).")
     ap.add_argument("--mask-prompt", action="store_true",
                     help="MLX: mask loss on prompt/non-assistant turns")
     ap.add_argument("--gradient-checkpointing", action="store_true",

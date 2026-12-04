@@ -180,10 +180,21 @@ def robust_parse_tool_call(text):
         return None
     try:
         obj, _ = json.JSONDecoder().raw_decode(tail[brace:])
-        fname = obj.get("name") or obj.get("function_name") if isinstance(obj, dict) else None
-        args = (obj.get("arguments") if "arguments" in obj else obj.get("parameters")) if isinstance(obj, dict) else None
+        if not isinstance(obj, dict):
+            return None
+        fname = obj.get("name") or obj.get("function_name")
+        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
         if isinstance(fname, str) and isinstance(args, dict):
             return fname, args
+        # Flat form: some backends (e.g. MLX without a tool-call grammar) emit
+        # `{"name": "run_tool", "tool": "httpx", "target": "..."}` with the call's
+        # arguments hoisted to top level instead of nested under "arguments".
+        # Reconstruct the args dict from the remaining keys.
+        if isinstance(fname, str) and args is None:
+            flat = {k: v for k, v in obj.items()
+                    if k not in ("name", "function_name", "arguments", "parameters")}
+            if flat:
+                return fname, flat
     except Exception:
         pass
     return None

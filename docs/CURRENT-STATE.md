@@ -3,6 +3,73 @@
 Last updated: 2026-12-04. This is the authoritative "what's live now" note; see
 [README.md](../README.md) for the full roadmap and architecture.
 
+## 2026-12-04 — benchmark triage: MLX backend, adapter collapse, cross-device plan
+
+A live benchmark (`eval/results/benchmarks/20261204-140429`) scored **0% for every
+model including the base** — a harness/backend artifact, not model skill.
+Root-caused to three compounding issues, all now fixed:
+
+1. **Missing adapters fell back to base silently.** `v7`/`v9` were requested but
+   absent on this machine (`training/checkpoints/` is gitignored and per-machine),
+   so `load_backend` loaded the base model and their columns were identical to the
+   baseline. Copy the adapters you intend to compare onto the box first, or omit
+   them from `--models`.
+
+2. **The MLX backend emits tool calls the loop couldn't parse.** On Apple Silicon
+   the default backend is MLX, which has **no GBNF grammar** (grammar enforcement
+   exists only on the `llama-server` / `openai_compat` path via
+   `AGENT_CONSTRAINED_TOOLS=1`). The model emitted bare, tag-less, flat JSON —
+   e.g. `{"name":"run_tool","tool":"httpx","target":"…"}` instead of
+   `<tool_call>{"name":…,"arguments":{…}}</tool_call>` — so `loop.TOOLCALL_RE`
+   matched nothing and every trial scored `no_tool_call`.
+   - **Fix:** `loop.robust_parse_tool_call` now also accepts the flat form
+     (arguments reconstructed from the hoisted top-level keys). Tools then fire on
+     MLX — validated by `eval/results/benchmarks/20261204-145949` (18 tool calls
+     where the first run had 0).
+
+3. **A local MLX adapter collapsed to NaN during training.** The local
+   `pentest-lora-v10` MLX retrain's final step blew up — **every weight NaN** — yet
+   `mlx_lm` exited 0 and saved that dead step as `adapters.safetensors` (it
+   generated a wall of `!!!!`). Intermediate checkpoints (`0000100…0000300`) were
+   clean; collapse happened between iter 300 and 400.
+   - **Fixes in `training/scripts/train_lora.py`:**
+     - `run_mlx` now checks the saved adapter for NaN/Inf and **falls back to the
+       newest clean `0000NNN` checkpoint** (hard-errors if none is clean) instead of
+       shipping a dead adapter.
+     - `--lr` and `--lora-r` were **silently dropped on the MLX path** (never
+       forwarded to `mlx_lm`); they are now passed via a generated YAML config.
+       `--lr` default is backend-aware: `2e-4` on CUDA/PEFT, `1e-5` on MLX (higher
+       MLX rates risk exactly this NaN collapse).
+   - The collapsed local `v10` was repaired (clean iter-300 restored) and the local
+     `CURRENT` repointed to a freshly-retrained clean `pentest-lora-v11`
+     (300 iters, `logs/train_lora_v11.log`). **These are local MLX adapters only;
+     the canonical Windows PEFT lineage below is unchanged.**
+
+### What the now-valid benchmark shows
+
+With tools firing, base vs local `v11` on MLX is a real comparison — and `v11`
+currently **under-performs base** on detection (0% vs 14%) and trips `loop_stall`
+(repeats a call, never advances to scanning). This is **MLX-inference / small
+4-bit-LoRA weakness**, not a remaining bug: without a grammar the model free-forms
+and stalls.
+
+### Cross-device conclusion: build on Windows, run the GGUF anywhere
+
+- The MLX-specific failures (NaN collapse, tag-less/flat calls, `loop_stall`) are
+  **artifacts of the MLX no-grammar path**, not of the adapters. The Windows PEFT
+  adapters were already benchmarked and promoted on the `llama-server` grammar path
+  with real detection.
+- **GGUF is portable.** A GGUF merged on Windows (`merge_and_export.py`,
+  PEFT-native) runs identically on Mac/Linux via `llama-server` (llama.cpp selects
+  CUDA/Metal/CPU at load). The training device does not affect the GGUF.
+- **Recommended setup:** train + `merge_and_export --gguf` on the Windows/CUDA box;
+  ship the single merged GGUF to the Mac and serve with `llama-server` +
+  `AGENT_BACKEND=openai_compat AGENT_CONSTRAINED_TOOLS=1`. Keep Mac MLX as a quick
+  local smoke-test only (works now via the parser fix, but no grammar → weak).
+- The only device-independent factor is the detection ceiling; improving it
+  (training data, DPO, more iters — now safe with the NaN guard + lr control)
+  improves every device at once.
+
 ## Deployed model
 
 - **`training/checkpoints/CURRENT` = `pentest-lora-v10`** (LoRA adapter over
