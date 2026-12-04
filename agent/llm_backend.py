@@ -142,7 +142,7 @@ def build_tool_call_gbnf() -> str:
         'thought ::= [^<]*\n'
         'plain ::= [^<]+\n'
         'toolcall ::= "<tool_call>" ws "{" ws "\\"name\\"" ws ":" ws toolname ws "," ws "\\"arguments\\"" ws ":" ws obj ws "}" ws "</tool_call>"\n'
-        'toolname ::= "\\"run_tool\\"" | "\\"cve_lookup\\"" | "\\"knowledge_lookup\\"" | "\\"run_exploit\\"" | "\\"run_command\\"" | "\\"write_report\\""\n'
+        'toolname ::= "\\"run_tool\\"" | "\\"http_request\\"" | "\\"cve_lookup\\"" | "\\"knowledge_lookup\\"" | "\\"run_exploit\\"" | "\\"run_command\\"" | "\\"write_report\\""\n'
         'obj ::= "{" ws (pair (ws "," ws pair)*)? ws "}"\n'
         'pair ::= string ws ":" ws value\n'
         'value ::= string | number | obj | arr | "true" | "false" | "null"\n'

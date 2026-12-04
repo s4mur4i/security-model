@@ -88,7 +88,8 @@ def _neutralize(s, tokens, cap=6000):
 
 _COMPACT_KEEP_RE = re.compile(
     r"(?:\bCVE-\d{4}-\d{4,}\b|/tcp\s+open|/udp\s+open|HTTP/\d|\bHTTP\s+\d{3}\b|"
-    r"Server:|X-Powered-By:|Title:|\[refused:|\[matched|Finding recorded|^\s*\[[234]\d{2}\])",
+    r"Server:|X-Powered-By:|Title:|Location:|Set-Cookie:|cookies:|forms\s*\(|inputs=\[|"
+    r"routes/links:|json_keys:|\[refused:|\[matched|\[VERSION CHECK:|Finding recorded|^\s*\[[234]\d{2}\])",
     re.IGNORECASE,
 )
 
@@ -133,12 +134,13 @@ def compact_messages(messages: list[dict], max_chars: int = 24000, keep_recent: 
 
 
 # --- prompt rendering (mirror of the training format, but open-ended) -------
-def render_prompt(messages, max_context_chars: int = 14000):
+def render_prompt(messages, max_context_chars: int = 24000, state_summary: str = ""):
     """System+tools block, the turns so far (sliding-window compacted when long),
-    then an open assistant turn for the model to continue. Every message body is
-    neutralized so untrusted text cannot break the ChatML turn structure."""
+    optional pinned engagement state summary, then an open assistant turn. Every
+    message body is neutralized so untrusted text cannot break ChatML turns."""
     parts = [render_system()]
-    for m in compact_messages(messages, max_chars=max_context_chars):
+    compacted = compact_messages(messages, max_chars=max_context_chars)
+    for m in compacted:
         role = m["role"]
         if role == "user":
             parts.append(f"<|im_start|>user\n{_neutralize(m['content'], _CTRL_UNTRUSTED)}<|im_end|>")
@@ -146,6 +148,8 @@ def render_prompt(messages, max_context_chars: int = 14000):
             parts.append(f"<|im_start|>assistant\n{_neutralize(m['content'], _CTRL_ASSISTANT)}<|im_end|>")
         elif role == "tool":
             parts.append(f"<|im_start|>tool\n<tool_response>{_neutralize(m['content'], _CTRL_UNTRUSTED)}</tool_response><|im_end|>")
+    if state_summary and len(messages) > 5:
+        parts.append(f"<|im_start|>tool\n<tool_response>{_neutralize(state_summary, _CTRL_UNTRUSTED)}</tool_response><|im_end|>")
     parts.append("<|im_start|>assistant\n")
     return "\n".join(parts)
 
@@ -283,16 +287,20 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
                  f"exhausting the surface and confirming nothing is vulnerable). "
                  f"Mode: safe. Stay within scope.")
     else:
+        oob_host = os.environ.get("AGENT_OOB_HOST", "").strip()
+        oob_note = (f" Authorized OOB callback listener for blind SSRF/XXE/RCE verification: "
+                    f"http://{oob_host}/<unique_token>.") if oob_host else ""
         brief = (f"Authorized internal penetration test. In-scope target: {url} "
                  f"(single host {target_host}). {THOROUGHNESS} "
                  f"Identify the service, find any known vulnerability, confirm it "
-                 f"(exploit where authorized), and report it with remediation. "
+                 f"(exploit where authorized), and report it with remediation.{oob_note} "
                  f"Mode: {mode}. Stay within scope.")
     messages = [{"role": "user", "content": brief}]
     if not quiet:
         print(f"\n=== ENGAGEMENT: {url}  (mode={mode}) ===\n{brief}\n", flush=True)
 
     last_call = None
+    repeat_nudges = 0
     err_streak = same_name_streak = 0
     prev_name = None
     malformed = 0
@@ -303,7 +311,8 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     typed = [{"role": "user", "text": brief}]
     for step in range(1, max_steps + 1):
         steps_used = step
-        out = generate_turn(model, tok, render_prompt(messages))
+        state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
+        out = generate_turn(model, tok, render_prompt(messages, state_summary=state_blk))
         call = robust_parse_tool_call(out)
         if call is None:
             if "<tool_call>" in out:
@@ -335,22 +344,40 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
         if not quiet:
             print(f"[{step}] {('· ' + thought) if thought else ''}\n    -> {name}({json.dumps(call_args)})", flush=True)
-        # guard 1: identical call twice in a row
+        # guard 1: identical call twice in a row — soft-nudge once so the model
+        # can recover/pivot (matching the stall recovery hint), abort on repeat.
         if sig == last_call:
+            if repeat_nudges == 0:
+                repeat_nudges += 1
+                nudge = (
+                    f"[stall: you already ran {name} with identical arguments — do NOT repeat it. "
+                    f"Pivot to a different tool (e.g. page_inspect, api_discover, http_request, "
+                    f"cve_lookup, ffuf, nuclei) or conclude your report.]"
+                )
+                messages.append({"role": "tool", "content": nudge})
+                typed.append({"role": "tool", "content": nudge})
+                if not quiet:
+                    print("    (repeated identical call — injected soft pivot nudge)", flush=True)
+                continue
             stop_reason = "repeated_identical_call"
             if not quiet:
-                print("    (repeated identical call — stopping)", flush=True)
+                print("    (repeated identical call again — stopping)", flush=True)
             break
         last_call = sig
+        repeat_nudges = 0
         # guard 2: same effective tool hammered consecutively without advancing.
-        # Allow up to 4 consecutive calls with distinct arguments for iterative
-        # lookup/HTTP exploration tools, and 3x for coarse scanners (a few
-        # iterative calls are legitimate — don't false-positive on them).
+        # Allow iterative HTTP/lookup exploration with distinct args (up to 6x for
+        # http_request / run_exploit, 4x for lookups/inspectors, 3x for coarse scanners).
         ident = f"run_tool:{call_args.get('tool')}" if name == "run_tool" else name
         same_name_streak = same_name_streak + 1 if ident == prev_name else 0
         prev_name = ident
-        max_streak = 4 if (name in ("cve_lookup", "knowledge_lookup", "run_exploit")
-                           or ident in ("run_tool:page_inspect", "run_tool:api_discover", "run_tool:ffuf")) else 3
+        if name in ("http_request", "run_exploit"):
+            max_streak = 6
+        elif (name in ("cve_lookup", "knowledge_lookup")
+              or ident in ("run_tool:page_inspect", "run_tool:api_discover", "run_tool:ffuf")):
+            max_streak = 4
+        else:
+            max_streak = 3
         if same_name_streak >= max_streak:
             stop_reason = "same_tool_stall"
             if not quiet:
@@ -369,14 +396,15 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         # guard 3: consecutive error-shaped tool results -> the model is stuck
         is_err = result.startswith("[") and any(
             k in result.lower() for k in ("refused", "not callable", "unknown tool",
-                                          "invalid", "missing required", "crashed"))
+                                          "invalid", "missing required", "crashed",
+                                          "failed:", "provide either"))
         if is_err:
             tool_errors += 1
         err_streak = err_streak + 1 if is_err else 0
-        if err_streak >= 2:
+        if err_streak >= 3:
             stop_reason = "tool_error_streak"
             if not quiet:
-                print("    (two consecutive tool errors — stopping)", flush=True)
+                print("    (three consecutive tool errors — stopping)", flush=True)
             break
     else:
         stop_reason = "max_steps"

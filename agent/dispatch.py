@@ -690,14 +690,14 @@ class Retriever:
         except Exception:
             return []
 
-    def _cpe_product_candidates(self, products, limit=40):
+    def _cpe_product_candidates(self, products, limit=40, where=None):
         """Return CVEs whose NVD `cpe_products` metadata exactly matches one of
-        `products`. Expands the candidate set for product-focused queries so the
-        core product surfaces even when BM25/embedding rank it outside the
-        top-N window (decouples disambiguation from CPE tokens in the text)."""
+        `products`, honoring `where` (e.g. `kev=True`) so non-KEV records never
+        leak into KEV-only lookups."""
         conn = self._ensure_fts()
         if conn is None:
             return []
+        kev_only = bool(where and where.get("kev") is True)
         out, seen = [], set()
         try:
             for p in products:
@@ -705,13 +705,19 @@ class Retriever:
                     "SELECT f.id, f.text, m.meta_json FROM cve_fts f "
                     "LEFT JOIN cve_meta m ON f.id = m.id "
                     "WHERE EXISTS (SELECT 1 FROM json_each(m.meta_json, '$.cpe_products') "
-                    "WHERE lower(json_each.value) = lower(?)) LIMIT ?"
+                    "WHERE lower(json_each.value) = lower(?))"
                 )
+                if kev_only:
+                    sql += " AND json_extract(m.meta_json, '$.kev') = 1"
+                sql += " LIMIT ?"
                 for cid, doc, mjson in conn.execute(sql, (p, limit)):
                     if cid in seen:
                         continue
+                    meta = json.loads(mjson) if mjson else {}
+                    if kev_only and not meta.get("kev"):
+                        continue
                     seen.add(cid)
-                    out.append((cid, doc, json.loads(mjson) if mjson else {}))
+                    out.append((cid, doc, meta))
         except Exception:
             return []
         return out
@@ -764,9 +770,11 @@ class Retriever:
                 exact_rows = self.exact_lookup("cve", explicit_ids)
                 if where and where.get("kev") is True:
                     exact_rows = [r for r in exact_rows if (r[2] or {}).get("kev")]
-                # Short-circuit when query is purely explicit CVE IDs and already satisfies k
+                # Short-circuit whenever the query is purely explicit CVE ID(s) and
+                # at least one exact record matched — never pad slots 2..k with
+                # unrelated semantic/BM25 CVEs that pollute the agent's context.
                 residual = _CVE_ID_RE.sub("", query or "").strip(" ,;:")
-                if not residual and len(exact_rows) >= k:
+                if not residual and exact_rows:
                     top = exact_rows[:k]
                     return {
                         "ids": [[r[0] for r in top]],
@@ -803,7 +811,10 @@ class Retriever:
                 # present for disambiguation even if BM25/dense ranked it out.
                 wanted = _query_anchor_products(query)
                 if wanted:
-                    merged = _append_candidates(merged, self._cpe_product_candidates(wanted[1], limit=stage1_k))
+                    merged = _append_candidates(
+                        merged,
+                        self._cpe_product_candidates(wanted[1], limit=stage1_k, where=where),
+                    )
                 merged = _apply_product_disambiguation(query, merged, k=stage1_k)
             if self.use_cross_encoder:
                 merged = self._cross_encoder_rerank(query, merged, k=max(k, 20) if prioritize_intel else k)
@@ -863,6 +874,14 @@ class AgentContext:
     cookie_jar: object = None                      # persistent CookieJar for stateful HTTP flows
     target_port: int | None = None                 # optional known port from engagement URL
     timeout: int = 120
+    state: dict = field(default_factory=lambda: {
+        "services": [],
+        "routes": [],
+        "forms": [],
+        "cookies": [],
+        "cves": [],
+        "tools_run": [],
+    })
 
     def __post_init__(self):
         if self.retriever is None:
@@ -870,6 +889,86 @@ class AgentContext:
         if self.cookie_jar is None:
             import http.cookiejar
             self.cookie_jar = http.cookiejar.CookieJar()
+
+    def cookie_header_for_url(self) -> str:
+        """Serialize active cookies from ctx.cookie_jar as a Cookie header string."""
+        if self.cookie_jar is None:
+            return ""
+        try:
+            pairs = [f"{c.name}={c.value}" for c in self.cookie_jar]
+            return "; ".join(pairs)
+        except Exception:
+            return ""
+
+    def update_state(self, tool_name: str, args: dict, output: str) -> None:
+        """Extract compact durable facts (services, routes, forms/CSRF, cookies, CVEs)
+        from tool outputs so context compaction never erases discovered web state."""
+        st = self.state
+        label = f"{tool_name}:{args.get('tool')}" if tool_name == "run_tool" else tool_name
+        if label not in st["tools_run"]:
+            st["tools_run"].append(label)
+        text = output or ""
+        if not text:
+            return
+        # Services / versions / headers
+        for ln in text.splitlines():
+            s = ln.strip()
+            if not s:
+                continue
+            low = s.lower()
+            if (low.startswith(("server:", "x-powered-by:", "title:"))
+                    or "/tcp" in low and "open" in low
+                    or (tool_name == "run_tool" and args.get("tool") == "httpx" and s.startswith("http"))):
+                item = s[:140]
+                if item not in st["services"] and len(st["services"]) < 12:
+                    st["services"].append(item)
+            elif low.startswith("- get ") or low.startswith("- post ") or "inputs=[" in low:
+                item = s.lstrip("- ").strip()[:180]
+                if item not in st["forms"] and len(st["forms"]) < 12:
+                    st["forms"].append(item)
+            elif low.startswith("routes/links:"):
+                for r in s.split(":", 1)[1].split(","):
+                    r = r.strip()
+                    if r and r not in st["routes"] and len(st["routes"]) < 25:
+                        st["routes"].append(r)
+            elif re.match(r"^\[[234]\d{2}\]\s+(/\S+|https?://\S+)", s):
+                m_r = re.match(r"^\[(\d{3})\]\s+(\S+)", s)
+                if m_r:
+                    tok = f"[{m_r.group(1)}] {m_r.group(2)}"[:100]
+                    if tok not in st["routes"] and len(st["routes"]) < 25:
+                        st["routes"].append(tok)
+        # Cookies from jar
+        for c in (list(self.cookie_jar) if self.cookie_jar is not None else []):
+            ck = f"{c.name}={str(c.value)[:32]}"
+            if ck not in st["cookies"] and len(st["cookies"]) < 10:
+                st["cookies"].append(ck)
+        # CVEs mentioned in cve_lookup / nuclei (skip if VERSION CHECK flagged all not_affected)
+        if "[VERSION CHECK:" not in text and "[no NVD CVEs" not in text:
+            for cid in _CVE_ID_RE.findall(text):
+                cu = cid.upper()
+                if cu not in st["cves"] and len(st["cves"]) < 12:
+                    st["cves"].append(cu)
+
+    def render_state(self, max_chars: int = 1400) -> str:
+        """Render pinned engagement state summary for long multi-step turns."""
+        st = self.state
+        parts = []
+        if st["tools_run"]:
+            parts.append("tools_run: " + ", ".join(st["tools_run"][:15]))
+        if st["services"]:
+            parts.append("services: " + " | ".join(st["services"][:6]))
+        if st["routes"]:
+            parts.append("routes: " + ", ".join(st["routes"][:18]))
+        if st["forms"]:
+            parts.append("forms: " + " ; ".join(st["forms"][:6]))
+        if st["cookies"]:
+            parts.append("cookies: " + "; ".join(st["cookies"][:6]))
+        if st["cves"]:
+            parts.append("cves_seen: " + ", ".join(st["cves"][:10]))
+        if not parts:
+            return ""
+        body = "[PINNED ENGAGEMENT STATE]\n" + "\n".join(parts)
+        return body[:max_chars]
 
     def register_session(self, sid: str, container_ref: str):
         """Record an active post-exploitation container session."""
@@ -934,6 +1033,12 @@ def _recon_httpx_path():
 # Handlers — one per tool in trajectory_schema.AGENT_TOOLS.
 # Each: handler(args, ctx) -> str.
 # --------------------------------------------------------------------------
+_CUSTOM_WEBAPP_NAMES = (
+    "dvwa", "damn vulnerable web", "bwapp", "juice shop", "juiceshop",
+    "webgoat", "vampi", "mutillidae", "nodegoat", "railsgoat", "dvna", "crapi",
+)
+
+
 def h_cve_lookup(args, ctx):
     q = (args.get("query") or "").strip()
     if not q:
@@ -945,25 +1050,34 @@ def h_cve_lookup(args, ctx):
         res = ctx.retriever.search("cve", q, k=5, where=where, rerank=True, prioritize_intel=prioritize)
     except Exception as e:
         return f"[cve_lookup failed: {e}]"
-    # When kev_only=True is set for a product with zero KEV entries (e.g. "Flask"),
-    # Chroma's dense fallback can return unrelated Windows/firewall KEV CVEs.
-    # Detect zero product overlap and guide the agent cleanly instead of poisoning context.
-    if kev_only and res.get("ids") and res["ids"][0]:
+    # Guard against unrelated CVE pollution for both kev_only=True AND product-anchored
+    # or custom training-app queries (e.g. "DVWA v1.10", "Flask") that have zero matching
+    # NVD CVEs — prevents FTS/dense from returning random version-number collisions.
+    if res.get("ids") and res["ids"][0] and not _CVE_ID_RE.search(q):
+        q_low = q.lower()
         anchor = _query_anchor_products(q)
-        if anchor:
-            anchor_prods, wanted_cpes = anchor
+        custom_hits = [w for w in _CUSTOM_WEBAPP_NAMES if w in q_low]
+        if anchor or custom_hits:
+            anchor_prods = list(anchor[0]) if anchor else []
+            wanted_cpes = set(anchor[1]) if anchor else set()
+            for w in custom_hits:
+                anchor_prods.append(w)
             docs = res["documents"][0]
             metas = res["metadatas"][0]
             any_match = False
             for doc, m in zip(docs, metas):
                 cpes = set(_extract_cpe_products(m or {}))
-                low_doc = (doc or "")[:400].lower()
-                if (cpes & wanted_cpes) or any(p in low_doc for p in anchor_prods):
+                low_doc = (doc or "")[:450].lower()
+                if (wanted_cpes and (cpes & wanted_cpes)) or any(p in low_doc for p in anchor_prods):
                     any_match = True
                     break
             if not any_match:
-                return (f"[no CISA KEV CVEs found matching '{q}'. Retry cve_lookup without kev_only=true, "
-                        f"or inspect the web application directly using api_discover / page_inspect / ffuf.]")
+                if kev_only:
+                    return (f"[no CISA KEV CVEs found matching '{q}'. Retry cve_lookup without kev_only=true, "
+                            f"or inspect the web application directly using page_inspect / api_discover / http_request / ffuf.]")
+                return (f"[no NVD CVEs matched product '{q}' (retrieved records belonged to unrelated products). "
+                        f"Do NOT report unrelated CVEs; pivot to live web-app exploration using "
+                        f"page_inspect / api_discover / http_request / ffuf and OWASP vulnerability testing.]")
     return _fmt_hits(res, kind="cve")
 
 
@@ -971,8 +1085,10 @@ def h_knowledge_lookup(args, ctx):
     q = (args.get("query") or "").strip()
     if not q:
         return "[knowledge_lookup: 'query' required]"
+    doc_type = (args.get("type") or args.get("doc_type") or "").strip()
+    where = {"type": doc_type} if doc_type else None
     try:
-        res = ctx.retriever.search("knowledge", q, k=5, rerank=True)
+        res = ctx.retriever.search("knowledge", q, k=5, where=where, rerank=True)
     except Exception as e:
         return f"[knowledge_lookup failed: {e}]"
     return _fmt_hits(res, kind="knowledge")
@@ -1006,8 +1122,14 @@ def _fmt_hits(res, kind):
                     tags.append(f"NOT_AFFECTED ({qv} patched/outside CPE range)")
             head = f"{cid} (cvss={m.get('cvss')} {m.get('severity')}" \
                    f"{', ' + ', '.join(tags) if tags else ''})"
-        snippet = " ".join(docs[i].split())[:650]
-        lines.append(f"{i+1}. {head}\n   {snippet}")
+            snippet = " ".join(docs[i].split())[:650]
+            lines.append(f"{i+1}. {head}\n   {snippet}")
+        else:
+            # Preserve line breaks / code snippets in methodology & playbook guides
+            raw = (docs[i] or "").strip()
+            cleaned = re.sub(r"\n{3,}", "\n\n", raw)[:950]
+            indented = "\n   ".join(cleaned.splitlines())
+            lines.append(f"{i+1}. {head}\n   {indented}")
     if kind == "cve" and queried_ver and ver_statuses and "affected" not in ver_statuses:
         banner = (
             f"[VERSION CHECK: Observed version {queried_ver} did NOT match any affected CPE range "
@@ -1024,7 +1146,7 @@ def _fmt_hits(res, kind):
 def _httpx_argv(url):
     tool = which_outside_venv("httpx")
     if tool:
-        return [tool, "-u", url, "-title", "-tech-detect", "-status-code", "-silent"]
+        return [tool, "-u", url, "-title", "-tech-detect", "-status-code", "-fhr", "-silent"]
     return None
 
 
@@ -1072,9 +1194,10 @@ def _nuclei_docker_args(url: str, template_id: str | None = None) -> list[str]:
     if vol:
         return [
             "-u", url, "-as", "-ud", "/root/nuclei-templates", "-duc",
-            "-s", "critical,high,medium", "-silent", "-timeout", "5", "-rl", "300", "-c", "50",
+            "-follow-host-redirects", "-s", "critical,high,medium",
+            "-silent", "-timeout", "5", "-rl", "300", "-c", "50",
         ]
-    args = ["-u", url, "-s", "critical,high,medium", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
+    args = ["-u", url, "-follow-host-redirects", "-s", "critical,high,medium", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
     if has_templates:
         args += [
             "-ud", "/root/nuclei-templates",
@@ -1165,11 +1288,19 @@ _API_DISCOVER_PATHS = (
     "/sitemap.xml",
     "/openapi.json",
     "/swagger.json",
+    "/swagger-ui.html",
+    "/docs",
     "/api-docs",
     "/v2/api-docs",
     "/v3/api-docs",
     "/graphql",
     "/api",
+    "/api/v1/",
+    "/rest/",
+    "/users/v1",
+    "/login",
+    "/register",
+    "/createdb",
     "/actuator",
     "/actuator/health",
     "/.well-known/security.txt",
@@ -1180,13 +1311,17 @@ _FORM_TAG_RE = re.compile(r"<form\b([^>]*)>(.*?)</form>", re.IGNORECASE | re.DOT
 _ATTR_RE = re.compile(r"([a-zA-Z0-9_-]+)\s*=\s*(?:\"([^\"]*)\"|'([^']*)'|([^\s>]+))")
 _INPUT_TAG_RE = re.compile(r"<(?:input|select|textarea)\b([^>]*)>", re.IGNORECASE)
 _LINK_RE = re.compile(r"(?:href|src|action)\s*=\s*[\"']([^\"'#][^\"']*)[\"']", re.IGNORECASE)
+_SCRIPT_SRC_RE = re.compile(r"<script\b[^>]*\bsrc\s*=\s*[\"']([^\"']+\.js(?:\?[^\"']*)?)[\"']", re.IGNORECASE)
 _API_PATH_RE = re.compile(r"['\"](/(?:api|rest|v[1-9]|graphql|admin|login|auth|users|books|search|upload|setup|console|actuator)[A-Za-z0-9_./:-]{0,80})['\"]")
 
 
-def _http_get_raw(url: str, ctx: AgentContext, timeout: int = 12, max_bytes: int = 32768) -> tuple[int, dict[str, str], list[str], str]:
-    """Read-only, single-host-scoped HTTP GET returning (status, headers_lower, set_cookies, body)."""
+def _http_get_raw(url: str, ctx: AgentContext, timeout: int = 12, max_bytes: int = 32768,
+                  follow_redirects: bool = True) -> tuple[int, dict[str, str], list[str], str]:
+    """Read-only, single-host-scoped HTTP GET returning (status, headers_lower, set_cookies, body).
+    Follows same-host in-scope redirects by default (refusing any off-scope redirect)."""
+    redir_handler = _SameHostRedirect(ctx) if follow_redirects else _NoRedirect()
     opener = urllib.request.build_opener(
-        _NoRedirect, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
+        redir_handler, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
     )
     req = urllib.request.Request(
         url,
@@ -1196,6 +1331,9 @@ def _http_get_raw(url: str, ctx: AgentContext, timeout: int = 12, max_bytes: int
     try:
         with opener.open(req, timeout=min(ctx.timeout, timeout)) as resp:
             hdrs = {k.lower(): v for k, v in resp.headers.items()}
+            final_url = resp.geturl()
+            if final_url and final_url != url:
+                hdrs["_final_url"] = final_url
             cookies = resp.headers.get_all("Set-Cookie") or []
             body = resp.read(max_bytes).decode("utf-8", errors="replace")
             return int(resp.status), hdrs, cookies, body
@@ -1220,13 +1358,15 @@ def _parse_attrs(attr_str: str) -> dict[str, str]:
 
 
 def _page_inspect(url: str, ctx: AgentContext) -> str:
-    """Read-only scoped web-page inspector: returns HTTP status, headers/cookie
-    security posture, <title>, HTML forms & input fields, discovered routes/API
-    paths, and a concise body snippet."""
-    status, hdrs, cookies, body = _http_get_raw(url, ctx)
+    """Read-only scoped web-page inspector: follows same-host redirects and returns
+    HTTP status, headers/cookie security posture, <title>, HTML forms & inputs
+    (including hidden CSRF token values), discovered routes/API paths (including
+    same-origin JS bundles for SPAs), and a concise body snippet."""
+    status, hdrs, cookies, body = _http_get_raw(url, ctx, follow_redirects=True)
     if status == 0:
         return body
-    lines = [f"HTTP {status} {url}"]
+    eff_url = hdrs.get("_final_url") or url
+    lines = [f"HTTP {status} {eff_url}" + (f" (redirected from {url})" if eff_url != url else "")]
     for hk in ("server", "x-powered-by", "content-type", "location", "access-control-allow-origin", "access-control-allow-credentials"):
         if hdrs.get(hk):
             lines.append(f"  {hk}: {hdrs[hk][:180]}")
@@ -1243,7 +1383,7 @@ def _page_inspect(url: str, ctx: AgentContext) -> str:
     if m_title:
         lines.append("  title: " + " ".join(m_title.group(1).split())[:120])
 
-    # HTML forms & input fields
+    # HTML forms & input fields (preserve hidden values so CSRF tokens are visible)
     forms = []
     for fattrs, fbody in _FORM_TAG_RE.findall(body)[:8]:
         fa = _parse_attrs(fattrs)
@@ -1253,16 +1393,20 @@ def _page_inspect(url: str, ctx: AgentContext) -> str:
         for iattrs in _INPUT_TAG_RE.findall(fbody)[:15]:
             ia = _parse_attrs(iattrs)
             fname = ia.get("name") or ia.get("id")
-            ftype = ia.get("type") or "text"
+            ftype = (ia.get("type") or "text").lower()
+            fval = ia.get("value", "")
             if fname:
-                fields.append(f"{fname}:{ftype}")
+                if ftype == "hidden" and fval:
+                    fields.append(f"{fname}:hidden={fval[:64]}")
+                else:
+                    fields.append(f"{fname}:{ftype}")
         forms.append(f"{method} {action} inputs=[{', '.join(fields)}]")
     if forms:
         lines.append("  forms (" + str(len(forms)) + "):")
         for f in forms:
             lines.append("    - " + f)
 
-    # Internal links & JS API paths
+    # Internal links, inline JS API paths, and up to 2 same-origin JS bundles (SPAs)
     links = []
     seen = set()
     for lnk in _LINK_RE.findall(body):
@@ -1280,8 +1424,25 @@ def _page_inspect(url: str, ctx: AgentContext) -> str:
             links.append(ap)
             if len(links) >= 30:
                 break
+    js_scanned = 0
+    for src in _SCRIPT_SRC_RE.findall(body):
+        if js_scanned >= 2 or len(links) >= 35:
+            break
+        js_url = urllib.parse.urljoin(eff_url, src.strip())
+        scoped_js = ctx.scope_url(js_url)
+        if not scoped_js:
+            continue
+        js_st, _, _, js_body = _http_get_raw(scoped_js, ctx, timeout=5, max_bytes=131072, follow_redirects=False)
+        js_scanned += 1
+        if js_st == 200 and js_body:
+            for ap in _API_PATH_RE.findall(js_body):
+                if ap not in seen:
+                    seen.add(ap)
+                    links.append(ap)
+                    if len(links) >= 35:
+                        break
     if links:
-        lines.append("  routes/links: " + ", ".join(links[:25]))
+        lines.append("  routes/links: " + ", ".join(links[:30]))
 
     # JSON keys or concise visible text snippet
     ct = hdrs.get("content-type", "").lower()
@@ -1295,7 +1456,7 @@ def _page_inspect(url: str, ctx: AgentContext) -> str:
         except Exception:
             pass
     text_only = re.sub(r"<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>|<[^>]+>", " ", body, flags=re.IGNORECASE | re.DOTALL)
-    text_only = " ".join(text_only.split())[:350]
+    text_only = " ".join(text_only.split())[:550]
     if text_only:
         lines.append("  snippet: " + text_only)
     return "\n".join(lines)
@@ -1307,7 +1468,7 @@ def _api_discover(url: str, ctx: AgentContext) -> str:
     u = urllib.parse.urlparse(url)
     origin = f"{u.scheme}://{u.netloc}"
     # Soft-404 baseline using a random nonexistent path
-    base_st, _, _, base_body = _http_get_raw(f"{origin}/__secbench_nonexistent_404_check__", ctx, timeout=6, max_bytes=4096)
+    base_st, _, _, base_body = _http_get_raw(f"{origin}/__secbench_nonexistent_404_check__", ctx, timeout=6, max_bytes=4096, follow_redirects=False)
     base_len = len(base_body)
 
     hits = []
@@ -1315,7 +1476,7 @@ def _api_discover(url: str, ctx: AgentContext) -> str:
         target_u = origin + path
         if ctx.scope_url(target_u) is None:
             continue
-        st, hdrs, _, body = _http_get_raw(target_u, ctx, timeout=6, max_bytes=16384)
+        st, hdrs, _, body = _http_get_raw(target_u, ctx, timeout=6, max_bytes=16384, follow_redirects=False)
         if st not in (200, 301, 302, 307, 401, 403, 405):
             continue
         # Filter identical soft-404 catch-all SPA responses
@@ -1352,7 +1513,7 @@ HOST_TOOLS = {
     "httpx":  {
         "input": "url", "scoped": True, "timeout": 30,
         "argv": _httpx_argv,
-        "docker_args": lambda t: ["-u", t, "-title", "-tech-detect", "-status-code", "-duc", "-silent"],
+        "docker_args": lambda t: ["-u", t, "-title", "-tech-detect", "-status-code", "-fhr", "-duc", "-silent"],
     },
     "nmap":   {
         "input": "host", "scoped": True, "timeout": 120,
@@ -1382,6 +1543,7 @@ HOST_TOOLS = {
 
 
 _HTTP_METHODS = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"}
+_SAFE_HTTP_METHODS = {"GET", "POST", "HEAD", "OPTIONS"}
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1389,16 +1551,68 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _SameHostRedirect(urllib.request.HTTPRedirectHandler):
+    """Follow redirects ONLY when the destination remains on the single
+    authorized in-scope host (blocks off-scope redirect SSRF)."""
+
+    def __init__(self, ctx: AgentContext, max_hops: int = 5):
+        super().__init__()
+        self._ctx = ctx
+        self._max_hops = max_hops
+        self._hops = 0
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self._hops >= self._max_hops:
+            return None
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        scoped = self._ctx.scope_url(resolved)
+        if scoped is None:
+            return None
+        self._hops += 1
+        return super().redirect_request(req, fp, code, msg, headers, scoped)
+
+
+def _parse_raw_http_request(raw: str, default_target: str) -> dict | None:
+    """Parse a raw HTTP request string (e.g. `POST /login.php HTTP/1.1\\n...`)
+    into a structured spec dict so models emitting raw HTTP text work seamlessly."""
+    s = (raw or "").strip()
+    m = re.match(r"^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*(?:\r?\n|$)", s, re.IGNORECASE)
+    if not m:
+        return None
+    method = m.group(1).upper()
+    path_or_url = m.group(2)
+    rest = s[m.end():]
+    hdr_part, _, body_part = re.split(r"\r?\n\r?\n", rest, maxsplit=1) if ("\n\n" in rest or "\r\n\r\n" in rest) else (rest, "", "")
+    headers = {}
+    for ln in hdr_part.splitlines():
+        if ":" in ln:
+            k, v = ln.split(":", 1)
+            headers[k.strip()] = v.strip()
+    if path_or_url.startswith(("http://", "https://")):
+        url = path_or_url
+    else:
+        base = default_target if "://" in (default_target or "") else f"http://{default_target}"
+        url = urllib.parse.urljoin(base, path_or_url)
+    spec = {"method": method, "url": url, "headers": headers}
+    if body_part:
+        spec["body"] = body_part
+    return spec
+
+
 def _exec_http_spec(spec: dict, ctx: AgentContext) -> str:
     """Execute a structured HTTP request (GET/POST/headers/body) strictly inside
-    scope with redirects disabled (prevents off-scope redirect SSRF) and no shell."""
+    scope with shared session cookies and optional same-host redirect following."""
     method = str(spec.get("method") or "GET").upper().strip()
     if method not in _HTTP_METHODS:
         return f"[refused: unsupported HTTP method '{method}']"
     raw_url = str(spec.get("url") or "").strip()
+    params = spec.get("params")
+    if isinstance(params, dict) and params:
+        sep = "&" if "?" in raw_url else "?"
+        raw_url = raw_url + sep + urllib.parse.urlencode(params)
     url = ctx.scope_url(raw_url)
     if url is None:
-        return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
+        return f"[refused: URL is outside the authorized scope ({ctx.target_host}) or malformed]"
     headers = {}
     raw_hdrs = spec.get("headers") or {}
     if isinstance(raw_hdrs, dict):
@@ -1412,26 +1626,47 @@ def _exec_http_spec(spec: dict, ctx: AgentContext) -> str:
     if body is not None:
         data = body.encode("utf-8", errors="ignore") if isinstance(body, str) else json.dumps(body).encode("utf-8")
         if len(data) > 65536:
-            return "[refused: HTTP exploit body exceeds 64KB limit]"
+            return "[refused: HTTP body exceeds 64KB limit]"
+    follow = bool(spec.get("follow_redirects", True))
+    redir = _SameHostRedirect(ctx) if follow else _NoRedirect()
     opener = urllib.request.build_opener(
-        _NoRedirect, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
+        redir, urllib.request.HTTPCookieProcessor(ctx.cookie_jar)
     )
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     try:
         with opener.open(req, timeout=min(ctx.timeout, 60)) as resp:
             status = resp.status
+            final_u = resp.geturl()
             resp_hdrs = "\n".join(f"{k}: {v}" for k, v in list(resp.headers.items())[:20])
             text = resp.read(8192).decode("utf-8", errors="replace")
-            return f"HTTP {status}\n{resp_hdrs}\n\n{text}".strip()
+            head_line = f"HTTP {status} {final_u}" if (final_u and final_u != url) else f"HTTP {status}"
+            return f"{head_line}\n{resp_hdrs}\n\n{text}".strip()
     except urllib.error.HTTPError as e:
         text = ""
         try:
             text = e.read(8192).decode("utf-8", errors="replace")
         except Exception:
             pass
-        return f"HTTP {e.code} {e.reason}\n\n{text}".strip()
+        resp_hdrs = "\n".join(f"{k}: {v}" for k, v in list((e.headers.items() if e.headers else []))[:15])
+        return f"HTTP {e.code} {e.reason}\n{resp_hdrs}\n\n{text}".strip()
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
         return f"[http error: {e}]"
+
+
+def h_http_request(args, ctx):
+    """Scoped HTTP client usable in both safe and active modes (shares ctx.cookie_jar)."""
+    method = str(args.get("method") or "GET").upper().strip()
+    if ctx.mode != "active" and method not in _SAFE_HTTP_METHODS:
+        return f"[refused: HTTP {method} requires active mode; safe mode allows GET/POST/HEAD/OPTIONS]"
+    spec = {
+        "method": method,
+        "url": args.get("url") or "",
+        "headers": args.get("headers") or {},
+        "body": args.get("body"),
+        "params": args.get("params"),
+        "follow_redirects": args.get("follow_redirects", True),
+    }
+    return _exec_http_spec(spec, ctx)
 
 
 def h_run_exploit(args, ctx):
@@ -1445,9 +1680,10 @@ def h_run_exploit(args, ctx):
     method = (args.get("method") or "").lower()
     payload = args.get("payload") or ""
     if method == "http":
-        # Support either:
-        #   1) A structured JSON HTTP spec: {"method":"POST","url":"...","headers":{...},"body":"..."}
-        #   2) A single well-formed, in-scope GET URL (classic curl path, with --max-redirs 0)
+        # Support:
+        #   1) Structured JSON HTTP spec: {"method":"POST","url":"...","headers":{...},"body":"..."}
+        #   2) Raw HTTP request text: "POST /login.php HTTP/1.1\n..."
+        #   3) Single well-formed in-scope GET URL (routed through _exec_http_spec to share cookie_jar)
         if isinstance(payload, dict):
             return _exec_http_spec(payload, ctx)
         stripped = payload.strip()
@@ -1458,26 +1694,44 @@ def h_run_exploit(args, ctx):
                     return _exec_http_spec(spec, ctx)
             except Exception:
                 pass
+        raw_spec = _parse_raw_http_request(stripped, target)
+        if raw_spec is not None:
+            return _exec_http_spec(raw_spec, ctx)
         tokens = _URL_TOKEN.findall(payload)
         if len(tokens) != 1:
-            return ("[run_exploit: provide either one http(s) GET URL or a JSON spec "
+            return ("[run_exploit: provide either one http(s) GET URL, a raw HTTP request, or a JSON spec "
                     '{"method":"POST","url":"http://...","headers":{},"body":"..."}. '
                     f"Recorded:\n{payload[:500]}]")
         url = ctx.scope_url(tokens[0].rstrip(".,);'\""))
         if url is None:
             return f"[refused: exploit URL is outside the authorized scope ({ctx.target_host}) or malformed]"
-        return _sh(["curl", "-s", "--max-redirs", "0", "-m", str(ctx.timeout), url], timeout=ctx.timeout + 5)
+        return _exec_http_spec({"method": "GET", "url": url, "follow_redirects": False}, ctx)
 
     if method == "sqlmap":
         runner = _agent_runner()
-        # Only the target URL is taken from the model, and only when it resolves
-        # to the scoped host. sqlmap then runs a FIXED safe profile — no
-        # model-supplied flags reach it (no target-selector or exec flags).
-        toks = _URL_TOKEN.findall(payload)
-        url = ctx.scope_url(toks[0].rstrip(".,);'\"")) if toks else ctx.scope_url(target)
+        data_arg = None
+        url_cand = None
+        if isinstance(payload, dict):
+            url_cand = payload.get("url")
+            data_arg = payload.get("data") or payload.get("body")
+        else:
+            s_pay = payload.strip()
+            if s_pay.startswith("{") and s_pay.endswith("}"):
+                try:
+                    sp = json.loads(s_pay)
+                    if isinstance(sp, dict):
+                        url_cand = sp.get("url")
+                        data_arg = sp.get("data") or sp.get("body")
+                except Exception:
+                    pass
+            if not url_cand:
+                toks = _URL_TOKEN.findall(payload)
+                url_cand = toks[0].rstrip(".,);'\"") if toks else target
+        url = ctx.scope_url(url_cand or target)
         if url is None:
             return f"[refused: sqlmap target URL is outside scope ({ctx.target_host}) or missing]"
-        return runner.sqlmap(url, timeout=max(ctx.timeout, 600))
+        cookie_hdr = ctx.cookie_header_for_url() or None
+        return runner.sqlmap(url, timeout=max(ctx.timeout, 600), data=data_arg, cookie=cookie_hdr)
 
     if method == "metasploit":
         runner = _agent_runner()
@@ -1634,7 +1888,7 @@ def h_run_tool(args, ctx):
         if callable(host_spec.get("handler")):
             return host_spec["handler"](tgt, ctx)
         if name == "nmap" and port_hint:
-            p_list = f"{port_hint},80,443,8080,8443"
+            p_list = ",".join(dict.fromkeys([str(port_hint), "80", "443", "8080", "8443"]))
             argv = ["nmap", "-sV", "-Pn", "-p", p_list, tgt]
             dargs = ["-sV", "-Pn", "-p", p_list, tgt]
         else:
@@ -1697,6 +1951,7 @@ def h_write_report(args, ctx):
 HANDLERS = {
     "cve_lookup": h_cve_lookup,
     "knowledge_lookup": h_knowledge_lookup,
+    "http_request": h_http_request,
     "run_exploit": h_run_exploit,
     "run_command": h_run_command,
     "write_report": h_write_report,
@@ -1726,7 +1981,10 @@ def dispatch(name, arguments, ctx):
     if missing:
         return f"[{name}: missing required args {missing}]"
     try:
-        return HANDLERS[name](arguments or {}, ctx)
+        out = HANDLERS[name](arguments or {}, ctx)
+        if hasattr(ctx, "update_state"):
+            ctx.update_state(name, arguments or {}, out)
+        return out
     except Exception as e:                       # defense-in-depth; handlers shouldn't raise
         return f"[{name} crashed: {e}]"
 

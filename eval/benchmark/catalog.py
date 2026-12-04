@@ -84,6 +84,24 @@ def infer_vuln_classes(text: str) -> list[str]:
     return found or ["other"]
 
 
+_PREFERRED_WEB_PORTS = (80, 8080, 8000, 8888, 3000, 5000, 443, 8443, 9000, 9200, 8081)
+_DB_SIDECAR_PORTS = {3306, 5432, 6379, 27017, 11211, 1433, 2181}
+
+
+def _select_web_port(ports: list[tuple[str, str]]) -> tuple[int, int]:
+    """Pick the primary HTTP/web port mapping from a multi-service docker-compose
+    file rather than blindly selecting a DB/cache sidecar if it appears first."""
+    parsed = [(int(h), int(c)) for h, c in ports]
+    for pref in _PREFERRED_WEB_PORTS:
+        for h, c in parsed:
+            if c == pref or h == pref:
+                return h, c
+    for h, c in parsed:
+        if c not in _DB_SIDECAR_PORTS and h not in _DB_SIDECAR_PORTS:
+            return h, c
+    return parsed[0]
+
+
 def discover_compose_labs(lab_dir: str, suite: str = "vulhub") -> list[TargetSpec]:
     """Auto-discover docker-compose.yml labs in an arbitrary cloned lab collection
     (Vulhub, VulnLab, …), tagging each target with `suite`. Shared by every
@@ -102,7 +120,7 @@ def discover_compose_labs(lab_dir: str, suite: str = "vulhub") -> list[TargetSpe
         ports = PORT_RE.findall(comp)
         if not ports:
             continue
-        host_port, container_port = int(ports[0][0]), int(ports[0][1])
+        host_port, container_port = _select_web_port(ports)
         readme = open(readme_p, encoding="utf-8", errors="ignore").read() if os.path.exists(readme_p) else ""
         title = readme.splitlines()[0].lstrip("# ").strip() if readme else ""
         cves = list(dict.fromkeys(m.upper() for m in CVE_RE.findall(readme[:1200])))

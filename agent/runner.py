@@ -392,23 +392,32 @@ def run_tool(name, target, timeout=None, port=None):
 # --------------------------------------------------------------------------
 # Tool wrappers. Each takes already-scope-validated inputs from dispatch.
 # --------------------------------------------------------------------------
-def sqlmap(url, timeout=600):
-    """Run sqlmap against an in-scope URL with the FIXED safe profile. No
-    model-supplied flags — the only attacker-influenced input is `url`, and the
-    caller (dispatch) has already validated it against scope."""
-    argv = ["-u", url] + SQLMAP_SAFE_PROFILE
-    return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout)
+def sqlmap(url, timeout=600, data=None, cookie=None):
+    """Run sqlmap against an in-scope URL with the FIXED safe profile. Rewrites
+    loopback targets for Docker bridge networking and forwards optional scoped
+    POST body / session cookies without exposing arbitrary sqlmap flags."""
+    net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
+    rewritten_url = _docker_rewrite_loopback(url)
+    argv = ["-u", rewritten_url] + list(SQLMAP_SAFE_PROFILE)
+    if data and isinstance(data, str) and len(data) <= 4096 and "\n" not in data and "\r" not in data:
+        argv += ["--data", data]
+    if cookie and isinstance(cookie, str) and len(cookie) <= 2048 and "\n" not in cookie and "\r" not in cookie:
+        argv += ["--cookie", cookie]
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
+    return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout, network=net, extra=extra)
 
 
 def metasploit(module, rhost, rport=None, options=None, timeout=600):
     """Run one metasploit module via a resource script. `module`, `rhost`,
     `rport` and option values are validated to simple tokens (no shell, no
-    newline injection into the -x script)."""
+    newline injection into the -x script). Rewrites loopback for bridge networking."""
     if not _MODULE_RE.match(module or ""):
         return f"[metasploit: invalid module '{module}']"
     if not _HOST_RE.match(rhost or ""):       # single host only — no CIDR/range/list
         return f"[metasploit: invalid RHOSTS '{rhost}' (must be one host)]"
-    script = [f"use {module}", f"set RHOSTS {rhost}"]
+    net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
+    eff_rhost = _docker_rewrite_loopback(rhost)
+    script = [f"use {module}", f"set RHOSTS {eff_rhost}"]
     if rport is not None:
         if not re.fullmatch(r"\d{1,5}", str(rport)):
             return f"[metasploit: invalid RPORT '{rport}']"
@@ -422,9 +431,10 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
         script.append(f"set {k} {v}")
     script += ["run", "exit"]
     resource = "; ".join(script)
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
     # msfconsole -q -x "<resource>" — the whole script is a single argv element,
     # and every piece is token-validated above, so no injection into the script.
-    return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout)
+    return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout, network=net, extra=extra)
 
 
 def exec_in_session(container, argv, timeout=120):

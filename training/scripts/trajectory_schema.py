@@ -71,13 +71,24 @@ AGENT_TOOLS = [
             "query": {"type": "string"}},
             "required": ["query"]}}},
     {"type": "function", "function": {
+        "name": "http_request",
+        "description": "Send a scoped HTTP request (GET/POST/HEAD/OPTIONS; PUT/PATCH/DELETE in active mode) "
+                       "with shared session cookies, custom headers/body, and safe same-host redirect following.",
+        "parameters": {"type": "object", "properties": {
+            "url": {"type": "string"},
+            "method": {"type": "string", "description": "GET | POST | HEAD | OPTIONS | PUT | PATCH | DELETE"},
+            "headers": {"type": "object"},
+            "body": {"type": "string"},
+            "follow_redirects": {"type": "boolean"}},
+            "required": ["url"]}}},
+    {"type": "function", "function": {
         "name": "run_exploit",
-        "description": "Execute an exploit against the target (HTTP request, metasploit "
-                       "module, or tool invocation) and return its output.",
+        "description": "Execute an exploit against the target (HTTP JSON spec/raw request/URL, "
+                       "metasploit module, or sqlmap) in active mode and return its output.",
         "parameters": {"type": "object", "properties": {
             "target": {"type": "string"},
-            "method": {"type": "string", "description": "http | metasploit | sqlmap | command"},
-            "payload": {"type": "string", "description": "request/payload/module + options"}},
+            "method": {"type": "string", "description": "http | metasploit | sqlmap"},
+            "payload": {"type": "string", "description": "JSON spec {\"method\",\"url\",\"headers\",\"body\"}, raw HTTP request, GET URL, or module/options"}},
             "required": ["target", "method", "payload"]}}},
     {"type": "function", "function": {
         "name": "run_command",

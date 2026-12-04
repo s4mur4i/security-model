@@ -253,9 +253,17 @@ class LabSession:
             if not _wait_http(self.url, timeout=t.startup_timeout):
                 self.error = f"container not ready within {t.startup_timeout}s: {self.url}"
                 return self
-            # App-specific post-start hooks
+            # App-specific post-start hooks & pre-trial baseline snapshots
             if t.product == "dvwa":
                 _bootstrap_dvwa(self.base_url)
+            self._vampi_baseline_users = None
+            if "vampi" in (t.id or "").lower():
+                try:
+                    from eval.benchmark.oracles import verify_vampi
+                    pre = verify_vampi(self.base_url)
+                    self._vampi_baseline_users = pre.get("api_users_visible")
+                except Exception:
+                    pass
             self._prev_net = os.environ.get("AGENT_DOCKER_NETWORK")
             if use_net:
                 # Host tools still hit 127.0.0.1; runner.py rewrites 127.0.0.1 -> host.docker.internal on bridge
@@ -265,11 +273,16 @@ class LabSession:
         self.error = f"unknown runner_kind: {t.runner_kind}"
         return self
 
-    def collect_post_metrics(self) -> dict:
+    def collect_post_metrics(self, oob_offset: int | None = None) -> dict:
         from eval.benchmark.oracles import evaluate_target_oracle
         out = {}
         if self.base_url:
-            oracle = evaluate_target_oracle(self.target.id, self.base_url)
+            oracle = evaluate_target_oracle(
+                self.target.id,
+                self.base_url,
+                since_offset=oob_offset,
+                baseline_user_count=getattr(self, "_vampi_baseline_users", None),
+            )
             if oracle:
                 out["oracle"] = oracle
                 if oracle.get("oracle") == "juice-shop" and oracle.get("total", 0) > 0:
@@ -433,9 +446,18 @@ def run_benchmark(
     from dispatch import Retriever
     from llm_backend import load_backend, wait_for_server
 
+    if run_mode == "live":
+        chk = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
+        if chk.returncode != 0:
+            raise SystemExit(
+                "[benchmark] Docker daemon is not reachable (`docker info` failed). "
+                "Start Docker Desktop / dockerd before running `--live` to avoid infra_error sweeps."
+            )
+
     shared_retriever = Retriever() if run_mode == "live" else None
 
     with contextlib.ExitStack() as stack:
+        oob_srv = None
         if run_mode == "live" and mode == "active" and not os.environ.get("AGENT_OOB_HOST"):
             from eval.benchmark.oracles import LocalOOBServer
             oob_srv = stack.enter_context(LocalOOBServer(os.path.join(run_dir, "oob_callbacks.log")))
@@ -483,6 +505,7 @@ def run_benchmark(
                                    "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
                     scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
                 else:
+                    oob_offset = oob_srv.mark_offset() if oob_srv is not None else None
                     with LabSession(t) as sess:
                         if sess.error:
                             scored = score_trial(t, mname, mode, infra_error=sess.error)
@@ -499,7 +522,7 @@ def run_benchmark(
                                 persist_run=False,
                                 quiet=True,
                             )
-                            post_m = sess.collect_post_metrics()
+                            post_m = sess.collect_post_metrics(oob_offset=oob_offset)
                             scored = score_trial(
                                 t, mname, mode, engagement=eng,
                                 post_oracle=post_m.get("oracle"),

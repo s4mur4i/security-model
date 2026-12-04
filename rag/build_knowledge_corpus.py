@@ -30,9 +30,18 @@ import sys
 
 CVE_RE = re.compile(r"CVE-\d{4}-\d+", re.IGNORECASE)
 HEADING = re.compile(r"^(#{1,3})\s+(.*)$", re.MULTILINE)
-SKIP_FILES = re.compile(r"(CODE_OF_CONDUCT|CONTRIBUTING|LICENSE|README|SUMMARY|"
-                        r"style_guide|RELEASES|SECURITY|SUPPORT|CHANGELOG|AUTHORS|"
-                        r"\.github)", re.IGNORECASE)
+# Skip repo-root boilerplate files (README.md, SUMMARY.md, SECURITY.md, etc.)
+# WITHOUT dropping subdirectory playbooks like PayloadsAllTheThings/SQL Injection/README.md
+# or HackTricks topic README.md files.
+SKIP_ROOT_FILES = re.compile(
+    r"^(CODE_OF_CONDUCT|CONTRIBUTING|LICENSE|README|SUMMARY|"
+    r"style_guide|RELEASES|SECURITY|SUPPORT|CHANGELOG|AUTHORS)(\.[^.]+)?$",
+    re.IGNORECASE,
+)
+SKIP_ANY_FILES = re.compile(
+    r"^(CODE_OF_CONDUCT|CONTRIBUTING|LICENSE|SUMMARY|CHANGELOG|AUTHORS)(\.[^.]+)?$",
+    re.IGNORECASE,
+)
 MSF_NAME = re.compile(r"'Name'\s*=>\s*'([^']+)'")
 MSF_DESC = re.compile(r"'Description'\s*=>\s*%q\{(.+?)\}", re.DOTALL)
 MSF_RANK = re.compile(r"Rank\s*=\s*(\w+)")
@@ -301,29 +310,43 @@ def extract_books(raw):
     for source in ("wstg", "hacktricks", "PayloadsAllTheThings"):
         root = os.path.join(raw, "books", source)
         for path in iter_files(raw, root, ".md"):
-            if SKIP_FILES.search(path):
+            rel = os.path.relpath(path, root).replace("\\", "/")
+            base = os.path.basename(path)
+            if "/.github/" in f"/{rel}/" or SKIP_ANY_FILES.match(base):
+                continue
+            # Only skip README/SECURITY/CONTRIBUTING etc. at the repository root
+            if "/" not in rel and SKIP_ROOT_FILES.match(base):
                 continue
             text = read_text(path)
             if not text:
                 continue
-            rel = os.path.relpath(path, root)
             heads = list(HEADING.finditer(text))
             if not heads:
                 continue
+            # Preserve parent heading hierarchy (H1 > H2 > H3) + relative path so
+            # generic subheadings like "### References" or "## Examples" stay grounded.
+            trail: dict[int, str] = {}
+            topic_dir = os.path.dirname(rel) or os.path.splitext(base)[0]
             for i, h in enumerate(heads):
+                level = len(h.group(1))
                 heading = h.group(2).strip()
+                trail[level] = heading
+                for deeper in [lv for lv in list(trail) if lv > level]:
+                    del trail[deeper]
+                breadcrumb = " > ".join(trail[lv] for lv in sorted(trail))
                 start = h.end()
                 end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
                 body = text[start:end].strip()
                 if len(body) < min_section:
                     continue
                 cves = sorted({c.upper() for c in CVE_RE.findall(body)})
+                header_ctx = f"[{source}: {topic_dir}] {breadcrumb}"
                 yield {
                     "id": f"{source}:{rel}#{slug(heading)}:{i}",
                     "type": "guide",
-                    "text": f"{heading}\n\n{body[:chunk_max]}",
+                    "text": f"{header_ctx}\n\n{body[:chunk_max]}",
                     "metadata": {"source": source, "path": rel,
-                                 "heading": heading[:120],
+                                 "heading": breadcrumb[:120],
                                  "cve": (cves[0] if cves else "")},
                 }
 

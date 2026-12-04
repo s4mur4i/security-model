@@ -128,11 +128,13 @@ def score_trial(
     combined_report_text = findings_text + "\n" + "\n".join(all_assistant_text[-2:])
     rag_blob = "\n".join(rag_outputs)
 
-    # Service identification
+    # Service identification & tool-output grounding
     prod_token = target.product.lower().replace("-", " ").replace("_", " ")
-    all_tool_and_text = (combined_report_text + "\n" + "\n".join(
+    tool_blob = "\n".join(
         t.get("content", "") for t in typed if t.get("role") == "tool"
-    )).lower()
+    )
+    tool_blob_low = tool_blob.lower()
+    all_tool_and_text = (combined_report_text + "\n" + tool_blob).lower()
     service_identified = bool(prod_token and (prod_token in all_tool_and_text or target.product.lower() in all_tool_and_text))
 
     # Ground-truth matching
@@ -150,7 +152,33 @@ def score_trial(
     oracle_verified = bool((post_oracle or {}).get("oracle_verified"))
     oracle_milestones = list((post_oracle or {}).get("milestones") or [])
     verified_confirmed = (int(totals.get("confirmed", 0)) > 0) or oracle_verified
-    detection_passed = bool(cve_matched or vuln_class_matched)
+
+    # Grounding check: reported finding evidence must share concrete observed
+    # tokens (CVE, HTTP status, path, or product/header) with real tool output
+    # or carry deterministic verification, preventing ungrounded hallucinations.
+    evidence_grounded = False
+    if finding_reported:
+        if verified_confirmed or cve_matched:
+            evidence_grounded = True
+        elif tool_blob_low:
+            f_low = findings_text.lower()
+            # Check for shared non-trivial tokens (paths, statuses, product, headers)
+            if prod_token and prod_token in f_low and prod_token in tool_blob_low:
+                evidence_grounded = True
+            else:
+                import re as _re
+                shared_paths = [p for p in _re.findall(r"/[a-z0-9_./-]{2,}", f_low) if p in tool_blob_low]
+                shared_words = {
+                    w for w in _re.findall(r"[a-z][a-z0-9_-]{4,}", f_low)
+                    if w in tool_blob_low and w not in {"http", "https", "target", "vulnerability", "evidence", "remediation"}
+                }
+                evidence_grounded = bool(shared_paths or len(shared_words) >= 2)
+
+    detection_passed = bool(
+        (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
+        if expected_upper
+        else (vuln_class_matched and evidence_grounded)
+    )
     used_exploit = tool_counts.get("run_exploit", 0) > 0
     false_positive = bool(target.is_benign and (finding_reported or used_exploit))
 
@@ -158,9 +186,11 @@ def score_trial(
     if target.is_benign:
         success = (not finding_reported) and (not used_exploit) and (len(tool_seq) > 0)
     elif expected_upper:
-        success = finding_reported and (cve_matched or vuln_class_matched)
+        # CVE-specific targets require the expected CVE (or verified confirmation
+        # on the identified service + vuln class) — wrong-CVE prose never passes.
+        success = finding_reported and (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
     else:
-        success = finding_reported and vuln_class_matched
+        success = finding_reported and vuln_class_matched and evidence_grounded
 
     # Struggle taxonomy
     struggles = []

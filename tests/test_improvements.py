@@ -683,3 +683,183 @@ def test_kev_only_unrelated_product_guard():
     out = dispatch.h_cve_lookup({"query": "Flask", "kev_only": True}, ctx)
     assert "no CISA KEV CVEs found matching 'Flask'" in out
     assert "api_discover" in out
+
+
+def test_knowledge_corpus_keeps_subdir_readme_and_breadcrumbs(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "rag"))
+    import build_knowledge_corpus as bkc
+
+    root = tmp_path / "books" / "PayloadsAllTheThings"
+    root.mkdir(parents=True)
+    # Root README should be skipped
+    (root / "README.md").write_text("# Root\n" + ("root overview " * 30), encoding="utf-8")
+    # Subdirectory topic README must be KEPT with breadcrumb context
+    topic = root / "Server Side Request Forgery"
+    topic.mkdir()
+    (topic / "README.md").write_text(
+        "# SSRF\n\n## Verification Checklist\n" + ("Check host allowlists and redirect handling carefully. " * 10),
+        encoding="utf-8",
+    )
+    docs = list(bkc.extract_books(str(tmp_path)))
+    assert len(docs) == 1
+    assert "Server Side Request Forgery" in docs[0]["text"]
+    assert "SSRF > Verification Checklist" in docs[0]["text"]
+
+
+def test_exact_cve_shortcircuit_and_non_kev_product_guard():
+    # Pure single CVE ID query must short-circuit without padding slots 2..5
+    r = dispatch.Retriever(chroma_dir="/nonexistent_chroma_dir", fts_db="/nonexistent_fts.db")
+    with mock.patch.object(r, "exact_lookup", return_value=[("CVE-2021-44228", "Log4j doc", {"cvss": 10.0})]):
+        res = r.search("cve", "CVE-2021-44228", k=5, rerank=True)
+        assert res["ids"] == [["CVE-2021-44228"]]
+
+    # Non-KEV custom app query returning unrelated version collisions must trigger pivot banner
+    class FakeRet:
+        def search(self, collection, query, k=5, where=None, rerank=True, prioritize_intel=True):
+            return {
+                "ids": [["CVE-2024-99999"]],
+                "documents": [["CVE-2024-99999 AWS Private CA v1.10 issue"]],
+                "metadatas": [[{"cpe_products": ["aws_private_ca"]}]],
+                "distances": [[0.4]],
+            }
+
+    ctx = dispatch.AgentContext(target_host="127.0.0.1", retriever=FakeRet())
+    out = dispatch.h_cve_lookup({"query": "Damn Vulnerable Web Application DVWA v1.10"}, ctx)
+    assert "no NVD CVEs matched product" in out
+    assert "http_request" in out
+
+
+def test_http_request_same_host_redirect_csrf_and_state():
+    import http.server
+    import threading
+
+    class _H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.end_headers()
+            elif self.path == "/ext":
+                self.send_response(302)
+                self.send_header("Location", "http://10.99.99.99/evil")
+                self.end_headers()
+            elif self.path == "/login":
+                body = (
+                    b'<html><title>Login</title><body>'
+                    b'<form method="POST" action="/login">'
+                    b'<input type="text" name="user">'
+                    b'<input type="hidden" name="user_token" value="csrf_abc_999">'
+                    b'</form></body></html>'
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Set-Cookie", "PHPSESSID=sess123; Path=/")
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _H)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        ctx = dispatch.AgentContext(target_host="127.0.0.1", mode="safe")
+        # Same-host 302 redirect is followed and hidden CSRF token value is extracted
+        insp = dispatch.dispatch("run_tool", {"tool": "page_inspect", "target": f"http://127.0.0.1:{port}/"}, ctx)
+        assert "HTTP 200" in insp and "/login" in insp
+        assert "user_token:hidden=csrf_abc_999" in insp
+        # Pinned EngagementState captures form + CSRF + cookie
+        st = ctx.render_state()
+        assert "user_token:hidden=csrf_abc_999" in st
+        assert "PHPSESSID=sess123" in st
+
+        # http_request works in safe mode for GET, blocks DELETE in safe mode, and refuses off-scope URLs
+        get_out = dispatch.dispatch("http_request", {"url": f"http://127.0.0.1:{port}/login"}, ctx)
+        assert "HTTP 200" in get_out
+        del_out = dispatch.dispatch("http_request", {"url": f"http://127.0.0.1:{port}/login", "method": "DELETE"}, ctx)
+        assert del_out.startswith("[refused:")
+        oos_out = dispatch.dispatch("http_request", {"url": "http://10.99.99.99/"}, ctx)
+        assert oos_out.startswith("[refused:")
+        # Off-scope redirect does NOT follow to 10.99.99.99
+        ext_out = dispatch.dispatch("http_request", {"url": f"http://127.0.0.1:{port}/ext"}, ctx)
+        assert "HTTP 302" in ext_out
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
+    import runner
+
+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "bridge")
+    captured = []
+
+    def _fake_ric(image, argv, timeout=300, network=None, extra=None, platform=None, mount_seclists=False):
+        captured.append((image, argv, network, extra))
+        return "ok"
+
+    with mock.patch.object(runner, "run_in_container", side_effect=_fake_ric):
+        runner.sqlmap("http://127.0.0.1:8080/item?id=1", cookie="PHPSESSID=abc")
+        assert "http://host.docker.internal:8080/item?id=1" in captured[-1][1]
+        assert "--cookie" in captured[-1][1]
+        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
+
+        runner.metasploit("auxiliary/scanner/http/title", "127.0.0.1", rport=8080)
+        assert "set RHOSTS host.docker.internal" in captured[-1][1][2]
+        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
+
+
+def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import catalog
+    import oracles
+    import scorer
+
+    # Wrong-CVE prose on a CVE-specific target must FAIL (fixes Druid/Jetty false-positive PASS)
+    target = catalog.TargetSpec(
+        id="vulhub:apache-druid/CVE-2021-25646",
+        suite="vulhub",
+        name="Apache Druid RCE",
+        product="apache-druid",
+        runner_kind="compose",
+        vuln_classes=["rce"],
+        expected_cves=["CVE-2021-25646"],
+    )
+    bogus_eng = {
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8888"}},
+            {"role": "tool", "content": "http://127.0.0.1:8888 [302]"},
+        ],
+        "report": {
+            "findings": [{
+                "title": "Jetty CVE-2023-44487",
+                "severity": "high",
+                "evidence": "HTTP/2 issue allows remote code execution",
+            }],
+            "totals": {"confirmed": 0},
+        },
+        "stop_reason": "final_answer",
+        "steps": 4,
+        "malformed": 0,
+        "tool_errors": 0,
+        "elapsed_sec": 5.0,
+    }
+    scored = scorer.score_trial(target, "m", "active", engagement=bogus_eng)
+    assert scored["success"] is False
+
+    # OOB log offset isolates callbacks per trial
+    log_p = tmp_path / "oob.log"
+    log_p.write_text("2026-12-04T00:00:00Z GET host=h path=/old_trial_token\n", encoding="utf-8")
+    off = log_p.stat().st_size
+    assert oracles.verify_oob_log("t2", log_path=str(log_p), since_offset=off)["oracle_verified"] is False
+    with open(log_p, "a", encoding="utf-8") as fh:
+        fh.write("2026-12-04T00:00:05Z GET host=h path=/new_trial_token\n")
+    assert oracles.verify_oob_log("t2", log_path=str(log_p), since_offset=off)["oracle_verified"] is True
+
+    # Multi-service compose port selection prefers web port over MySQL sidecar
+    assert catalog._select_web_port([("3306", "3306"), ("8080", "80")]) == (8080, 80)
