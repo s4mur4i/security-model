@@ -313,6 +313,9 @@ class LLMBackend:
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
+        if "openrouter.ai" in base.lower():
+            headers["HTTP-Referer"] = "https://github.com/s4mur4i/security-model"
+            headers["X-Title"] = "security-model-benchmark"
         payload = {
             "model": self.model_name,
             "messages": chatml_to_messages(prompt),
@@ -329,16 +332,27 @@ class LLMBackend:
             # Supported natively by llama.cpp server (`llama-server`); enables
             # logit-level schema-valid <tool_call> JSON with optional thought text.
             payload["grammar"] = build_tool_call_gbnf()
-        req = urllib.request.Request(
-            f"{base}/chat/completions",
-            data=json.dumps(payload).encode("utf-8"),
-            headers=headers,
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
-        return trim_turn(content)
+        body_bytes = json.dumps(payload).encode("utf-8")
+        last_err = None
+        for attempt in range(3):
+            req = urllib.request.Request(
+                f"{base}/chat/completions",
+                data=body_bytes,
+                headers=headers,
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                return trim_turn(content)
+            except urllib.error.HTTPError as e:
+                last_err = e
+                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(2.0 * (attempt + 1))
+                    continue
+                raise
+        raise last_err
 
 
 def load_backend(adapter_path: str | None = None, backend: str | None = None,

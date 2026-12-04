@@ -94,6 +94,16 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
             elif raw.startswith("ollama:"):
                 m = raw.split(":", 1)[1]
                 specs.append({"name": f"ollama-{re.sub(r'[^A-Za-z0-9._-]+', '_', m)}", "backend": "ollama", "model": m, "adapter": ""})
+            elif raw.startswith("openrouter:"):
+                m = raw.split(":", 1)[1]
+                specs.append({
+                    "name": f"openrouter-{re.sub(r'[^A-Za-z0-9._-]+', '_', m)}",
+                    "backend": "openai_compat",
+                    "model": m,
+                    "base_url": "https://openrouter.ai/api/v1",
+                    "api_key_env": "OPENROUTER_API_KEY",
+                    "adapter": "",
+                })
             elif raw.startswith("openai:"):
                 rest = raw.split(":", 1)[1]
                 if "@" in rest:
