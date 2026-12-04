@@ -234,7 +234,7 @@ class LLMBackend:
         from transformers import StoppingCriteria, StoppingCriteriaList
 
         tok = self.tokenizer
-        inputs = tok(prompt, return_tensors="pt")
+        inputs = tok(prompt, return_tensors="pt", add_special_tokens=False)
         device = next(self.model.parameters()).device
         inputs = {k: v.to(device) for k, v in inputs.items()}
         prompt_len = inputs["input_ids"].shape[1]
@@ -334,7 +334,7 @@ class LLMBackend:
             payload["grammar"] = build_tool_call_gbnf()
         body_bytes = json.dumps(payload).encode("utf-8")
         last_err = None
-        for attempt in range(3):
+        for attempt in range(5):
             req = urllib.request.Request(
                 f"{base}/chat/completions",
                 data=body_bytes,
@@ -342,14 +342,20 @@ class LLMBackend:
                 method="POST",
             )
             try:
-                with urllib.request.urlopen(req, timeout=300) as resp:
+                with urllib.request.urlopen(req, timeout=120) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
                 content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
                 return trim_turn(content)
             except urllib.error.HTTPError as e:
                 last_err = e
-                if e.code in (429, 500, 502, 503, 504) and attempt < 2:
-                    time.sleep(2.0 * (attempt + 1))
+                if e.code in (429, 500, 502, 503, 504) and attempt < 4:
+                    time.sleep(min(30.0, 2.0 * (2 ** attempt)))
+                    continue
+                raise
+            except (urllib.error.URLError, TimeoutError) as e:
+                last_err = e
+                if attempt < 4:
+                    time.sleep(min(30.0, 2.0 * (2 ** attempt)))
                     continue
                 raise
         raise last_err

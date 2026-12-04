@@ -36,15 +36,65 @@ _STALL_STOP_REASONS = frozenset({
 })
 
 
+def _sanitize_teacher_typed(typed: list[dict] | None) -> list[dict] | None:
+    """Clean a winning teacher trajectory before distillation:
+    1) Drop any `(assistant invalid/unknown-tool call, following error tool_response)`
+       pair so the student never learns teacher typos (e.g. calling `page_inspect`
+       directly instead of `run_tool(tool='page_inspect')`).
+    2) Drop any repeated-call stall nudge pair.
+    3) If the trajectory ended right after a successful `write_report` (e.g. hit
+       `max_steps`), append a concise final summary so the ChatML episode closes cleanly."""
+    if not typed:
+        return None
+    from trajectory_schema import TOOL_NAMES
+    cleaned: list[dict] = []
+    i = 0
+    n = len(typed)
+    last_report_title = ""
+    while i < n:
+        r = typed[i]
+        if r.get("role") == "assistant" and "tool" in r:
+            tname = r.get("tool")
+            nxt = typed[i + 1] if (i + 1 < n and typed[i + 1].get("role") == "tool") else None
+            nxt_txt = (nxt.get("content") or "") if nxt else ""
+            # Skip unknown-tool typo pairs and soft stall-nudge pairs
+            if (tname not in TOOL_NAMES) or nxt_txt.startswith("[stall:"):
+                i += 2 if nxt is not None else 1
+                continue
+            if tname == "write_report" and not nxt_txt.startswith("["):
+                last_report_title = str((r.get("arguments") or {}).get("title") or "")
+            cleaned.append(r)
+            if nxt is not None:
+                cleaned.append(nxt)
+                i += 2
+            else:
+                i += 1
+        else:
+            cleaned.append(r)
+            i += 1
+    if not cleaned:
+        return None
+    # Ensure trajectory ends with an assistant final answer
+    if cleaned[-1].get("role") == "tool":
+        summary = (
+            f"Engagement complete. Recorded verified finding: {last_report_title}."
+            if last_report_title
+            else "Engagement complete. All identified findings have been recorded."
+        )
+        cleaned.append({"role": "assistant", "text": summary})
+    return cleaned
+
+
 def _is_clean_teacher_win(rec: dict, typed: list[dict] | None) -> bool:
     """Reject noisy/stalled teacher runs (e.g. write_report spam loops or
-    truncated runs with no final answer) so they never poison SFT/DPO data."""
+    aborted stall runs) so they never poison SFT/DPO data, while preserving
+    genuine wins that recovered from an early typo."""
     if not typed:
         return False
     if (rec.get("stop_reason") or "") in _STALL_STOP_REASONS:
         return False
     struggles = set(rec.get("struggles") or [])
-    if struggles & {"loop_stall", "malformed_tool_calls", "false_positive_on_benign"}:
+    if struggles & {"malformed_tool_call", "malformed_tool_calls", "false_positive_on_benign"}:
         return False
     # Reject runs that called write_report more than twice consecutively
     wr_streak = 0
@@ -179,7 +229,8 @@ def export_benchmark_training(
             if winners:
                 clean_win = None
                 for win_model, win_rec in winners:
-                    wt = _load_traj(run_dir, win_rec.get("trajectory_file", ""))
+                    wt_raw = _load_traj(run_dir, win_rec.get("trajectory_file", ""))
+                    wt = _sanitize_teacher_typed(wt_raw)
                     if _is_clean_teacher_win(win_rec, wt):
                         clean_win = (win_model, win_rec, wt)
                         break

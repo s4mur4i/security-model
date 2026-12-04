@@ -520,30 +520,34 @@ def run_benchmark(
                         if sess.error:
                             scored = score_trial(t, mname, mode, infra_error=sess.error)
                         else:
-                            eng = loop.run_engagement(
-                                sess.host,
-                                sess.url,
-                                mode=mode,
-                                max_steps=max_steps,
-                                use_adapter=bool(mspec.get("adapter")),
-                                llm=llm,
-                                retriever=shared_retriever,
-                                persist_report=False,
-                                persist_run=False,
-                                quiet=True,
-                            )
-                            post_m = sess.collect_post_metrics(oob_offset=oob_offset)
-                            scored = score_trial(
-                                t, mname, mode, engagement=eng,
-                                post_oracle=post_m.get("oracle"),
-                            )
-                            if post_m:
-                                scored.update(post_m)
-                            traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
-                            with open(traj_file, "w", encoding="utf-8") as fh:
-                                json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
-                                           "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
-                            scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
+                            try:
+                                eng = loop.run_engagement(
+                                    sess.host,
+                                    sess.url,
+                                    mode=mode,
+                                    max_steps=max_steps,
+                                    use_adapter=bool(mspec.get("adapter")),
+                                    llm=llm,
+                                    retriever=shared_retriever,
+                                    persist_report=False,
+                                    persist_run=False,
+                                    quiet=True,
+                                )
+                            except Exception as exc:
+                                scored = score_trial(t, mname, mode, infra_error=f"llm_error: {exc}")
+                            else:
+                                post_m = sess.collect_post_metrics(oob_offset=oob_offset)
+                                scored = score_trial(
+                                    t, mname, mode, engagement=eng,
+                                    post_oracle=post_m.get("oracle"),
+                                )
+                                if post_m:
+                                    scored.update(post_m)
+                                traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
+                                with open(traj_file, "w", encoding="utf-8") as fh:
+                                    json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
+                                               "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
+                                scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
 
                 with open(results_jsonl, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(scored, ensure_ascii=False) + "\n")

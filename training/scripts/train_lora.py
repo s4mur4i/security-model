@@ -63,6 +63,7 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int,
         truncation=True,
         max_length=max_length,
         return_offsets_mapping=True,
+        add_special_tokens=False,
     )
     input_ids = enc["input_ids"]
     offsets = enc["offset_mapping"]
