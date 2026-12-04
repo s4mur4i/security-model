@@ -32,4 +32,8 @@ else
     echo "  source setup.sh               ← re-run Phase 0 + auto-activate"
     echo "  direnv allow                  ← auto on cd (after: brew install direnv)"
 fi
-echo "Next phases:  make help"
+if [ "$(uname -s)" = "Darwin" ]; then
+    echo "macOS run-only workflow:  make doctor  |  make serve-gguf  |  make chat  |  make pipeline"
+else
+    echo "Next phases:  make help"
+fi

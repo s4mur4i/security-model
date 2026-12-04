@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Cross-platform environment auto-detection (macOS Apple Silicon, Windows, Linux).
+"""Cross-platform environment auto-detection (macOS run-only, Windows/Linux CUDA).
 
 Single source of truth for:
   * OS & architecture detection
   * GPU / accelerator detection (MPS, CUDA via torch or nvidia-smi, CPU)
-  * Inference & training backend selection (mlx on Apple Silicon, transformers/peft
-    on CUDA, ollama fallback) — never breaks macOS MLX defaults
+  * Inference backend selection (macOS run-only: llama-server `openai_compat` or
+    `ollama`; Windows/Linux: `transformers`/CUDA or `ollama`/`openai_compat`)
+  * Training backend selection (Windows/Linux CUDA `cuda_peft`; macOS is run-only
+    unless `ALLOW_MAC_TRAINING=1`)
   * Cross-platform venv Python path (.venv/Scripts/python.exe vs .venv/bin/python)
   * Cross-platform tool discovery (excluding .venv shims such as pip's httpx)
 """
@@ -169,32 +171,52 @@ def detect_inference_backend() -> str:
     """Auto-select LLM inference backend unless overridden via AGENT_BACKEND.
 
     Priority:
-      1. Explicit AGENT_BACKEND env var (mlx | transformers | ollama)
-      2. macOS Apple Silicon with mlx_lm -> 'mlx' (preserves existing Mac path)
-      3. CUDA / PyTorch transformers available -> 'transformers'
-      4. Ollama CLI/server available -> 'ollama'
-      5. Fallback: 'mlx' on macOS arm64 else 'transformers'
+      1. Explicit AGENT_BACKEND env var (openai_compat | ollama | transformers | mlx)
+      2. macOS (run-only):
+           - OPENAI_BASE_URL set or `llama-server` on PATH -> 'openai_compat'
+           - `ollama` on PATH or OLLAMA_HOST set           -> 'ollama'
+           - legacy `mlx_lm` explicitly installed on arm64 -> 'mlx'
+           - fallback                                      -> 'openai_compat'
+      3. Windows / Linux:
+           - CUDA / PyTorch transformers available         -> 'transformers'
+           - Ollama CLI/server available                   -> 'ollama'
+           - OPENAI_BASE_URL set or `llama-server` present -> 'openai_compat'
+           - fallback                                      -> 'transformers'
     """
     forced = os.environ.get("AGENT_BACKEND", "").strip().lower()
-    if forced in ("mlx", "transformers", "ollama"):
+    if forced in ("mlx", "transformers", "ollama", "openai_compat"):
         return forced
-    if is_mac() and is_arm() and has_module("mlx_lm"):
-        return "mlx"
+    if is_mac():
+        if os.environ.get("OPENAI_BASE_URL") or shutil.which("llama-server"):
+            return "openai_compat"
+        if shutil.which("ollama") or os.environ.get("OLLAMA_HOST"):
+            return "ollama"
+        if is_arm() and has_module("mlx_lm"):
+            return "mlx"
+        return "openai_compat"
     if has_module("transformers") and has_module("torch"):
-        if detect_torch_device() == "cuda" or not (is_mac() and is_arm()):
-            return "transformers"
+        return "transformers"
     if shutil.which("ollama") or os.environ.get("OLLAMA_HOST"):
         return "ollama"
-    return "mlx" if (is_mac() and is_arm()) else "transformers"
+    if os.environ.get("OPENAI_BASE_URL") or shutil.which("llama-server"):
+        return "openai_compat"
+    return "transformers"
 
 
 def detect_training_backend() -> str:
-    """Auto-select LoRA training backend: 'mlx', 'cuda_peft', or 'cpu_peft'."""
+    """Auto-select LoRA training backend: 'cuda_peft', 'cpu_peft', 'unsupported', or 'mlx'.
+
+    macOS is configured as a run-only platform (train & export GGUF on Windows/Linux
+    CUDA, serve GGUF on macOS via `llama-server`). Set `ALLOW_MAC_TRAINING=1` to
+    explicitly opt back into legacy MLX training.
+    """
     forced = os.environ.get("AGENT_TRAIN_BACKEND", "").strip().lower()
-    if forced in ("mlx", "cuda_peft", "cpu_peft"):
+    if forced in ("mlx", "cuda_peft", "cpu_peft", "unsupported"):
         return forced
-    if is_mac() and is_arm():
-        return "mlx"
+    if is_mac():
+        if os.environ.get("ALLOW_MAC_TRAINING") == "1" and is_arm():
+            return "mlx"
+        return "unsupported"
     if detect_torch_device() == "cuda" or detect_nvidia_gpu().get("available"):
         return "cuda_peft"
     return "cpu_peft"
@@ -230,6 +252,8 @@ def platform_summary() -> dict:
         "has_peft": has_module("peft"),
         "has_docker": shutil.which("docker") is not None,
         "has_ollama": shutil.which("ollama") is not None,
+        "has_llama_server": shutil.which("llama-server") is not None,
+        "openai_base_url": os.environ.get("OPENAI_BASE_URL", ""),
         "inference_backend": detect_inference_backend(),
         "training_backend": detect_training_backend(),
     }

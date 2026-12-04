@@ -9,25 +9,41 @@ require_venv
 phase_banner "Phase 5 — Agent + Tool Use"
 
 CHROMA="$REPO_ROOT/data/processed/rag/chroma"
-if [ ! -d "$CHROMA" ]; then
-    err "RAG store missing ($CHROMA). Run 'make phase4' first."
+FTS="$REPO_ROOT/data/processed/rag/fts.sqlite"
+if [ ! -d "$CHROMA" ] && [ ! -f "$FTS" ]; then
+    err "RAG store missing ($CHROMA and $FTS). Run 'make phase4' on build box or copy a RAG snapshot."
     exit 1
+fi
+if [ -d "$CHROMA" ] && [ -f "$FTS" ]; then
+    log "Hybrid RAG store present (fts.sqlite + chroma/)."
+elif [ -f "$FTS" ]; then
+    log "FTS5-only RAG store present ($FTS)."
 fi
 
 info "Checking dispatch layer imports + a read-only tool (cve_lookup)..."
 "$PY" -I "$REPO_ROOT/agent/dispatch.py" cve_lookup '{"query":"log4shell jndi"}' \
     | head -2 || { err "dispatch smoke failed"; exit 1; }
 
-# Report the adapter the agent will ACTUALLY load: CURRENT (promoted by Phase 8)
-# if present and non-empty, else the pentest-lora-v4 default — same resolution as loop.py.
-CKPT="$REPO_ROOT/training/checkpoints"
-ADAPTER_NAME="$(tr -d '[:space:]' < "$CKPT/CURRENT" 2>/dev/null || true)"
-[ -n "$ADAPTER_NAME" ] || ADAPTER_NAME="pentest-lora-v4"
-ADAPTER="$CKPT/$ADAPTER_NAME"
-if [ -f "$ADAPTER/adapters.safetensors" ] || [ -f "$ADAPTER/adapter_config.json" ]; then
-    log "LoRA adapter present ($ADAPTER_NAME)."
+if is_mac || [ "${AGENT_BACKEND:-}" = "openai_compat" ] || [ "${AGENT_BACKEND:-}" = "ollama" ]; then
+    GGUF="$(find "$REPO_ROOT/training/checkpoints" -maxdepth 3 -name 'model-*.gguf' 2>/dev/null | head -1)"
+    if [ -n "$GGUF" ]; then
+        log "GGUF model present ($GGUF) — serve with 'make serve-gguf'."
+    elif command -v ollama &>/dev/null; then
+        log "Ollama available — or copy a pre-built model-*.gguf and run 'make serve-gguf'."
+    else
+        warn "No local GGUF found yet — copy model-*.gguf from your CUDA box and run 'make serve-gguf'."
+    fi
 else
-    warn "No LoRA adapter '$ADAPTER_NAME' yet — run 'make phase3' + train_lora.py, or use --base."
+    # Report the adapter the agent will ACTUALLY load: CURRENT (promoted by Phase 8)
+    CKPT="$REPO_ROOT/training/checkpoints"
+    ADAPTER_NAME="$(tr -d '[:space:]' < "$CKPT/CURRENT" 2>/dev/null || true)"
+    [ -n "$ADAPTER_NAME" ] || ADAPTER_NAME="pentest-lora-v10"
+    ADAPTER="$CKPT/$ADAPTER_NAME"
+    if [ -f "$ADAPTER/adapters.safetensors" ] || [ -f "$ADAPTER/adapter_config.json" ]; then
+        log "LoRA adapter present ($ADAPTER_NAME)."
+    else
+        warn "No LoRA adapter '$ADAPTER_NAME' yet — run 'make phase3' + train_lora.py, or use --base."
+    fi
 fi
 
 cat <<EOF

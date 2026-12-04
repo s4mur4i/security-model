@@ -53,37 +53,9 @@ from platform_env import detect_inference_backend                     # noqa: E4
 from sanitize import sanitize_untrusted                               # noqa: E402
 from loop import (                                                    # noqa: E402
     load_model, render_prompt, generate_turn, parse_tool_call,
+    robust_parse_tool_call,
 )
 from trajectory_schema import AGENT_TOOLS                             # noqa: E402
-
-import json as _json                                                 # noqa: E402
-
-
-def robust_parse_tool_call(text):
-    """Tolerant tool-call parser. loop.parse_tool_call needs a matched
-    <tool_call>…</tool_call>; small models often drop or duplicate the closing
-    tag (emitting a second <tool_call> instead of </tool_call>), which left the
-    call unparsed and printed raw. Here we first try the strict parser, then fall
-    back to decoding the first balanced JSON object after a <tool_call> marker."""
-    strict = parse_tool_call(text)
-    if strict is not None:
-        return strict
-    i = text.find("<tool_call>")
-    if i == -1:
-        return None
-    rest = text[i + len("<tool_call>"):]
-    j = rest.find("{")
-    if j == -1:
-        return None
-    try:
-        obj, _ = _json.JSONDecoder().raw_decode(rest[j:])
-        if isinstance(obj, dict) and ("name" in obj or "function_name" in obj):
-            fname = obj.get("name") or obj.get("function_name")
-            args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
-            return fname, (args if isinstance(args, dict) else {})
-    except Exception:
-        return None
-    return None
 
 # Per-question tool-step budget: how many tool calls the agent may chain before
 # it must answer. Keeps a confused turn from looping forever.

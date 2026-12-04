@@ -487,19 +487,26 @@ def test_vwad_catalog_and_trajectories():
     assert sum(1 for tr in trajs if gvt._uses(tr, "ffuf")) / len(trajs) >= 0.5
 
 
-def test_merge_and_export_gguf_quant_and_modelfile():
-    import tempfile
+def test_merge_and_export_gguf_quant_and_modelfile(tmp_path):
     import merge_and_export as me
 
-    d = tempfile.mkdtemp()
-    # GGUF path is derived from the requested quantization without auto-running llama.cpp
+    d = str(tmp_path / "merged")
+    os.makedirs(d, exist_ok=True)
+    # Direct quants and 2-step K-quants are both accepted
     p = me.convert_to_gguf(d, "q8_0", auto=False)
     assert os.path.basename(p) == "model-q8_0.gguf"
+    p_k = me.convert_to_gguf(d, "q5_k_m", auto=False)
+    assert os.path.basename(p_k) == "model-q5_k_m.gguf"
+    assert "q4_k_m" in me.K_GGUF_QUANTS and "q5_k_m" in me.K_GGUF_QUANTS
     mf = me.write_ollama_modelfile(d, "model-q8_0.gguf")
     assert "FROM ./model-q8_0.gguf" in open(mf, encoding="utf-8").read()
-    # Vendored llama.cpp convert script at tools/llama.cpp/ is discovered even
-    # without LLAMA_CPP_DIR configured.
-    with mock.patch.dict(os.environ, {"LLAMA_CPP_DIR": ""}):
+
+    # LLAMA_CPP_DIR override discovers convert_hf_to_gguf.py even on run-only Macs
+    # that intentionally skip vendoring tools/llama.cpp/.
+    fake_lcpp = tmp_path / "llama.cpp"
+    fake_lcpp.mkdir()
+    (fake_lcpp / "convert_hf_to_gguf.py").write_text("# stub\n", encoding="utf-8")
+    with mock.patch.dict(os.environ, {"LLAMA_CPP_DIR": str(fake_lcpp)}):
         found = me.find_convert_script()
         assert found and os.path.basename(found) == "convert_hf_to_gguf.py"
 

@@ -24,7 +24,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(os.path.dirname(HERE))
 sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
 
-from platform_env import detect_training_backend, has_module, venv_python  # noqa: E402
+from platform_env import detect_training_backend, has_module, is_mac, venv_python  # noqa: E402
 
 
 def _assistant_spans(text: str) -> list[tuple[int, int]]:
@@ -395,7 +395,7 @@ def run_dpo(args):
         "max_steps": args.iters,
         "per_device_train_batch_size": args.batch_size,
         "gradient_accumulation_steps": 4,
-        "learning_rate": args.lr,
+        "learning_rate": args.lr if args.lr is not None else 5e-6,
         "beta": args.dpo_beta,
         "bf16": use_cuda and torch.cuda.is_bf16_supported(),
         "fp16": use_cuda and not torch.cuda.is_bf16_supported(),
@@ -445,6 +445,15 @@ def main():
     ap.add_argument("--backend", default="", choices=("", "mlx", "cuda_peft", "cpu_peft"))
     args = ap.parse_args()
 
+    if is_mac() and os.environ.get("ALLOW_MAC_TRAINING") != "1":
+        raise SystemExit(
+            "[train_lora] Local training is disabled on macOS (run-only mode).\n"
+            "  Reason: MLX training lacks GBNF parity and risks NaN collapse on Apple Silicon.\n"
+            "  Workflow: train & export a GGUF on Windows/Linux CUDA via merge_and_export.py --gguf,\n"
+            "            then copy model-*.gguf to macOS and serve with `llama-server`.\n"
+            "  Override (dev only): ALLOW_MAC_TRAINING=1 python training/scripts/train_lora.py ..."
+        )
+
     if args.dpo:
         run_dpo(args)
         return
@@ -452,6 +461,11 @@ def main():
         ap.error("--data is required for SFT mode (or pass --dpo --dpo-data <pairs.jsonl>)")
 
     backend = args.backend or detect_training_backend()
+    if backend == "unsupported":
+        raise SystemExit(
+            "[train_lora] No supported training backend detected (training_backend=unsupported). "
+            "Train on a CUDA workstation or set ALLOW_MAC_TRAINING=1 / --backend."
+        )
     if backend == "mlx":
         run_mlx(args)
     else:

@@ -1,28 +1,38 @@
 # Commands
 
-Quick reference for running, testing, and driving the autonomous pentest agent on **macOS (Apple Silicon)** and **Windows (CUDA/CPU)**.
+Quick reference for running, testing, and driving the autonomous pentest agent on **macOS (run-only GGUF via `llama-server` / Ollama)** and **Windows / Linux (CUDA build, training & GGUF export)**.
 
 All Python runs through the project venv with `-I` (isolated — no stray `sys.path`/env injection from the CWD). From the repo root:
 
 ```bash
-# macOS / Linux
+# macOS (run-only setup — installs runtime venv + brew llama.cpp, skips MLX/training)
+source setup.sh             # or: make mac-setup (set MAC_RAG_MODE=fts for zero-torch FTS5-only)
+make doctor                 # verify llama-server/Ollama, copied GGUF, RAG snapshot, Docker
+make serve-gguf             # serve training/checkpoints/**/model-*.gguf on :8081 (GBNF auto-on)
 PY=.venv/bin/python
 ```
 ```powershell
-# Windows PowerShell
+# Windows PowerShell (build + CUDA training + GGUF export)
 .\setup.ps1                 # Phase 0 auto-detect + activate .venv
 $PY = ".venv\Scripts\python.exe"
 ```
 
 ---
 
-## 1. Build / phases
+## 1. Build / phases (Windows / Linux CUDA build box)
 
 The build is staged `phase0 … phase10`, chained by stamp markers in `.state/`.
-Both `make` (macOS/Linux) and `scripts/run_phase.py` (Windows/macOS/Linux) share `.state/`.
+Both `make` (Linux/macOS) and `scripts/run_phase.py` (Windows/Linux/macOS) share `.state/`.
+*(On macOS, `phase3` and `phase8` fail fast by design — train & export GGUF on Windows/Linux CUDA, then copy `model-*.gguf` + `data/processed/rag/` to macOS.)*
 
 ```bash
-# macOS / Linux
+# macOS (run-only)
+make mac-setup       # lightweight runtime venv + llama-server + Docker check
+make doctor          # print backend, GGUF, RAG snapshot & Docker readiness
+make serve-gguf      # start Metal-accelerated llama-server on :8081 (pass GGUF=/path/to/file.gguf)
+make chat            # start interactive 70/30 TUI against llama-server / Ollama
+
+# Linux (full build)
 make help            # list targets
 make list            # show which phases are done
 make phase5          # run one phase (and any earlier phase not yet done)
@@ -54,7 +64,7 @@ $PY -I agent/dispatch.py run_tool '{"tool":"httpx","target":"http://127.0.0.1"}'
 
 # Evaluation harness (Phase 9; merges into eval/results/metrics.json):
 $PY -I eval/run_eval.py retrieval                      # RAG recall@k + exact CVE lookup
-$PY -I eval/run_eval.py planning --adapters pentest-lora-v4 --n 8
+$PY -I eval/run_eval.py planning --adapters pentest-lora-v10 --n 8
 $PY -I eval/run_eval.py all
 
 # Multi-model Benchmark Framework (Vulhub + DVWA + Juice Shop + WebGoat + VAmPI + Controls):
@@ -70,10 +80,10 @@ $PY -I eval/benchmark/run_benchmark.py --live --resume <run_id>
 $PY -I eval/benchmark/run_benchmark.py --replay --suites owasp,control --limit 5
 # 5. Export teacher wins, hard cases, and turn-level DPO preference pairs for retraining:
 $PY -I eval/benchmark/export_training.py eval/results/benchmarks/<run_id> --student ours-current
-# 6. Fold benchmark teacher wins into SFT, run DPO on preference pairs, or merge/export:
+# 6. Fold benchmark teacher wins into SFT, run DPO on preference pairs, or merge/export (Windows/Linux CUDA):
 $PY -I training/scripts/trajectories_to_mlx.py --include-benchmark-wins
-$PY -I training/scripts/train_lora.py --dpo --dpo-data data/processed/trajectories/benchmark_<run_id>/preference_pairs.jsonl --init-adapter training/checkpoints/pentest-lora-v4
-$PY -I training/scripts/merge_and_export.py --adapter training/checkpoints/pentest-lora-v4 --out training/checkpoints/merged-v4
+$PY -I training/scripts/train_lora.py --dpo --dpo-data data/processed/trajectories/benchmark_<run_id>/preference_pairs.jsonl --init-adapter training/checkpoints/pentest-lora-v10
+$PY -I training/scripts/merge_and_export.py --adapter training/checkpoints/pentest-lora-v10 --out training/checkpoints/merged-v10 --quant q5_k_m --gguf
 
 # Incremental daily KEV/EPSS/NVD refresh into enriched store + FTS5 + Chroma:
 $PY -I scripts/refresh_intel.py --days 7
@@ -187,11 +197,10 @@ one stays.
 
 ---
 
-## 5. Adapters
+## 5. Adapters & Portable GGUFs
 
-`agent/loop.py` loads the adapter named in `training/checkpoints/CURRENT`, or
-falls back to `pentest-lora-v4` if that file is absent. Available:
-`pentest-lora`, `-v2`, `-v3`, `-v4`.
+- **Windows / Linux CUDA:** `agent/loop.py` loads the PEFT adapter named in `training/checkpoints/CURRENT` (currently `pentest-lora-v10`).
+- **macOS (run-only) / portable serving:** Export a merged GGUF on the CUDA box (`merge_and_export.py --quant q5_k_m --gguf` or `q8_0`), copy it to macOS, and run `make serve-gguf` (`llama-server` on `:8081` with GBNF grammar auto-enabled).
 
 ---
 
@@ -199,6 +208,10 @@ falls back to `pentest-lora-v4` if that file is absent. Available:
 
 | Var | Purpose | Default |
 |---|---|---|
+| `AGENT_BACKEND` | force inference backend (`openai_compat` \| `ollama` \| `transformers` \| `mlx`) | auto (`openai_compat` on Mac, `transformers` on CUDA) |
+| `OPENAI_BASE_URL` | local `llama-server` or OpenAI-compatible API URL | `http://127.0.0.1:8081/v1` (local) |
+| `AGENT_GGUF_PATH` | GGUF path used by `make serve-gguf` | newest `training/checkpoints/**/model-*.gguf` |
+| `MAC_RAG_MODE` | macOS setup RAG deps: `hybrid` (Chroma+FTS5) or `fts` (zero-torch FTS5-only) | `hybrid` |
 | `AGENT_DOCKER_NETWORK` | network scoped tools attach to | `bridge` |
 | `AGENT_EXT_NETWORK` | network for external (OSINT/image) tools | `bridge` |
 | `AGENT_OOB_HOST` / `AGENT_OOB_LOG` | out-of-band confirmation channel | unset |
@@ -207,7 +220,7 @@ falls back to `pentest-lora-v4` if that file is absent. Available:
 | `AGENT_IMAGE_REGISTRIES` | allowlist for image-scan tools | unset |
 | `AGENT_USE_CROSS_ENCODER` | enable Stage-2 cross-encoder RAG reranking (`1`) | `0` |
 | `AGENT_RERANKER_MODEL` | Stage-2 cross-encoder HF model id | `cross-encoder/ms-marco-MiniLM-L-6-v2` |
-| `AGENT_CONSTRAINED_TOOLS` | attach GBNF `<tool_call>` grammar for `llama-server` (`1`) | `0` |
+| `AGENT_CONSTRAINED_TOOLS` | attach GBNF `<tool_call>` grammar (`1` on, `0` off; auto-on for localhost `llama-server`) | auto |
 | `RUN_DPO` | run Stage-2 turn-level DPO after SFT in Phase 8 (`1`) | `0` |
 | `BLEND_LIVE_RATIO` | target live/teacher share in `trajectories_to_mlx.py` | `0.25` |
 | `MIN_NEW` | min approved trajectories before a Phase 8 retrain | `1` |

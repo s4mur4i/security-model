@@ -1,0 +1,10 @@
+# Zero-torch lightweight runtime (agent loop, TUI, FastAPI, FTS5-only RAG, tests)
+# Use on macOS with MAC_RAG_MODE=fts when serving a pre-built GGUF via llama-server
+# or Ollama and using data/processed/rag/fts.sqlite without ChromaDB dense vectors.
+
+fastapi
+uvicorn
+pydantic
+textual                # 70/30 split-pane terminal UI (built on Rich)
+requests
+pytest

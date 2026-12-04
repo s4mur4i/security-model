@@ -2,19 +2,20 @@
 """Cross-platform LLM inference backend for agent/loop.py and eval/run_eval.py.
 
 Backends (auto-detected via agent.platform_env.detect_inference_backend(), or
-override with AGENT_BACKEND=mlx|transformers|ollama|openai_compat):
+override with AGENT_BACKEND=openai_compat|ollama|transformers|mlx):
 
-  * mlx           : macOS Apple Silicon (default on Mac, exact existing behavior).
-                    Model: mlx-community/Hermes-3-Llama-3.1-8B-4bit + MLX LoRA.
+  * openai_compat : Default on macOS (run-only) for local `llama-server` GGUF
+                    serving with GBNF constrained tool decoding, and also works
+                    with vLLM, LM Studio, OpenAI, OpenRouter, or Gemini OpenAI API
+                    via OPENAI_BASE_URL / base_url + OPENAI_API_KEY / api_key_env.
+  * ollama        : Local Ollama HTTP API (OLLAMA_HOST, default
+                    http://127.0.0.1:11434) using raw ChatML prompt completion.
   * transformers  : Windows / Linux CUDA (or CPU). Loads NousResearch/Hermes-3-
                     Llama-3.1-8B (or AGENT_MODEL), uses 4-bit bitsandbytes if
                     available on CUDA else bf16/fp16, and attaches a PEFT LoRA
                     adapter when present.
-  * ollama        : Local Ollama HTTP API (OLLAMA_HOST, default
-                    http://127.0.0.1:11434) using raw ChatML prompt completion.
-  * openai_compat : Any OpenAI-compatible HTTP endpoint (vLLM, LM Studio,
-                    llama.cpp server, OpenAI, OpenRouter, Gemini OpenAI API)
-                    via OPENAI_BASE_URL / base_url + OPENAI_API_KEY / api_key_env.
+  * mlx           : Legacy macOS Apple Silicon opt-in (only when `mlx_lm` is
+                    explicitly installed). No GBNF grammar support.
 """
 import concurrent.futures
 import json
@@ -32,7 +33,26 @@ DEFAULT_HF_MODEL = os.environ.get("AGENT_HF_MODEL", "NousResearch/Hermes-3-Llama
 DEFAULT_OLLAMA_MODEL = os.environ.get(
     "AGENT_OLLAMA_MODEL", "hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF"
 )
-DEFAULT_OPENAI_MODEL = os.environ.get("AGENT_OPENAI_MODEL", "gpt-4o-mini")
+DEFAULT_OPENAI_MODEL = os.environ.get("AGENT_OPENAI_MODEL", "")
+DEFAULT_LOCAL_LLAMA_URL = "http://127.0.0.1:8081/v1"
+
+
+def _is_local_url(url: str) -> bool:
+    low = (url or "").lower()
+    return any(h in low for h in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]", "host.docker.internal"))
+
+
+def _resolve_openai_base_url(base_url: str | None = None, api_key_env: str = "OPENAI_API_KEY") -> str:
+    """Resolve OpenAI-compatible base URL: explicit arg -> OPENAI_BASE_URL ->
+    cloud OpenAI if an API key is present, otherwise local llama-server."""
+    if base_url:
+        return base_url.rstrip("/")
+    env_url = os.environ.get("OPENAI_BASE_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    if os.environ.get(api_key_env, "").strip():
+        return "https://api.openai.com/v1"
+    return DEFAULT_LOCAL_LLAMA_URL
 
 STOP_MARKERS = ("</tool_call>", "<|im_end|>", "<|im_start|>")
 _CHATML_TURN_RE = re.compile(r"<\|im_start\|>(system|user|assistant|tool)\n(.*?)<\|im_end\|>", re.DOTALL)
@@ -92,7 +112,10 @@ def default_model_name(backend: str | None = None) -> str:
     if b == "ollama":
         return DEFAULT_OLLAMA_MODEL
     if b == "openai_compat":
-        return DEFAULT_OPENAI_MODEL
+        if DEFAULT_OPENAI_MODEL:
+            return DEFAULT_OPENAI_MODEL
+        base = _resolve_openai_base_url()
+        return "pentest-agent" if _is_local_url(base) else "gpt-4o-mini"
     return DEFAULT_HF_MODEL
 
 
@@ -132,19 +155,25 @@ def build_tool_call_gbnf() -> str:
 
 def wait_for_server(base_url: str, timeout: float = 120.0, interval: float = 2.0) -> bool:
     """Poll an OpenAI-compatible server (llama-server / vLLM) until it answers
-    `/health` or `/models`. Returns True when ready, False on timeout. Used to
-    gate benchmarks on a freshly-started `llama-server` instance."""
-    import time
-
-    base = (base_url or os.environ.get("OPENAI_BASE_URL", "http://127.0.0.1:8081/v1")).rstrip("/")
+    `/health` (server root) or `/v1/models`. Returns True when ready, False on timeout."""
+    base = _resolve_openai_base_url(base_url)
+    root = base[:-3] if base.endswith("/v1") else base
+    endpoints = [f"{root}/health", f"{base}/models"]
+    if root != base:
+        endpoints.append(f"{base}/health")
     deadline = time.time() + timeout
     last_err = None
     while time.time() < deadline:
-        for ep in ("/health", "/models"):
+        for url in endpoints:
             try:
-                with urllib.request.urlopen(f"{base}{ep}", timeout=3) as resp:
-                    if resp.status < 500:  # any HTTP answer means the server is up
+                with urllib.request.urlopen(url, timeout=3) as resp:
+                    if resp.status < 500:
                         return True
+            except urllib.error.HTTPError as exc:
+                # 404 on /v1/health is normal for llama-server; try next endpoint
+                last_err = exc
+                if exc.code in (401, 403):
+                    return True
             except Exception as exc:  # noqa: BLE001
                 last_err = exc
         time.sleep(interval)
@@ -279,7 +308,7 @@ class LLMBackend:
         raise last_err
 
     def _gen_openai_compat(self, prompt: str, max_tokens: int, temp: float) -> str:
-        base = (self.base_url or os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")).rstrip("/")
+        base = _resolve_openai_base_url(self.base_url, self.api_key_env)
         api_key = os.environ.get(self.api_key_env, "").strip()
         headers = {"Content-Type": "application/json"}
         if api_key:
@@ -291,7 +320,12 @@ class LLMBackend:
             "max_tokens": max_tokens,
             "stop": ["<|im_end|>", "<|im_start|>"],
         }
-        if os.environ.get("AGENT_CONSTRAINED_TOOLS", "0") == "1":
+        constrained_env = os.environ.get("AGENT_CONSTRAINED_TOOLS", "").strip().lower()
+        use_gbnf = (
+            constrained_env == "1"
+            or (constrained_env == "" and _is_local_url(base))
+        )
+        if use_gbnf:
             # Supported natively by llama.cpp server (`llama-server`); enables
             # logit-level schema-valid <tool_call> JSON with optional thought text.
             payload["grammar"] = build_tool_call_gbnf()

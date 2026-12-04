@@ -1,0 +1,10 @@
+# macOS / lightweight run-only environment (GGUF via llama-server or Ollama + hybrid RAG)
+# Default for macOS run-only installs: supports both FTS5 and ChromaDB dense retrieval
+# (sentence-transformers pulls CPU/MPS torch + transformers for query embedding).
+# For a zero-torch FTS5-only install, use requirements-runtime-lite.txt (MAC_RAG_MODE=fts).
+
+-r requirements-runtime-lite.txt
+
+# Hybrid RAG (ChromaDB + dense query embeddings)
+chromadb
+sentence-transformers

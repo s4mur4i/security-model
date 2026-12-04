@@ -3,17 +3,23 @@
 # Turns VERIFIED engagement outcomes into a retrained adapter — but only
 # promotes it if an eval gate shows it did not regress. Steps:
 #   1. build_feedback_dataset.py : approved trajectories + base -> mlx_feedback/
-#   2. mlx_lm.lora               : retrain a new adapter on that dataset
+#   2. train_lora.py             : retrain a new adapter on CUDA (PEFT/QLoRA)
 #   3. eval gate                 : planning eval, current vs new
 #   4. promote (write CURRENT)   : only if new >= current on both metrics
 # Set MIN_NEW to require more approved trajectories before retraining.
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if is_mac && [ "${ALLOW_MAC_TRAINING:-0}" != "1" ]; then
+    err "Phase 8 (feedback retraining) is disabled on macOS (run-only mode)."
+    info "Sync feedback/runs/ + feedback/decisions.jsonl to your Windows/Linux CUDA box, retrain there, and ship the new GGUF back."
+    info "Developer override: ALLOW_MAC_TRAINING=1 make phase8"
+    exit 2
+fi
 require_venv
 phase_banner "Phase 8 — Self-Improving Loop"
 
 CKPT="$REPO_ROOT/training/checkpoints"
 CURRENT="$(tr -d '[:space:]' < "$CKPT/CURRENT" 2>/dev/null || true)"
-[ -n "$CURRENT" ] || CURRENT="pentest-lora-v4"
+[ -n "$CURRENT" ] || CURRENT="pentest-lora-v10"
 MIN_NEW="${MIN_NEW:-1}"
 
 info "Building retraining dataset from approved outcomes..."

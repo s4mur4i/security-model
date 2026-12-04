@@ -4,6 +4,12 @@
 # joined with the enriched CVE store, then prints the MLX training command.
 # Trajectory generation is idempotent (FORCE=1 to rebuild).
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+if is_mac && [ "${ALLOW_MAC_TRAINING:-0}" != "1" ]; then
+    err "Phase 3 (training & dataset build) is disabled on macOS (run-only mode)."
+    info "Train and export a GGUF on your Windows/Linux CUDA box, then copy model-*.gguf to macOS."
+    info "Developer override: ALLOW_MAC_TRAINING=1 make phase3"
+    exit 2
+fi
 require_venv
 phase_banner "Phase 3 — Fine-Tuning"
 
@@ -40,13 +46,16 @@ cat <<EOF
         $TRAJ_DIR/live.jsonl --run --limit 20
     # then re-run this phase to fold them into the MLX dataset (FORCE=1)
 
-  Next — LoRA fine-tune (auto-detects MLX on Apple Silicon or PEFT/CUDA on Windows/Linux):
+  Next — LoRA fine-tune (Windows / Linux CUDA):
     $PY -I training/scripts/train_lora.py \\
         --data $MLX_DATA \\
-        --iters 400 --batch-size 1 --num-layers 8 \\
-        --max-seq-length 2560 \\
-        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v4
-    # (on Mac Apple Silicon this delegates directly to: $PY -m mlx_lm lora ...)
+        --iters 400 --batch-size 1 --max-seq-length 2560 \\
+        --adapter-path $REPO_ROOT/training/checkpoints/pentest-lora-v11
+
+  Then export a portable GGUF for macOS / Windows / Linux (q8_0, q5_k_m, or q4_k_m):
+    $PY -I training/scripts/merge_and_export.py \\
+        --adapter $REPO_ROOT/training/checkpoints/pentest-lora-v11 \\
+        --out $REPO_ROOT/training/checkpoints/merged-v11 --quant q5_k_m --gguf
 EOF
 
 phase_banner "Phase 3 complete (trajectory + MLX dataset built)"

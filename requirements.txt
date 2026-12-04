@@ -1,27 +1,14 @@
-# Core inference + RAG + agent (macOS compatible)
+# Full workstation stack (Windows / Linux data build, RAG indexing, HF inference)
+# For macOS run-only deployment, see requirements-runtime.txt (or requirements-runtime-lite.txt).
+
+-r requirements-runtime.txt
+
+# Local HuggingFace / PyTorch model loading & dataset processing
 torch
 transformers>=4.37.0
 accelerate
 datasets
-tokenizers
 
-# RAG
-chromadb
-sentence-transformers
-
-# Agent / API / TUI
-langchain
-langchain-community
-fastapi
-uvicorn
-pydantic
-textual                # 70/30 split-pane terminal UI (built on Rich)
-
-# Data processing
-requests
-beautifulsoup4
-pyyaml                 # nuclei template parsing (Phase 2)
-pypdf                  # NIST SP 800-115 PDF text extraction (Phase 2)
-
-# Testing
-pytest
+# Data processing (Phase 1.5 - Phase 4)
+pyyaml                 # nuclei template parsing / enrichment
+pypdf                  # NIST SP 800-115 PDF text extraction

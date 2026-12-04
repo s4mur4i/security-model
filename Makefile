@@ -21,7 +21,7 @@ $(STATE)/phase1.done:  $(S)/phase1_data.sh      $(STATE)/phase0.done ; $(RUN)
 $(STATE)/phase1_5.done: $(S)/phase1_5_enrich.sh $(STATE)/phase1.done ; $(RUN)
 $(STATE)/phase2.done:  $(S)/phase2_process.sh   $(STATE)/phase1_5.done ; $(RUN)
 $(STATE)/phase3.done:  $(S)/phase3_train.sh     $(STATE)/phase1_5.done ; $(RUN)
-$(STATE)/phase4.done:  $(S)/phase4_rag.sh       $(STATE)/phase3.done ; $(RUN)
+$(STATE)/phase4.done:  $(S)/phase4_rag.sh       $(STATE)/phase1_5.done ; $(RUN)
 $(STATE)/phase5.done:  $(S)/phase5_agent.sh     $(STATE)/phase4.done ; $(RUN)
 $(STATE)/phase6.done:  $(S)/phase6_pipeline.sh  $(STATE)/phase5.done ; $(RUN)
 $(STATE)/phase7.done:  $(S)/phase7_verify.sh    $(STATE)/phase6.done ; $(RUN)
@@ -47,6 +47,25 @@ all: $(STATE)/phase9.done ## Full build (phase0 -> 1 -> 1.5 -> 3 -> 4 -> 5 -> 6 
 	@SERVE_CHECK_ONLY=1 bash $(S)/phase10_serve.sh
 
 env: phase0 ## Alias for phase0 (environment setup)
+
+mac-setup: phase0 ## macOS lightweight run-only setup (llama-server + runtime venv + Docker check)
+	@$(MAKE) --no-print-directory doctor
+
+doctor: ## Check runtime readiness (backend, llama-server/Ollama, GGUF model, RAG snapshot, Docker)
+	@$(PY) -I scripts/setup_env.py --check-only
+
+serve-gguf: ## Serve a pre-built GGUF via llama-server on :8081 (override: make serve-gguf GGUF=/path/to/model.gguf)
+	@GGUF_FILE="$(or $(GGUF),$(AGENT_GGUF_PATH))"; \
+	if [ -z "$$GGUF_FILE" ]; then \
+	  GGUF_FILE=$$(find training/checkpoints -maxdepth 3 -name 'model-*.gguf' 2>/dev/null | sort -r | head -1); \
+	fi; \
+	if [ -z "$$GGUF_FILE" ] || [ ! -f "$$GGUF_FILE" ]; then \
+	  echo "No GGUF model found. Pass GGUF=/path/to/model.gguf or copy model-*.gguf into training/checkpoints/."; \
+	  exit 1; \
+	fi; \
+	command -v llama-server >/dev/null 2>&1 || { echo "llama-server not found (install: brew install llama.cpp)"; exit 1; }; \
+	echo "Serving $$GGUF_FILE on http://127.0.0.1:8081/v1 (GBNF grammar enabled automatically by agent)..."; \
+	exec llama-server -m "$$GGUF_FILE" -ngl 99 --host 127.0.0.1 --port 8081 -c "$${LLAMA_CTX:-8192}"
 
 chat: ## Interactive agent TUI (ask questions in the terminal). Args: make chat ARGS="--target 10.10.14.7"
 	@$(PY) -I agent/chat.py $(ARGS)
@@ -79,5 +98,5 @@ help: ## Show this help
 	@echo "Phases: phase0 .. phase10 (run individually or chained via dependencies)."
 	@$(MAKE) --no-print-directory list
 
-.PHONY: all env help list clean-state chat pipeline enrich phase1.5 phase0 phase1 phase2 phase3 phase4 phase5 \
+.PHONY: all env mac-setup doctor serve-gguf help list clean-state chat pipeline enrich phase1.5 phase0 phase1 phase2 phase3 phase4 phase5 \
         phase6 phase7 phase8 phase9 phase10

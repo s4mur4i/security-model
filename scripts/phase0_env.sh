@@ -2,83 +2,127 @@
 # Phase 0 — Environment Setup
 # Idempotent: safe to re-run. Does NOT activate the venv (a child process
 # can't change the parent shell). Use `source setup.sh` for auto-activation.
+#
+# Platform roles:
+#   * macOS         : lightweight RUN-ONLY environment (pre-built GGUF via
+#                     `llama-server` or Ollama + Docker tools + RAG snapshot).
+#                     Set MAC_RAG_MODE=fts for zero-torch FTS5-only mode.
+#                     Set MAC_FULL_DEV=1 only if you intentionally want build/HF deps.
+#   * Windows/Linux : full workstation stack (data build, CUDA QLoRA training,
+#                     GGUF merge/export, RAG indexing, agent runtime).
 
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
-phase_banner "Phase 0 — Environment Setup"
+if is_mac && [ "${MAC_FULL_DEV:-0}" != "1" ]; then
+    MAC_RUN_ONLY=1
+    phase_banner "Phase 0 — macOS Run-Only Environment Setup"
+else
+    MAC_RUN_ONLY=0
+    phase_banner "Phase 0 — Environment Setup"
+fi
 
-# --- Ollama model ----------------------------------------------------------
-OLLAMA_MODEL="hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF"
-if command -v ollama &>/dev/null; then
-    if ollama list 2>/dev/null | grep -q "Hermes-3-Llama-3.1-8B-GGUF"; then
-        log "Ollama model present ($OLLAMA_MODEL)"
+# --- Local GGUF runtime (llama-server / Ollama) ----------------------------
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    if command -v llama-server &>/dev/null; then
+        log "llama-server present ($(command -v llama-server))"
+    elif [ "${INSTALL_TOOLS:-1}" = "1" ] && command -v brew &>/dev/null; then
+        info "Installing llama.cpp (provides Metal-accelerated llama-server + llama-quantize)..."
+        brew install llama.cpp || warn "brew install llama.cpp failed (install manually or use Ollama)"
     else
-        info "Pulling model via Ollama ($OLLAMA_MODEL)..."
+        warn "llama-server not installed — install with: brew install llama.cpp"
+    fi
+    if command -v ollama &>/dev/null; then
+        log "Ollama present ($(command -v ollama)) — available as alternative GGUF runner."
+    fi
+    if [ "${AGENT_PULL_BASE_OLLAMA:-0}" = "1" ] && command -v ollama &>/dev/null; then
+        OLLAMA_MODEL="hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF"
+        info "AGENT_PULL_BASE_OLLAMA=1 — pulling base model ($OLLAMA_MODEL)..."
         ollama pull "$OLLAMA_MODEL"
     fi
 else
-    warn "Ollama not installed — skipping model pull (install: brew install ollama)"
+    OLLAMA_MODEL="hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF"
+    if command -v ollama &>/dev/null; then
+        if ollama list 2>/dev/null | grep -q "Hermes-3-Llama-3.1-8B-GGUF"; then
+            log "Ollama model present ($OLLAMA_MODEL)"
+        elif [ "${AGENT_PULL_BASE_OLLAMA:-0}" = "1" ]; then
+            info "Pulling model via Ollama ($OLLAMA_MODEL)..."
+            ollama pull "$OLLAMA_MODEL"
+        else
+            log "Ollama present (set AGENT_PULL_BASE_OLLAMA=1 to pull un-tuned base GGUF)"
+        fi
+    else
+        warn "Ollama not installed — optional (or serve fine-tuned GGUF via llama-server)"
+    fi
 fi
 
 # --- Python venv -----------------------------------------------------------
 ensure_venv
 
-# --- PyTorch (platform-specific, must precede transformers/peft) ------------
-if "$PY" -c "import torch" &>/dev/null; then
-    log "PyTorch already installed ($("$PY" -c 'import torch; print(torch.__version__)'))"
+# --- Python dependencies ---------------------------------------------------
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    if [ "${MAC_RAG_MODE:-hybrid}" = "fts" ]; then
+        info "Installing zero-torch macOS runtime (FTS5-only RAG: requirements-runtime-lite.txt)..."
+        pip_install -r "$REPO_ROOT/requirements-runtime-lite.txt"
+    else
+        info "Installing macOS run-only runtime (hybrid Chroma+FTS5 RAG: requirements-runtime.txt)..."
+        pip_install -r "$REPO_ROOT/requirements-runtime.txt"
+    fi
+    log "macOS run-only Python environment ready (skipped MLX/PEFT training stack & llama.cpp source build)."
 else
-    info "Installing PyTorch ($OS/$ARCH)..."
-    if is_mac; then
-        is_arm && info "Apple Silicon — MPS backend will be used."
-        pip_install torch torchvision torchaudio || \
-        pip_install --pre torch torchvision torchaudio \
-            --index-url https://download.pytorch.org/whl/nightly/cpu
-    elif is_linux || is_windows; then
-        if command -v nvidia-smi &>/dev/null; then
-            info "NVIDIA GPU detected — installing CUDA PyTorch (cu124)..."
-            pip_install torch torchvision torchaudio \
-                --index-url https://download.pytorch.org/whl/cu124 || \
-            pip_install torch torchvision torchaudio \
-                --index-url https://download.pytorch.org/whl/cu121
-        else
-            info "No NVIDIA GPU detected — installing CPU PyTorch..."
-            pip_install torch torchvision torchaudio
+    # PyTorch (CUDA or CPU; must precede transformers/peft)
+    if "$PY" -c "import torch" &>/dev/null; then
+        log "PyTorch already installed ($("$PY" -c 'import torch; print(torch.__version__)'))"
+    else
+        info "Installing PyTorch ($OS/$ARCH)..."
+        if is_mac; then
+            is_arm && info "Apple Silicon — MPS backend will be used."
+            pip_install torch || \
+            pip_install --pre torch --index-url https://download.pytorch.org/whl/nightly/cpu
+        elif is_linux || is_windows; then
+            if command -v nvidia-smi &>/dev/null; then
+                info "NVIDIA GPU detected — installing CUDA PyTorch (cu124)..."
+                pip_install torch --index-url https://download.pytorch.org/whl/cu124 || \
+                pip_install torch --index-url https://download.pytorch.org/whl/cu121
+            else
+                info "No NVIDIA GPU detected — installing CPU PyTorch..."
+                pip_install torch
+            fi
         fi
     fi
-fi
 
-# --- Core requirements -----------------------------------------------------
-if [ -f "$REPO_ROOT/requirements.txt" ]; then
-    info "Installing core requirements..."
-    pip_install -r "$REPO_ROOT/requirements.txt"
-else
-    warn "No requirements.txt — skipping."
-fi
-
-# --- Platform training stack ----------------------------------------------
-if is_mac && is_arm; then
-    info "Installing MLX for Apple Silicon training..."
-    pip_install mlx mlx-lm
-    log "MLX available: $PY -m mlx_lm lora --help"
-elif is_linux; then
-    info "Linux — installing CUDA training stack..."
-    [ -f "$REPO_ROOT/requirements-training.txt" ] && pip_install -r "$REPO_ROOT/requirements-training.txt"
-elif is_windows; then
-    info "Windows — installing PEFT/TRL training stack..."
-    pip_install "peft>=0.14.0" "trl>=0.8.0"
-    if command -v nvidia-smi &>/dev/null; then
-        pip_install "bitsandbytes>=0.43.0" || warn "bitsandbytes optional install skipped (bf16/fp16 still supported)"
+    # Core requirements
+    if [ -f "$REPO_ROOT/requirements.txt" ]; then
+        info "Installing full workstation requirements..."
+        pip_install -r "$REPO_ROOT/requirements.txt"
+    else
+        warn "No requirements.txt — skipping."
     fi
-else
-    warn "macOS Intel — CPU only, no training stack. Use cloud GPU for fine-tuning."
+
+    # Platform training stack
+    if is_linux; then
+        info "Linux — installing CUDA training stack..."
+        [ -f "$REPO_ROOT/requirements-training.txt" ] && pip_install -r "$REPO_ROOT/requirements-training.txt"
+    elif is_windows; then
+        info "Windows — installing PEFT/TRL training stack..."
+        pip_install "peft>=0.14.0" "trl>=0.8.0"
+        if command -v nvidia-smi &>/dev/null; then
+            pip_install "bitsandbytes>=0.43.0" || warn "bitsandbytes optional install skipped (bf16/fp16 still supported)"
+        fi
+    elif is_mac && is_arm && [ "${ALLOW_MAC_TRAINING:-0}" = "1" ]; then
+        info "ALLOW_MAC_TRAINING=1 — installing legacy MLX packages..."
+        pip_install mlx mlx-lm
+    else
+        info "Skipping local training stack on $OS/$ARCH."
+    fi
 fi
 
-# --- llama.cpp (vendored, for GGUF export / Ollama) ------------------------
+# --- llama.cpp (vendored on build boxes only, for GGUF export) -------------
 # Cloned into tools/llama.cpp/ (gitignored). merge_and_export.py auto-discovers
-# convert_hf_to_gguf.py here without LLAMA_CPP_DIR set. Idempotent: pulls if
-# present. Set AGENT_SKIP_LLAMACPP=1 to skip (offline / no GGUF export needed).
+# convert_hf_to_gguf.py here. Skipped on macOS run-only (Mac uses brew llama-server).
 LLAMACPP_DIR="$REPO_ROOT/tools/llama.cpp"
-if [ "${AGENT_SKIP_LLAMACPP:-0}" = "1" ]; then
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    info "macOS run-only — skipping tools/llama.cpp source vendor (export GGUFs on CUDA box)."
+elif [ "${AGENT_SKIP_LLAMACPP:-0}" = "1" ]; then
     info "AGENT_SKIP_LLAMACPP=1 — skipping llama.cpp vendor."
 elif [ -f "$LLAMACPP_DIR/convert_hf_to_gguf.py" ]; then
     log "llama.cpp present ($LLAMACPP_DIR)"
@@ -102,11 +146,12 @@ fi
 # The toolchain set is many GB total — skip it on a slow link and Phase 5 will
 # pull each on first use.
 pull_agent_images() {
-    local imgs img inc="True"
-    [ "${AGENT_SKIP_TOOLCHAIN_PULL:-0}" = "1" ] && inc="False"
+    local imgs img inc="True" default_skip="0"
+    [ "$MAC_RUN_ONLY" = "1" ] && default_skip="1"
+    [ "${AGENT_SKIP_TOOLCHAIN_PULL:-$default_skip}" = "1" ] && inc="False"
     imgs=$("$PY" -I -c "import sys; sys.path.insert(0,'$REPO_ROOT/agent'); import runner; print('\n'.join(runner.prepull_images(include_toolchain=$inc)))" 2>/dev/null)
     [ -z "$imgs" ] && { warn "could not read runner image list — skipping pre-pull"; return; }
-    [ "$inc" = "False" ] && info "AGENT_SKIP_TOOLCHAIN_PULL=1 — pulling core images only."
+    [ "$inc" = "False" ] && info "Pulling core tool images only (set AGENT_SKIP_TOOLCHAIN_PULL=0 for full extended toolchain)."
     while IFS= read -r img; do
         [ -z "$img" ] && continue
         if docker image inspect "$img" &>/dev/null; then
@@ -169,18 +214,60 @@ brew_install_missing() {
     done
 }
 phase_banner "Security Tools"
-if [ "${INSTALL_TOOLS:-1}" = "1" ] && ! is_windows; then
-    brew_install_missing "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"
-fi
-missing=0
-for entry in "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"; do
-    IFS='|' read -r tool flag hint <<< "$entry"
-    check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
-done
-if is_windows; then
-    [ "$missing" -gt 0 ] && warn "$missing tool(s) missing natively on Windows (install via scoop/choco/go, or run containerized via Docker Desktop)." || log "All security tools present."
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    # Run-only Mac: only check/install core recon binaries (other tools run in Docker).
+    MAC_CORE_TOOLS=(
+        "nmap|--version|brew install nmap"
+        "nuclei|-version|brew install nuclei"
+        "httpx|-version|brew install httpx"
+        "ffuf|-V|brew install ffuf"
+        "nikto|--version|brew install nikto"
+    )
+    if [ "${INSTALL_TOOLS:-1}" = "1" ]; then
+        brew_install_missing "${MAC_CORE_TOOLS[@]}"
+    fi
+    missing=0
+    for entry in "${MAC_CORE_TOOLS[@]}"; do
+        IFS='|' read -r tool flag hint <<< "$entry"
+        check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
+    done
+    [ "$missing" -gt 0 ] && warn "$missing core tool(s) missing natively (Docker fallback still works)." || log "All core macOS runtime tools present."
 else
-    [ "$missing" -gt 0 ] && warn "$missing tool(s) still missing (see hints above; need brew or manual install)." || log "All security tools present."
+    if [ "${INSTALL_TOOLS:-1}" = "1" ] && ! is_windows; then
+        brew_install_missing "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"
+    fi
+    missing=0
+    for entry in "${SECURITY_TOOLS[@]}" "${EXTENDED_TOOLS[@]}"; do
+        IFS='|' read -r tool flag hint <<< "$entry"
+        check_tool "$tool" "$flag" "$hint" || missing=$((missing + 1))
+    done
+    if is_windows; then
+        [ "$missing" -gt 0 ] && warn "$missing tool(s) missing natively on Windows (install via scoop/choco/go, or run containerized via Docker Desktop)." || log "All security tools present."
+    else
+        [ "$missing" -gt 0 ] && warn "$missing tool(s) still missing (see hints above; need brew or manual install)." || log "All security tools present."
+    fi
+fi
+
+# --- Pre-built runtime artifacts check (macOS run-only) --------------------
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    phase_banner "Pre-Built Runtime Artifacts (Model GGUF & RAG Snapshot)"
+    FOUND_GGUF="${AGENT_GGUF_PATH:-}"
+    if [ -z "$FOUND_GGUF" ]; then
+        FOUND_GGUF="$(find "$REPO_ROOT/training/checkpoints" -maxdepth 3 -name 'model-*.gguf' 2>/dev/null | head -1)"
+    fi
+    if [ -n "$FOUND_GGUF" ] && [ -f "$FOUND_GGUF" ]; then
+        log "GGUF model found: $FOUND_GGUF"
+    else
+        warn "No pre-built GGUF model found under training/checkpoints/ (or \$AGENT_GGUF_PATH)."
+        info "Build on Windows/Linux CUDA via merge_and_export.py --gguf, then copy model-*.gguf here."
+    fi
+    if [ -d "$REPO_ROOT/data/processed/rag/chroma" ] && [ -f "$REPO_ROOT/data/processed/rag/fts.sqlite" ]; then
+        log "Hybrid RAG snapshot present (fts.sqlite + chroma/)."
+    elif [ -f "$REPO_ROOT/data/processed/rag/fts.sqlite" ]; then
+        log "FTS5 RAG database present (fts.sqlite; copy chroma/ too for hybrid semantic search)."
+    else
+        warn "No RAG snapshot found in data/processed/rag/ (copy fts.sqlite + chroma/ from the build box)."
+    fi
 fi
 
 # httpx collision guard — pip's httpx CLI shadows ProjectDiscovery httpx in venv.
@@ -203,4 +290,11 @@ fi
 
 phase_banner "Phase 0 complete"
 echo "Activate venv:  source .venv/bin/activate   (or: source setup.sh)"
-echo "Start Ollama:   ollama serve"
+if [ "$MAC_RUN_ONLY" = "1" ]; then
+    echo "Check status :  make doctor"
+    echo "Serve GGUF   :  make serve-gguf    (starts llama-server with GBNF grammar on :8081)"
+    echo "Run agent    :  make chat          (or: make pipeline ARGS='--target <IP> --url <URL>')"
+else
+    echo "Check status :  make doctor"
+    echo "Start Ollama :  ollama serve"
+fi

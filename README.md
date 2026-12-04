@@ -2,11 +2,11 @@
 
 Local security-focused LLM agent with recon, vuln detection, verification, and self-improvement loop.
 
-**Status — phases 0–10 + Verified Pentest Pipeline + 70/30 TUI implemented (macOS Apple Silicon + Windows/Linux CUDA auto-detect):**
+**Status — phases 0–10 + Verified Pentest Pipeline + 70/30 TUI implemented (Windows/Linux CUDA build+train → macOS/anywhere GGUF run-only):**
 environment + Docker image pre-pull (0), data collection (1), per-CVE enrichment (1.5),
 trajectory + dataset generation with `golden`/`safe`/`recover`/`benign` variants (2/3),
-cross-platform LoRA & DPO fine-tune (`mlx_lm` on Apple Silicon, PyTorch `peft`/`trl` on Windows/Linux CUDA + `merge_and_export.py`)
-producing `pentest-lora-v4` (3), Hybrid RAG with ChromaDB + weighted SQLite FTS5 dual-channel BM25 RRF + exact CVE-ID
+Windows/Linux CUDA QLoRA & DPO fine-tune (`peft`/`trl` + `merge_and_export.py` producing portable `q8_0`/`q5_k_m`/`q4_k_m` GGUFs; see [docs/CURRENT-STATE.md](docs/CURRENT-STATE.md) for current promoted adapter lineage) (3),
+Hybrid RAG with ChromaDB (`BAAI/bge-base-en-v1.5`) + weighted SQLite FTS5 dual-channel BM25 RRF + exact CVE-ID
 lookup + daily refresh script (4), autonomous agent runtime with scope/safety enforced in code +
 host-first tool execution with Docker fallback + stateful HTTP cookies + SecLists mount (5),
 **Verified Pentest Pipeline** (`agent/pipeline.py`: staged recon → grounded candidate extraction → Tier-1 curated detector / Tier-2 code-owned proof-shapes → 5-verdict report) +
@@ -14,10 +14,7 @@ host-first tool execution with Docker fallback + stateful HTTP cookies + SecList
 hardened Docker sandbox runner (6/7), human + OOB gated self-improving loop with negative restraint
 examples and benchmark-to-SFT/DPO export (8), multi-track eval harness (CVE + knowledge retrieval + planning) with history merging (9), FastAPI serving API with resident LLM cache (10), and an offline `pytest` security regression suite (`tests/`).
 
-> **Cross-platform auto-detection:** macOS Apple Silicon (`make phase0` / `source setup.sh`, MLX)
-> continues to work unchanged. On Windows PowerShell, run `.\setup.ps1` and
-> `python scripts/run_phase.py <phase>` — setup and runtime auto-detect OS, NVIDIA CUDA vs Apple
-> MPS vs CPU, and the matching inference/training backend (`agent/platform_env.py`).
+> **Cross-device workflow:** Train and export portable GGUFs on **Windows/Linux CUDA** (`.\setup.ps1` + `python scripts/run_phase.py <phase>`). **macOS is run-only** (`source setup.sh` / `make mac-setup` → `make serve-gguf` → `make chat`): it installs a lightweight runtime venv (`requirements-runtime.txt`, or zero-torch `MAC_RAG_MODE=fts`) and serves pre-built GGUFs via Metal-accelerated `llama-server` with automatic GBNF constrained tool calling. See [docs/CURRENT-STATE.md](docs/CURRENT-STATE.md) for authoritative live status.
 
 ---
 
@@ -25,9 +22,9 @@ examples and benchmark-to-SFT/DPO export (8), multi-track eval harness (CVE + kn
 
 Most instruct/chat models have RLHF safety training baked in. For security work you want either a **base model** (no RLHF = no guardrails) or a community uncensored variant.
 
-> **Mac-only build.** Sizes below are annotated for Apple Silicon unified memory. Prefer `mlx-community/*` quants (4-bit) — native MLX, fast on M-series. Verify exact repo names on Hugging Face before pulling; the uncensored scene moves fast.
+> **Cross-device deployment.** Fine-tune via QLoRA on a Windows/Linux CUDA GPU (24 GB RTX 4090), merge & export a portable GGUF (`q8_0`, `q5_k_m`, or `q4_k_m`), and run identically anywhere via `llama-server` (CUDA on PC, Metal on Mac) with GBNF constrained tool calling.
 >
-> Two ways to lose guardrails: **abliterated** (refusal direction surgically removed = no guardrails, no fine-tune needed) or **steerable** (follows your system prompt, including removing restrictions you don't set). Both work for security work.
+> We prefer **steerable, non-abliterated** open-weight models (`NousResearch/Hermes-3-Llama-3.1-8B` currently; `NousResearch/Hermes-4-14B` planned upgrade) that follow authorized-testing system prompts cleanly without refusal collapse.
 
 ### Models with minimal/no guardrails (current gen)
 
@@ -188,38 +185,16 @@ source setup.sh      # shortcut: run Phase 0 AND activate the venv in your shell
 
 - **Shared helpers** live in `scripts/lib.sh` (logging, venv detect, `check_tool`, state markers) — phases source it, no duplication.
 - **Progress** is tracked by marker files in `.state/` (gitignored). A phase re-runs only when forced (`redo-`/`clean-state`) or its script changes.
-- **Ordering** is encoded as Make dependencies: `phase2` needs `phase1` needs `phase0`. Phases 0–5 are implemented; 6–10 are stubs (they exit non-zero so `make all` stops honestly rather than faking progress).
+- **Ordering** is encoded as Make dependencies: `phase1_5` needs `phase1` needs `phase0`; both `phase3` (training) and `phase4` (RAG) depend independently on `phase1_5`. All phases 0–10 are implemented (on macOS run-only, `phase3`/`phase8` fail fast and direct training to the CUDA box).
 
 ---
 
 ## Full Roadmap Checklist
 
 ### Phase 0 — Environment Setup
-- [x] Install Ollama for local model serving
-- [x] Pull base model: `ollama pull hf.co/NousResearch/Hermes-3-Llama-3.1-8B-GGUF` (default, already local; DeepHat-V1-7B + qwen3.5 also present as fallback/upgrade)
-- [x] Install Python 3.11+ venv (3.12.16)
-- [x] Install core deps: `pip install transformers datasets chromadb sentence-transformers langchain fastapi` (training libs peft/trl/axolotl are Linux/CUDA-only — out of scope for this Mac build; see Phase 3 MLX)
-- [x] Install security tools: nmap, nuclei, httpx, subfinder, dnsx, masscan, nikto (auto brew-installed by `make phase0`; `INSTALL_TOOLS=0` to skip)
-  - ⚠️ **httpx name collision:** pip's `httpx` (transitive dep of chromadb/langchain) installs a `.venv/bin/httpx` CLI that shadows the ProjectDiscovery `httpx` recon tool when the venv is active. The agent's tool executor MUST call the recon tool by absolute path (`/opt/homebrew/bin/httpx`), not bare `httpx`. Verify with `which -a httpx`.
-- [x] Set up Docker for sandboxed tool execution (daemon running); `make phase0`
-  pre-pulls the agent's runner images (metasploit, sqlmap, alpine — names from
-  `agent/runner.py`) so Phase 5 never blocks on a download. `AGENT_SKIP_IMAGE_PULL=1` to skip
-- [x] Extended Mac tools auto-installed by `make phase0` (sqlmap, ffuf, gobuster, amass, feroxbuster, rustscan) — brew-installs any missing (idempotent; `INSTALL_TOOLS=0` to skip). Their docs feed Phase 1
-- [x] Full offensive toolchain — **19 verified Docker images** pre-pulled by `make phase0`
-  (registry in `agent/runner.py` `TOOL_IMAGES`; set `AGENT_SKIP_TOOLCHAIN_PULL=1` to skip the
-  multi-GB set). Covers recon (masscan, theHarvester, dnstwist), web (whatweb, nikto), AD/exploit
-  (impacket, netexec, hydra), cloud/SAST (trivy, prowler, checkov, syft, grype, semgrep, gitleaks,
-  trufflehog), OSINT (phoneinfoga, sherlock), yara. Driven headless via `runner.run_in_container`.
-  Excluded by design: GUI (Maltego/BloodHound), interactive RE (Ghidra/radare2/IDA/Frida/angr),
-  GPU (hashcat), interactive forensics (Volatility/binwalk), routersploit (no stable image).
-  *(Wiring each as a first-class agent tool — schema + dispatch branch — is follow-up.)*
-- [x] Verify GPU access: MPS True (torch 2.14.1)
-  ```bash
-  # macOS Apple Silicon (MPS)
-  python -c "import torch; print('MPS:', torch.backends.mps.is_available())"
-  # Linux CUDA
-  python -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.version.cuda)"
-  ```
+- **macOS (run-only):** `source setup.sh` or `make mac-setup` creates `.venv` with `requirements-runtime.txt` (or zero-torch `MAC_RAG_MODE=fts` → `requirements-runtime-lite.txt`), installs/checks `llama-server` (`brew install llama.cpp`), checks Docker + core recon tools, and verifies copied GGUF + RAG snapshot (`make doctor`). Skips MLX/PyTorch training deps and `tools/llama.cpp/` source vendoring.
+- **Windows / Linux CUDA (build + train):** `.\setup.ps1` (Windows) or `make phase0` (Linux) creates `.venv` with `requirements.txt` + CUDA `torch` + `requirements-training.txt` (`peft`/`trl`/`bitsandbytes`), vendors `tools/llama.cpp/` for GGUF conversion, and pre-pulls Docker tool images (`AGENT_SKIP_IMAGE_PULL=1` or `AGENT_SKIP_TOOLCHAIN_PULL=1` to skip).
+- **httpx name collision (handled automatically):** `agent/platform_env.py:which_outside_venv` resolves ProjectDiscovery's `httpx` outside `.venv` automatically so pip's `httpx` shim never shadows recon `httpx`.
 
 ---
 
@@ -389,27 +364,20 @@ corpus belongs in **RAG**, not weights. If you do render a flat set, rebalance w
 - [ ] *(alt path, Linux/CUDA only — not used on this Mac build)* axolotl QLoRA config +
   `merge-lora`; kept in the skeleton below for a cloud-GPU move
 
-**macOS Apple Silicon (M1/M2/M3/M4) — MLX is the primary path for this build.**
-`make phase3` builds the trajectories and renders them to the MLX dataset
-(`training/scripts/trajectories_to_mlx.py` → `data/processed/mlx/{train,valid}.jsonl`,
-Hermes-3 ChatML `text` format). Then LoRA-tune the pre-quantized 4-bit model:
-```bash
-# LoRA fine-tune on Mac (no CUDA needed) — 4-bit model, ~4.5GB download
-python -m mlx_lm.lora \
-  --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \
-  --train \
-  --data data/processed/mlx \
-  --iters 400 \
-  --batch-size 1 \
-  --num-layers 8 \
-  --save-every 100 \
-  --adapter-path training/checkpoints/pentest-lora
+**Windows / Linux CUDA (RTX 4090) is the canonical training & GGUF-export path.**
+macOS is run-only: train on CUDA with `training/scripts/train_lora.py`, merge & export a portable GGUF (`q8_0`, `q5_k_m`, or `q4_k_m`) via `training/scripts/merge_and_export.py --gguf`, copy the GGUF + RAG snapshot to macOS, and serve via `make serve-gguf` (`llama-server` with GBNF grammar). See [docs/CURRENT-STATE.md](docs/CURRENT-STATE.md) for exact commands and the current promoted adapter lineage.
 
-# Inference with adapter
-python -m mlx_lm.generate \
-  --model mlx-community/Hermes-3-Llama-3.1-8B-4bit \
-  --adapter-path training/checkpoints/pentest-lora \
-  --prompt "Pentest http://10.10.14.7:8080 running struts2."
+```powershell
+# 1. QLoRA SFT on Windows/Linux CUDA (gradient checkpointing auto-enabled on CUDA)
+.venv\Scripts\python.exe -I training/scripts/train_lora.py `
+  --data data/processed/mlx `
+  --adapter-path training/checkpoints/pentest-lora-v11 `
+  --iters 400 --batch-size 1 --max-seq-length 2560
+
+# 2. Merge & export portable GGUF for macOS / Windows / Linux
+.venv\Scripts\python.exe -I training/scripts/merge_and_export.py `
+  --adapter training/checkpoints/pentest-lora-v11 `
+  --out training/checkpoints/merged-v11 --quant q5_k_m --gguf
 ```
 
 **axolotl config skeleton — Linux/CUDA only, out of scope for the Mac build.** Keep for later if you move to a cloud GPU (RunPod/Lambda); on Mac use the MLX path above.
@@ -764,23 +732,16 @@ Automated by `scripts/phase10_serve.sh` (`make phase10` / `python scripts/run_ph
 ## Key Dependencies
 
 ```bash
-# AI/ML (Mac core)
-pip install transformers datasets accelerate
-pip install chromadb sentence-transformers langchain openai
-pip install mlx mlx-lm                      # Apple Silicon training/inference
+# macOS run-only (default hybrid RAG: ChromaDB + FTS5)
+pip install -r requirements-runtime.txt
+brew install llama.cpp nmap nuclei httpx ffuf nikto
 
-# Training (Linux/CUDA only — cloud GPU, not Mac)
-# pip install peft trl axolotl bitsandbytes
+# macOS ultra-light zero-torch run-only (FTS5-only RAG)
+pip install -r requirements-runtime-lite.txt
 
-# Agent/API
-pip install fastapi uvicorn pydantic docker requests
-
-# Data processing
-pip install unstructured pypdf beautifulsoup4 scrapy
-
-# Security tools (system)
-brew install nmap masscan httpx nuclei subfinder dnsx nikto
-# or: go install github.com/projectdiscovery/...
+# Windows / Linux CUDA workstation (data build + RAG indexing + QLoRA training + GGUF export)
+pip install -r requirements.txt
+pip install -r requirements-training.txt    # peft, trl, bitsandbytes
 ```
 
 ### Recommended toolchain (by category)

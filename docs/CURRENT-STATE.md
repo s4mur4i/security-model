@@ -53,22 +53,30 @@ currently **under-performs base** on detection (0% vs 14%) and trips `loop_stall
 4-bit-LoRA weakness**, not a remaining bug: without a grammar the model free-forms
 and stalls.
 
-### Cross-device conclusion: build on Windows, run the GGUF anywhere
+### Cross-device architecture: train on Windows/Linux CUDA, run-only on macOS
 
-- The MLX-specific failures (NaN collapse, tag-less/flat calls, `loop_stall`) are
-  **artifacts of the MLX no-grammar path**, not of the adapters. The Windows PEFT
-  adapters were already benchmarked and promoted on the `llama-server` grammar path
-  with real detection.
-- **GGUF is portable.** A GGUF merged on Windows (`merge_and_export.py`,
-  PEFT-native) runs identically on Mac/Linux via `llama-server` (llama.cpp selects
-  CUDA/Metal/CPU at load). The training device does not affect the GGUF.
-- **Recommended setup:** train + `merge_and_export --gguf` on the Windows/CUDA box;
-  ship the single merged GGUF to the Mac and serve with `llama-server` +
-  `AGENT_BACKEND=openai_compat AGENT_CONSTRAINED_TOOLS=1`. Keep Mac MLX as a quick
-  local smoke-test only (works now via the parser fix, but no grammar → weak).
-- The only device-independent factor is the detection ceiling; improving it
-  (training data, DPO, more iters — now safe with the NaN guard + lr control)
-  improves every device at once.
+- **macOS is now a lightweight run-only platform.** Setup (`source setup.sh` /
+  `make mac-setup` / `scripts/phase0_env.sh`) installs only the runtime Python
+  environment (`requirements-runtime.txt`, or zero-torch `requirements-runtime-lite.txt`
+  with `MAC_RAG_MODE=fts`), installs/checks `llama-server` (`brew install llama.cpp`),
+  and skips MLX training, PyTorch build deps, and vendoring `tools/llama.cpp/`.
+- **Training guardrails:** `phase3_train.sh`, `phase8_feedback.sh`, and
+  `train_lora.py` fail fast on macOS (override: `ALLOW_MAC_TRAINING=1`) so
+  training always happens on the canonical Windows/Linux CUDA box.
+- **GGUF is portable.** Train + `merge_and_export.py --gguf` on Windows/Linux CUDA
+  (supports direct `q8_0`/`f16`/`bf16` and 2-step K-quants `q4_k_m`/`q5_k_m`/`q6_k`
+  via `llama-quantize`), copy the single `model-*.gguf` + RAG snapshot
+  (`data/processed/rag/`) to macOS, and run:
+  ```bash
+  make mac-setup      # one-time lightweight setup + readiness check
+  make serve-gguf     # serves GGUF via llama-server on :8081 (GBNF grammar auto-on)
+  make chat           # or: make pipeline ARGS="--target <IP> --url <URL>"
+  ```
+- **Caveat on prior live benchmarks:** Valid Windows live benchmarks on disk
+  (`20261202-*`) ran via Ollama without GBNF; `v9` and `v10` passed the planning
+  eval gate but have not yet completed a clean live Docker benchmark (`20261204-000930`
+  hit `45/45 infra_error`). Live `llama-server` GBNF benchmarks are queued after
+  fixing RAG/runtime/oracle issues.
 
 ## Deployed model
 
@@ -107,7 +115,9 @@ and stalls.
   (`AGENT_NO_GRAD_CHECKPOINT=1` to opt out).
 - **DPO threshold aligned**: `MIN_DPO_PAIRS` (default 50) is now consistent across
   `train_lora.py`, `run_phase.py`, `phase8_feedback.sh`.
-- **GGUF quant list** updated to the vendored llama.cpp (k-quants removed).
+- **GGUF K-quants restored**: `merge_and_export.py` supports both direct
+  `convert_hf_to_gguf.py` quants (`q8_0`, `f16`, `bf16`, `f32`, `tq1_0`, `tq2_0`)
+  and 2-step K-quants (`q4_k_m`, `q5_k_m`, `q6_k`, `q4_0`) via `llama-quantize`.
 - **VWAD track** completed (`catalog.load_vwad_suites`, suites JSON, fetcher,
   trajectory render, test).
 
@@ -133,17 +143,17 @@ cd <repo>
 - Teacher models for DPO pairs: `ollama:qwen3:14b` (needs `ollama pull qwen3:14b`)
   or `openai:gpt-4o-mini` (needs `OPENAI_API_KEY`).
 
-### Train a new SFT adapter
+### Train a new SFT adapter (Windows / Linux CUDA only)
 
 ```powershell
 # 1. regenerate + render (data/ and checkpoints/ are gitignored)
-$env:FORCE="1"; $env:BENIGN_RATIO="0.20"
+$env:FORCE="1"; $env:VARIANTS="1"; $env:BENIGN_RATIO="0.20"
 .venv\Scripts\python.exe -I training/scripts/gen_trajectories.py        . data/processed/trajectories/synthetic.jsonl
 .venv\Scripts\python.exe -I training/scripts/gen_webapp_trajectories.py . data/processed/trajectories/webapp_synthetic.jsonl
 .venv\Scripts\python.exe -I training/scripts/gen_vwad_trajectories.py   . data/processed/trajectories/vwad_synthetic.jsonl
 .venv\Scripts\python.exe -I training/scripts/trajectories_to_mlx.py     data/processed/trajectories data/processed/mlx
 
-# 2. SFT (auto-detects CUDA/MLX; gradient checkpointing auto-on for CUDA)
+# 2. SFT (Windows/Linux CUDA; gradient checkpointing auto-on for CUDA)
 .venv\Scripts\python.exe -I training/scripts/train_lora.py --data data/processed/mlx `
   --adapter-path training/checkpoints/pentest-lora-v11 --iters 400 --batch-size 1 --max-seq-length 2560
 
@@ -164,16 +174,20 @@ $env:FORCE="1"; $env:BENIGN_RATIO="0.20"
 Current pair count on disk: **7** (needs ~50). Generate more with a live
 teacher-vs-student benchmark (see above).
 
-### Export a shareable GGUF
+### Export a shareable GGUF (Windows / Linux CUDA)
 
 ```powershell
+# Direct 8-bit GGUF (~8.5 GB for 8B) — only needs convert_hf_to_gguf.py:
 .venv\Scripts\python.exe -I training/scripts/merge_and_export.py `
   --adapter training/checkpoints/pentest-lora-v10 --out training/checkpoints/merged-v10 --quant q8_0 --gguf
-# produces merged-v10/model-q8_0.gguf (~8.5 GB) + Modelfile
+
+# Compact K-quant GGUF (~4.9 GB Q4_K_M / ~5.7 GB Q5_K_M for 8B; ~9.5 GB for 14B)
+# Uses 2-step convert_hf_to_gguf.py (f16) -> llama-quantize (install: winget install ggml.llamacpp):
+.venv\Scripts\python.exe -I training/scripts/merge_and_export.py `
+  --adapter training/checkpoints/pentest-lora-v10 --out training/checkpoints/merged-v10 --quant q5_k_m --gguf
 ```
 
-Note: `q4_k_m` is **not** supported by the vendored llama.cpp (k-quants removed);
-choices are `q8_0`, `f16`, `bf16`, `f32`, `tq1_0`, `tq2_0`, `auto`.
+Supported `--quant` values: direct (`q8_0`, `f16`, `bf16`, `f32`, `tq1_0`, `tq2_0`, `auto`) and 2-step `llama-quantize` (`q4_k_m`, `q5_k_m`, `q6_k`, `q4_0`).
 
 ### Tests
 
