@@ -322,6 +322,22 @@ def main():
     else:
         base_valid = []
 
+    # Match base_train's schema ({"messages": ...} vs {"text": ...}) so feedback
+    # rows never create mixed-schema JSONL datasets.
+    use_messages = bool(base_train and isinstance(base_train[0].get("messages"), list))
+    if use_messages:
+        import re as _re
+        _turn_re = _re.compile(r"<\|im_start\|>(system|user|assistant|tool)\n(.*?)<\|im_end\|>", _re.DOTALL)
+
+        def _to_msgs(rec: dict) -> dict:
+            if isinstance(rec.get("messages"), list):
+                return rec
+            msgs = [{"role": r, "content": b} for r, b in _turn_re.findall(rec.get("text") or "")]
+            return {"messages": msgs} if msgs else rec
+
+        positives = [_to_msgs(r) for r in positives]
+        negatives = [_to_msgs(r) for r in negatives]
+
     # up-weight positives & include negatives, capped vs base to avoid model collapse
     cap = int(len(base_train) * MAX_FEEDBACK_FRAC)
     fb = (positives * UPWEIGHT + negatives * min(UPWEIGHT, 2))[:cap]

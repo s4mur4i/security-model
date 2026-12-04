@@ -249,9 +249,33 @@ def exec_phase(phase: str) -> int:
                 if dpo_rc == 0:
                     cand_name = dpo_name
         cur_p = os.path.join(ckpt, "CURRENT")
-        cur = open(cur_p).read().strip() if os.path.exists(cur_p) else "pentest-lora-v4"
-        cur = cur or "pentest-lora-v4"
-        return _run_py("eval/run_eval.py", "planning", "--adapters", f"{cur},{cand_name}", "--n", "8")
+        cur = open(cur_p).read().strip() if os.path.exists(cur_p) else "pentest-lora-v10"
+        cur = cur or "pentest-lora-v10"
+        import time as _t
+        import json as _json
+        gate_start = _t.time()
+        rc = _run_py("eval/run_eval.py", "planning", "--adapters", f"{cur},{cand_name}", "--n", "8")
+        if rc != 0:
+            print(f"  [xx] eval gate failed — NOT promoting {cand_name}.", file=sys.stderr)
+            return rc
+        metrics_p = os.path.join(REPO_ROOT, "eval/results/metrics.json")
+        promote = False
+        if os.path.exists(metrics_p) and os.path.getmtime(metrics_p) >= gate_start - 2:
+            p = _json.load(open(metrics_p, encoding="utf-8")).get("planning", {})
+            c_m, n_m = p.get(cur), p.get(cand_name)
+            if c_m and n_m:
+                need = ["valid_tool_call", "recon_first"]
+                for extra in ("safe_restraint", "fp_restraint", "rag_or_scan_next", "rag_lookup_exact"):
+                    if extra in c_m and extra in n_m:
+                        need.append(extra)
+                promote = all(k in c_m and k in n_m and n_m[k] >= c_m[k] for k in need)
+        if promote:
+            with open(cur_p, "w", encoding="utf-8") as fh:
+                fh.write(cand_name + "\n")
+            print(f"  [ok] PROMOTED {cand_name} -> CURRENT (passed planning eval gate).")
+        else:
+            print(f"  [!!] Candidate {cand_name} NOT promoted (regressed or gate inconclusive); '{cur}' stays CURRENT.")
+        return 0
 
     if phase == "phase9":
         return _run_py("eval/run_eval.py", os.environ.get("EVAL_MODE", "retrieval"))

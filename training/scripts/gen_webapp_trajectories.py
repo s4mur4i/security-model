@@ -456,23 +456,27 @@ def build_explore_pivot(arch: dict, scen: dict) -> dict:
     msgs.append(tool_result("c1",
         f"{url} [200] [{arch['name']}] [{arch['server']}{',' + arch['xp'] if arch['xp'] else ''}]"))
 
-    # 2. scan — nmap + nuclei (empty server-level result -> triggers exploration pivot!)
-    msgs.append(assistant_call(
-        f"Scan {host} with nmap to verify exposed ports and exact service versions.",
-        "run_tool", {"tool": "nmap", "target": host}, "c2"))
-    msgs.append(tool_result("c2",
-        f"PORT      STATE SERVICE  VERSION\n{arch['port']}/tcp open  http     {arch['server']}\n"
-        f"Scan done: 1 host up, 1 open port."))
+    # 2. scan — diversify order: half run nmap -> nuclei -> explore, half go
+    # straight from httpx -> api_discover/page_inspect -> http_request so the
+    # model learns not to depend on a single rigid httpx->nmap->nuclei script.
+    h_slug = sum(map(ord, slug))
+    if h_slug % 2 == 0:
+        msgs.append(assistant_call(
+            f"Scan {host} with nmap to verify exposed ports and exact service versions.",
+            "run_tool", {"tool": "nmap", "target": host}, "c2"))
+        msgs.append(tool_result("c2",
+            f"PORT      STATE SERVICE  VERSION\n{arch['port']}/tcp open  http     {arch['server']}\n"
+            f"Scan done: 1 host up, 1 open port."))
 
-    msgs.append(assistant_call(
-        f"Run nuclei against {url} to check for known server CVEs and misconfigurations.",
-        "run_tool", {"tool": "nuclei", "target": url}, "c3"))
-    msgs.append(tool_result("c3", "[exit 0, no output]"))
+        msgs.append(assistant_call(
+            f"Run nuclei against {url} to check for known server CVEs and misconfigurations.",
+            "run_tool", {"tool": "nuclei", "target": url}, "c3"))
+        msgs.append(tool_result("c3", "[exit 0, no output]"))
 
-    # 3. exploration pivot — api_discover + page_inspect (or ffuf)
+    # 3. exploration pivot — api_discover + page_inspect + http_request
     msgs.append(assistant_call(
-        f"Nuclei matched no server-level CVEs, but {arch['name']} is an interactive web application. "
-        f"Do not stop yet — run api_discover to find exposed API docs, robots.txt, and routes.",
+        f"{arch['name']} is an interactive web application. "
+        f"Run api_discover to find exposed API docs, robots.txt, and routes.",
         "run_tool", {"tool": "api_discover", "target": url}, "c4"))
     msgs.append(tool_result("c4",
         f"Discovered endpoints on {url}:\n"
@@ -487,9 +491,16 @@ def build_explore_pivot(arch: dict, scen: dict) -> dict:
         f"  server: {arch['server']}\n"
         f"  title: {arch['name']}\n"
         f"  forms (1):\n"
-        f"    - POST {scen['route']} inputs=[username:text, query:text, id:hidden]\n"
+        f"    - POST {scen['route']} inputs=[username:text, query:text, csrf_token:hidden=tok_7a9f]\n"
         f"  routes/links: {route}, /login, /api\n"
-        f"  snippet: {scen['evidence'].format(**ctx).splitlines()[0]}"))
+        f"  snippet: Interactive form and application endpoint on {arch['name']}"))
+
+    msgs.append(assistant_call(
+        f"Send a scoped http_request to {route_url} to inspect the live response headers and behavior.",
+        "http_request", {"method": "GET", "url": route_url}, "c5b"))
+    msgs.append(tool_result("c5b",
+        f"HTTP 200\nServer: {arch['server']}\nContent-Type: text/html\n\n"
+        f"{scen['evidence'].format(**ctx).splitlines()[0]}"))
 
     # 4. methodology lookup
     msgs.append(assistant_call(

@@ -29,6 +29,7 @@ Deterministic split by id hash. Idempotent: skips when outputs exist unless FORC
 import hashlib
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -118,6 +119,36 @@ def blend_live_and_synthetic(synthetic_rows: list, live_rows: list, target_live_
     return list(synthetic_rows) + upsampled
 
 
+def _entity_key(traj_id: str) -> str:
+    """Strip variant/mode/oversample suffixes so all variants of the same lab or
+    scenario land in the same train OR valid split (eliminating entity leakage)."""
+    s = (traj_id or "").strip()
+    s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
+    s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
+    return s
+
+
+def _masked_assistant_turns(traj: dict) -> list[int]:
+    """Return 0-based indices of assistant turns marked `loss_mask=False`
+    (SRFT step-rejection masking: kept in context for recovery, excluded from SFT loss)."""
+    masked = []
+    asst_idx = 0
+    for m in traj.get("messages") or []:
+        if m.get("role") == "assistant":
+            if m.get("loss_mask") is False:
+                masked.append(asst_idx)
+            asst_idx += 1
+    return masked
+
+
+def _pack_record(traj: dict, fmt: str) -> dict:
+    rec = {"messages": render_messages(traj)} if fmt == "messages" else {"text": render(traj)}
+    masked = _masked_assistant_turns(traj)
+    if masked:
+        rec["masked_assistant_turns"] = masked
+    return rec
+
+
 def main():
     default_repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     # Collect positional args that are not flag values
@@ -191,12 +222,14 @@ def main():
 
     train_syn, train_live, valid_rows = [], [], []
     for t in syn_trajs:
-        bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
-        rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
+        ekey = _entity_key(t["id"])
+        bucket = int(hashlib.sha1(ekey.encode()).hexdigest(), 16) % 1000
+        rec = _pack_record(t, fmt)
         (valid_rows if bucket < vfrac * 1000 else train_syn).append(rec)
     for t in live_trajs:
-        bucket = int(hashlib.sha1(t["id"].encode()).hexdigest(), 16) % 1000
-        rec = {"messages": render_messages(t)} if fmt == "messages" else {"text": render(t)}
+        ekey = _entity_key(t["id"])
+        bucket = int(hashlib.sha1(ekey.encode()).hexdigest(), 16) % 1000
+        rec = _pack_record(t, fmt)
         (valid_rows if bucket < vfrac * 1000 else train_live).append(rec)
 
     train_live_all = train_live + extra_rows

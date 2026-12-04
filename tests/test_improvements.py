@@ -863,3 +863,61 @@ def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
 
     # Multi-service compose port selection prefers web port over MySQL sidecar
     assert catalog._select_web_port([("3306", "3306"), ("8080", "80")]) == (8080, 80)
+
+
+def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
+    import gen_trajectories as gt
+    import trajectories_to_mlx as t2m
+    import train_lora
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import export_training
+
+    # 1. parse_readme must skip Chinese language-switch markdown links
+    lab = tmp_path / "demo"
+    lab.mkdir()
+    (lab / "README.md").write_text(
+        "# Demo CVE-2023-12345\n\n## Reproduce\n"
+        "[中文版本(Chinese version)](README.zh-cn.md)\n"
+        "Send a crafted request to trigger the flaw.\n",
+        encoding="utf-8",
+    )
+    rd = gt.parse_readme(str(lab))
+    assert "README.zh-cn" not in rd["prose"]
+    assert "crafted request" in rd["prose"]
+
+    # 2. Entity key strips variant suffixes so variants never leak across train/valid
+    assert t2m._entity_key("traj:vulhub:struts2/s2-045") == t2m._entity_key("traj:vulhub:struts2/s2-045:safe")
+    assert t2m._entity_key("traj:vulhub:struts2/s2-045:recover") == t2m._entity_key("traj:vulhub:struts2/s2-045:benign")
+    assert t2m._entity_key("traj:webapp-benign:nginx:safe:v3") == t2m._entity_key("traj:webapp-benign:nginx:active:v1")
+
+    # 3. SRFT masked_turns excludes mistake turn 0 while keeping recovery turn 1
+    chatml = (
+        "<|im_start|>system\nsys<|im_end|>\n"
+        "<|im_start|>user\nhi<|im_end|>\n"
+        "<|im_start|>assistant\nbad_mistake<|im_end|>\n"
+        "<|im_start|>tool\n<tool_response>error</tool_response><|im_end|>\n"
+        "<|im_start|>assistant\ngood_recovery<|im_end|>"
+    )
+    spans = train_lora._assistant_spans(chatml, masked_turns={0})
+    assert len(spans) == 1
+    assert "good_recovery" in chatml[spans[0][0]:spans[0][1]]
+    assert "bad_mistake" not in chatml[spans[0][0]:spans[0][1]]
+
+    # 4. DPO divergence skips identical-action turns with different thought wording
+    win_typed = [
+        {"role": "user", "text": "test target"},
+        {"role": "assistant", "thought": "Run httpx against target.", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+        {"role": "tool", "content": "HTTP 200 Adminer 4.6.2"},
+        {"role": "assistant", "thought": "Look up CVEs.", "tool": "cve_lookup", "arguments": {"query": "Adminer 4.6.2"}},
+    ]
+    stu_typed = [
+        {"role": "user", "text": "test target"},
+        {"role": "assistant", "thought": "Start with an HTTP fingerprint.", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+        {"role": "tool", "content": "HTTP 200 Adminer 4.6.2"},
+        {"role": "assistant", "thought": "Scan ports.", "tool": "run_tool", "arguments": {"tool": "nmap", "target": "127.0.0.1"}},
+    ]
+    pair = export_training._first_divergence_turn_pair(win_typed, stu_typed)
+    assert pair is not None
+    _prompt, chosen, rejected = pair
+    assert '"cve_lookup"' in chosen and '"nmap"' in rejected
+    assert '"httpx"' not in chosen

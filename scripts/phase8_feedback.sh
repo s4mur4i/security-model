@@ -91,7 +91,7 @@ c, n = p.get(cur), p.get(new)
 if not c or not n:                                   # either adapter missing → don't promote
     print("keep"); sys.exit(0)
 need = ["valid_tool_call", "recon_first"]
-for extra in ("safe_restraint", "fp_restraint", "rag_or_scan_next"):
+for extra in ("safe_restraint", "fp_restraint", "rag_or_scan_next", "rag_lookup_exact"):
     if extra in c and extra in n:
         need.append(extra)
 if any(k not in c or k not in n for k in need):

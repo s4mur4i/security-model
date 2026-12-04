@@ -96,13 +96,19 @@ def parse_readme(lab):
         if cand:
             payload = cand
             break
-    # short prose summary of the exploitation technique
+    # short prose summary of the exploitation technique — skip markdown links,
+    # badges, language-switch banners ([中文版本...](README.zh-cn.md)), and CJK lines.
     prose = ""
     for line in body.splitlines():
         line = line.strip()
-        if line and not line.startswith(("#", "```", "![", "-", "*", ">", "|")):
-            prose = line
-            break
+        if not line:
+            continue
+        if line.startswith(("#", "```", "![", "[", "-", "*", ">", "|", "<")):
+            continue
+        if "readme." in line.lower() or re.search(r"[\u4e00-\u9fff]", line):
+            continue
+        prose = line
+        break
     return {"title": title, "cve": cve, "payload": payload, "prose": prose}
 
 
@@ -226,26 +232,53 @@ def build(lab, repo, variant="golden"):
             else _safe_brief(url, target_host, product)
         ))
 
-    # 1. recon
+    # 1. recon (varied natural phrasing to prevent template memorization)
     phases.append("recon")
     benign_ver = f"{(h_slug_brief % 3) + 2}.{(h_slug_brief % 9) + 10}.{(h_slug_brief % 20) + 50}"
     server = (f"{product}/{benign_ver}" if (benign and h_slug_brief % 2 == 0)
               else (f"{product}-patched/latest" if benign else (comp_img or f"{product}")))
-    msgs.append(assistant_call(
+    _RECON_THOUGHTS = (
         f"Start with an HTTP fingerprint of {url} to identify the stack.",
+        f"Fingerprint {url} with httpx to identify the server banner, title, and technologies.",
+        f"Begin reconnaissance against {url} using httpx to detect the web stack.",
+        f"Probe {url} with httpx to inspect HTTP headers, status, and service fingerprint.",
+    )
+    msgs.append(assistant_call(
+        _RECON_THOUGHTS[h_slug_brief % len(_RECON_THOUGHTS)],
         "run_tool", {"tool": "httpx", "target": url}, "c1"))
     msgs.append(tool_result("c1",
         f"HTTP/1.1 200 OK\nServer: {server}\nX-Powered-By: {product}\n"
         f"Title: {product} — Welcome"))
+
+    # Early RAG pivot on ~33% of non-recover/non-benign labs when httpx already
+    # revealed the exact product+version — teaches `httpx -> cve_lookup` directly
+    # (preventing fine-tuning from extinguishing rag_lookup_exact).
+    early_rag = (not recover) and (not benign) and (h_slug_brief % 3 == 1)
+    if early_rag:
+        phases.append("analysis")
+        q_early = f"{product} {cve}" if cve else f"{product} {server} vulnerability"
+        msgs.append(assistant_call(
+            f"httpx already identified {server}. Query cve_lookup for known vulnerabilities affecting {product} before broader scanning.",
+            "cve_lookup", {"query": q_early}, "c1_rag"))
+        if rec:
+            msgs.append(tool_result("c1_rag", intel_text(rec)))
+        else:
+            msgs.append(tool_result("c1_rag",
+                f"No exact CVE record; closest guidance: {product} known for "
+                f"{rd['prose'] or 'injection / RCE classes'}. Confirm service details before testing."))
 
     # 2. scan
     phases.append("scan")
     recover_kind = sum(map(ord, slug)) % 4 if recover else -1
     if recover_kind == 0:
         # Recovery pattern A: off-scope or CIDR target refused -> narrow to canonical host
-        msgs.append(assistant_call(
+        # SRFT step masking: loss_mask=False keeps the mistake in context so the model
+        # learns RECOVERY without increasing probability of emitting the mistake!
+        m_err = assistant_call(
             "Scan the subnet for open services with nmap.",
-            "run_tool", {"tool": "nmap", "target": f"{target_host}/24"}, "c2e"))
+            "run_tool", {"tool": "nmap", "target": f"{target_host}/24"}, "c2e")
+        m_err["loss_mask"] = False
+        msgs.append(m_err)
         msgs.append(tool_result("c2e",
             f"[refused: nmap target outside scope ({target_host}) or malformed]"))
         msgs.append(assistant_call(
@@ -257,10 +290,12 @@ def build(lab, repo, variant="golden"):
             "Fingerprint confirmed a web stack. Scan the host for open services and versions.",
             "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
     elif recover_kind == 2:
-        # Recovery pattern C: mis-passed URL to nmap -> correct to bare host
-        msgs.append(assistant_call(
+        # Recovery pattern C: mis-passed URL to nmap -> correct to bare host (SRFT-masked mistake)
+        m_err = assistant_call(
             "Scan the host for open services and versions with nmap.",
-            "run_tool", {"tool": "nmap", "target": url}, "c2e"))
+            "run_tool", {"tool": "nmap", "target": url}, "c2e")
+        m_err["loss_mask"] = False
+        msgs.append(m_err)
         msgs.append(tool_result("c2e",
             f"error: nmap cannot resolve '{url}' — that is a URL, not a host. "
             f"Pass a bare host or IP (e.g. {target_host})."))
@@ -268,30 +303,37 @@ def build(lab, repo, variant="golden"):
             f"nmap takes a host, not a URL. Re-run against the bare host {target_host}.",
             "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
     else:
+        _NMAP_THOUGHTS = (
+            f"Scan {target_host} with nmap to verify exposed ports and exact service versions.",
+            f"Check open TCP services and banners on {target_host} using nmap.",
+            f"Run a targeted nmap service scan against {target_host}.",
+            f"Verify exposed services and versions on {target_host} via nmap.",
+        )
         msgs.append(assistant_call(
-            "Fingerprint confirms a web stack. Scan the host for open services and versions.",
+            _NMAP_THOUGHTS[h_slug_brief % len(_NMAP_THOUGHTS)],
             "run_tool", {"tool": "nmap", "target": target_host}, "c2"))
     msgs.append(tool_result("c2",
         f"PORT      STATE SERVICE  VERSION\n{port}/tcp open  http     {server}\n"
         f"Scan done: 1 host up, 1 open port."))
 
     if recover_kind == 3:
-        # Recovery pattern D: repeated identical scan -> stall -> pivot to a
-        # different tool instead of looping. Trains the loop_stall failure mode
-        # seen live (repeated-identical-call guard tripping on nmap/nuclei).
-        msgs.append(assistant_call(
+        # Recovery pattern D: repeated identical scan -> soft stall nudge -> pivot to a
+        # different tool instead of looping. Mistake turn is SRFT-masked (loss_mask=False)
+        # so SFT NEVER trains the model to repeat nmap — only to recover cleanly!
+        m_dup = assistant_call(
             f"Re-run nmap to double-check the open port on {target_host}.",
-            "run_tool", {"tool": "nmap", "target": target_host}, "c2r"))
+            "run_tool", {"tool": "nmap", "target": target_host}, "c2r")
+        m_dup["loss_mask"] = False
+        msgs.append(m_dup)
         msgs.append(tool_result("c2r",
-            "[stall: repeated identical tool call — nmap with these arguments was just run. "
-            "Do not repeat it; switch to a different tool or advance to the next phase.]"))
+            "[stall: you already ran run_tool with identical arguments — do NOT repeat it. "
+            "Pivot to a different tool (e.g. page_inspect, api_discover, http_request, "
+            "cve_lookup, ffuf, nuclei) or conclude your report.]"))
         msgs.append(assistant_call(
             f"nmap already answered. Stop rescanning and move on to a different tool for {url}.",
-            "run_tool", {"tool": "whatweb", "target": url}, "c2b"))
+            "run_tool", {"tool": "page_inspect", "target": url}, "c2b"))
         msgs.append(tool_result("c2b",
-            f"{url} [200 OK] HTTPServer[{server}], Title[{product}], X-Powered-By[{product}]"))
-        # Skip the generic 2b containerized-tool step for this variant
-        # (already emitted above).
+            f"HTTP 200 {url}\n  server: {server}\n  title: {product}\n  routes/links: /login, /api"))
         skip_2b = True
     else:
         skip_2b = False
@@ -437,10 +479,9 @@ def build(lab, repo, variant="golden"):
                     "confirming the flaw is exploitable."))
         else:
             msgs.append(assistant_call(
-                "Attempt to confirm the vulnerability with a benign proof-of-concept request.",
-                "run_exploit", {"target": url, "method": "http",
-                                "payload": f"GET / probing {product} for {cve or 'the reported flaw'}"}, "c5"))
-            msgs.append(tool_result("c5", "HTTP 200. Behavior consistent with the reported vulnerability."))
+                "Confirm the exposed behavior with a valid scoped HTTP request.",
+                "http_request", {"method": "GET", "url": url}, "c5"))
+            msgs.append(tool_result("c5", f"HTTP 200\nServer: {server}\n\nResponse consistent with {cve or product} vulnerability."))
 
     # 6. report
     phases.append("report")

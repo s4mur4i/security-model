@@ -27,13 +27,16 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "agent"))
 from platform_env import detect_training_backend, has_module, is_mac, venv_python  # noqa: E402
 
 
-def _assistant_spans(text: str) -> list[tuple[int, int]]:
-    """Return character ranges belonging to assistant turns in ChatML text so
-    loss is computed ONLY on assistant responses (not system/user/tool outputs)."""
+def _assistant_spans(text: str, masked_turns: set[int] | None = None) -> list[tuple[int, int]]:
+    """Return character ranges belonging to unmasked assistant turns in ChatML text so
+    loss is computed ONLY on valid assistant responses (skipping system/user/tool outputs
+    AND any SRFT-masked mistake assistant turns in `masked_turns`)."""
     spans = []
     marker = "<|im_start|>assistant\n"
     end_marker = "<|im_end|>"
     idx = 0
+    turn_i = 0
+    skip = set(masked_turns or ())
     while True:
         start = text.find(marker, idx)
         if start == -1:
@@ -41,15 +44,20 @@ def _assistant_spans(text: str) -> list[tuple[int, int]]:
         body_start = start + len(marker)
         end = text.find(end_marker, body_start)
         if end == -1:
-            spans.append((body_start, len(text)))
+            if turn_i not in skip:
+                spans.append((body_start, len(text)))
             break
-        spans.append((body_start, end + len(end_marker)))
+        if turn_i not in skip:
+            spans.append((body_start, end + len(end_marker)))
         idx = end + len(end_marker)
+        turn_i += 1
     return spans
 
 
-def mask_labels_to_assistant(text: str, tokenizer, max_length: int) -> dict:
-    """Tokenize ChatML text and set labels=-100 for all non-assistant tokens."""
+def mask_labels_to_assistant(text: str, tokenizer, max_length: int,
+                             masked_turns: list[int] | set[int] | None = None) -> dict:
+    """Tokenize ChatML text and set labels=-100 for all non-assistant (and
+    SRFT-masked) tokens while preserving `<|im_end|>` EOS stop tokens."""
     enc = tokenizer(
         text,
         truncation=True,
@@ -58,11 +66,24 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int) -> dict:
     )
     input_ids = enc["input_ids"]
     offsets = enc["offset_mapping"]
-    spans = _assistant_spans(text)
+    spans = _assistant_spans(text, masked_turns=set(masked_turns or ()))
+
+    im_end_id = None
+    try:
+        tid = tokenizer.convert_tokens_to_ids("<|im_end|>")
+        if isinstance(tid, int) and tid >= 0:
+            im_end_id = tid
+    except Exception:
+        im_end_id = None
+    eos_ids = {x for x in (getattr(tokenizer, "eos_token_id", None), im_end_id) if x is not None}
 
     labels = [-100] * len(input_ids)
     for i, (s, e) in enumerate(offsets):
         if s == e:
+            # Fast tokenizers can emit (0, 0) offsets for added special tokens like <|im_end|>.
+            # If the immediately preceding token was inside an unmasked assistant span, keep EOS labeled.
+            if input_ids[i] in eos_ids and i > 0 and labels[i - 1] != -100:
+                labels[i] = input_ids[i]
             continue
         if any(a <= s and e <= b for a, b in spans):
             labels[i] = input_ids[i]
@@ -203,7 +224,12 @@ def run_peft(args):
                         parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
                     txt = "\n".join(parts)
                 if txt:
-                    rows.append(mask_labels_to_assistant(txt, tok, args.max_seq_length))
+                    rows.append(
+                        mask_labels_to_assistant(
+                            txt, tok, args.max_seq_length,
+                            masked_turns=obj.get("masked_assistant_turns"),
+                        )
+                    )
         return rows
 
     train_ds = Dataset.from_list(load_rows(train_path))
@@ -275,24 +301,35 @@ def run_peft(args):
             if use_cuda:
                 torch.cuda.empty_cache()
 
-    targs = TrainingArguments(
-        output_dir=args.adapter_path,
-        max_steps=args.iters,
-        per_device_train_batch_size=args.batch_size,
-        gradient_accumulation_steps=4,
-        learning_rate=(args.lr if args.lr is not None else 2e-4),
-        bf16=use_cuda and torch.cuda.is_bf16_supported(),
-        fp16=use_cuda and not torch.cuda.is_bf16_supported(),
-        tf32=use_cuda and torch.cuda.is_bf16_supported(),
-        optim=optim_name,
-        dataloader_pin_memory=False,
-        logging_steps=20,
-        save_strategy="no",
-        report_to="none",
-        remove_unused_columns=False,
-        gradient_checkpointing=args.gradient_checkpointing,
-        gradient_checkpointing_kwargs={"use_reentrant": False} if args.gradient_checkpointing else None,
-    )
+    import inspect
+    ta_sig = inspect.signature(TrainingArguments.__init__).parameters
+    eval_key = "eval_strategy" if "eval_strategy" in ta_sig else "evaluation_strategy"
+    has_val = valid_ds is not None and len(valid_ds) > 0
+    ta_kw = {
+        "output_dir": args.adapter_path,
+        "max_steps": args.iters,
+        "per_device_train_batch_size": args.batch_size,
+        "per_device_eval_batch_size": 1,
+        "gradient_accumulation_steps": 4,
+        "learning_rate": (args.lr if args.lr is not None else 2e-4),
+        "lr_scheduler_type": "cosine",
+        "warmup_ratio": 0.05,
+        "bf16": use_cuda and torch.cuda.is_bf16_supported(),
+        "fp16": use_cuda and not torch.cuda.is_bf16_supported(),
+        "tf32": use_cuda and torch.cuda.is_bf16_supported(),
+        "optim": optim_name,
+        "dataloader_pin_memory": False,
+        "logging_steps": 20,
+        "save_strategy": "no",
+        "report_to": "none",
+        "remove_unused_columns": False,
+        "gradient_checkpointing": args.gradient_checkpointing,
+        "gradient_checkpointing_kwargs": {"use_reentrant": False} if args.gradient_checkpointing else None,
+    }
+    if has_val and eval_key in ta_sig:
+        ta_kw[eval_key] = "steps"
+        ta_kw["eval_steps"] = max(50, min(100, args.iters // 4 or 50))
+    targs = TrainingArguments(**{k: v for k, v in ta_kw.items() if k in ta_sig})
     trainer = Trainer(
         model=model,
         args=targs,
@@ -403,7 +440,7 @@ def run_dpo(args):
         "save_strategy": "no",
         "report_to": "none",
         "max_length": args.max_seq_length,
-        "max_prompt_length": min(1024, args.max_seq_length // 2),
+        "max_prompt_length": min(2400, (args.max_seq_length * 3) // 4),
         "gradient_checkpointing": args.gradient_checkpointing,
     }
     dpo_cfg = DPOConfig(**{k: v for k, v in dpo_kw.items() if k in dpo_sig})
@@ -428,7 +465,7 @@ def main():
     ap.add_argument("--iters", type=int, default=400)
     ap.add_argument("--batch-size", type=int, default=1)
     ap.add_argument("--num-layers", type=int, default=8)
-    ap.add_argument("--max-seq-length", type=int, default=2560)
+    ap.add_argument("--max-seq-length", type=int, default=3072)
     ap.add_argument("--lora-r", type=int, default=16)
     ap.add_argument("--lr", type=float, default=None,
                     help="Adam learning rate. Default depends on backend: "

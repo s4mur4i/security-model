@@ -71,13 +71,21 @@ def _load_traj(run_dir: str, rel_path: str) -> list[dict] | None:
         return None
 
 
+def _action_signature(r: dict) -> tuple:
+    """Canonical action key ignoring boilerplate thought rewording so DPO pairs
+    only capture real strategic divergences (different tool, arguments, or final answer)."""
+    if "tool" in r:
+        return ("tool", str(r.get("tool") or ""), json.dumps(r.get("arguments") or {}, sort_keys=True))
+    return ("text", " ".join(str(r.get("text") or "").split()).lower()[:200])
+
+
 def _first_divergence_turn_pair(win_typed: list[dict], stu_typed: list[dict]) -> tuple[str, str, str] | None:
     """Extract a TURN-LEVEL preference pair (shared_prefix_prompt, chosen_assistant_turn,
     rejected_assistant_turn) at the first assistant step where teacher and student
-    diverged. Avoids putting untrusted <tool_response> tokens into DPO chosen/rejected."""
+    diverged in ACTUAL ACTION (tool name / arguments / final answer), ignoring mere
+    thought-wording differences."""
     if not win_typed or not stu_typed:
         return None
-    # Find first assistant turn where tool/arguments/text differ
     w_asst = [i for i, r in enumerate(win_typed) if r.get("role") == "assistant"]
     s_asst = [i for i, r in enumerate(stu_typed) if r.get("role") == "assistant"]
     if not w_asst or not s_asst:
@@ -92,6 +100,8 @@ def _first_divergence_turn_pair(win_typed: list[dict], stu_typed: list[dict]) ->
         return t[idx + len(marker):] if idx != -1 else ""
 
     for wi, si in zip(w_asst, s_asst):
+        if _action_signature(win_typed[wi]) == _action_signature(stu_typed[si]):
+            continue
         wt = _fmt_turn(win_typed[wi])
         st = _fmt_turn(stu_typed[si])
         if wt and st and wt != st:
