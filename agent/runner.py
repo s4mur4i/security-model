@@ -362,10 +362,13 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
         mount = nuclei_templates_mount()
         if mount:
             extra += ["-v", mount]
-    return run_in_container(
+    out = run_in_container(
         image, rewritten, timeout=timeout, network=net, extra=extra or None,
         mount_seclists=(name == "ffuf"),
     )
+    if net == "bridge" and any(a != b for a, b in zip(argv_args, rewritten)):
+        out = out.replace("host.docker.internal", "127.0.0.1")
+    return out
 
 
 def run_tool(name, target, timeout=None, port=None):
@@ -383,10 +386,15 @@ def run_tool(name, target, timeout=None, port=None):
     if name == "masscan" and any(a == "host.docker.internal" for a in argv):
         p_spec = f"{port},80,443,8080,8443" if port else "80,443,8000,8080,8443,3000"
         return run_host_fallback("nmap", ["-Pn", "-T4", "-p", p_spec, target], timeout=timeout or spec["timeout"])
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else None
-    return run_in_container(spec["image"], argv, network=net, extra=extra,
-                            timeout=timeout or spec["timeout"], platform=spec.get("platform"),
-                            mount_seclists=bool(spec.get("mount_seclists")))
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else []
+    if name == "whatweb" and net == "bridge":
+        extra += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
+    out = run_in_container(spec["image"], argv, network=net, extra=extra or None,
+                           timeout=timeout or spec["timeout"], platform=spec.get("platform"),
+                           mount_seclists=bool(spec.get("mount_seclists")))
+    if spec["scoped"] and net == "bridge":
+        out = out.replace("host.docker.internal", "127.0.0.1")
+    return out
 
 
 # --------------------------------------------------------------------------

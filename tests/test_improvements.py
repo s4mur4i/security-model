@@ -921,3 +921,13 @@ def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
     _prompt, chosen, rejected = pair
     assert '"cve_lookup"' in chosen and '"nmap"' in rejected
     assert '"httpx"' not in chosen
+
+    # 5. Raw HTTP request parsing with headers + body must not crash on unpack
+    spec = dispatch._parse_raw_http_request(
+        "POST /login.php HTTP/1.1\nHost: example\nContent-Type: application/x-www-form-urlencoded\n\nuser=admin&pass=123",
+        "http://127.0.0.1:8080/",
+    )
+    assert spec is not None
+    assert spec["method"] == "POST"
+    assert spec["url"] == "http://127.0.0.1:8080/login.php"
+    assert spec["body"] == "user=admin&pass=123"

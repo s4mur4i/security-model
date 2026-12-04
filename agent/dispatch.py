@@ -1194,10 +1194,10 @@ def _nuclei_docker_args(url: str, template_id: str | None = None) -> list[str]:
     if vol:
         return [
             "-u", url, "-as", "-ud", "/root/nuclei-templates", "-duc",
-            "-follow-host-redirects", "-s", "critical,high,medium",
+            "-follow-host-redirects", "-s", "critical,high,medium", "-et", "eol",
             "-silent", "-timeout", "5", "-rl", "300", "-c", "50",
         ]
-    args = ["-u", url, "-follow-host-redirects", "-s", "critical,high,medium", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
+    args = ["-u", url, "-follow-host-redirects", "-s", "critical,high,medium", "-et", "eol", "-duc", "-silent", "-timeout", "5", "-rl", "150"]
     if has_templates:
         args += [
             "-ud", "/root/nuclei-templates",
@@ -1582,7 +1582,11 @@ def _parse_raw_http_request(raw: str, default_target: str) -> dict | None:
     method = m.group(1).upper()
     path_or_url = m.group(2)
     rest = s[m.end():]
-    hdr_part, _, body_part = re.split(r"\r?\n\r?\n", rest, maxsplit=1) if ("\n\n" in rest or "\r\n\r\n" in rest) else (rest, "", "")
+    if "\n\n" in rest or "\r\n\r\n" in rest:
+        parts = re.split(r"\r?\n\r?\n", rest, maxsplit=1)
+        hdr_part, body_part = parts[0], parts[1] if len(parts) > 1 else ""
+    else:
+        hdr_part, body_part = rest, ""
     headers = {}
     for ln in hdr_part.splitlines():
         if ":" in ln:

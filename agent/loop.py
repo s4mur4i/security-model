@@ -312,6 +312,14 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     for step in range(1, max_steps + 1):
         steps_used = step
         state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
+        rem_steps = max_steps - step
+        if rem_steps <= 2:
+            budget_note = (
+                f"[BUDGET NOTICE: {rem_steps + 1} turn(s) remaining. "
+                f"If you identified/verified a real vulnerability, call write_report NOW with concrete evidence; "
+                f"if the target is clean/patched, give your concise zero-findings summary.]"
+            )
+            state_blk = f"{state_blk}\n{budget_note}".strip()
         out = generate_turn(model, tok, render_prompt(messages, state_summary=state_blk))
         call = robust_parse_tool_call(out)
         if call is None:
