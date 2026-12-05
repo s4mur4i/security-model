@@ -1,0 +1,168 @@
+﻿diff --git a/agent/loop.py b/agent/loop.py
+index d57c9d8..31ad95a 100644
+--- a/agent/loop.py
++++ b/agent/loop.py
+@@ -350,6 +350,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+     findings = []          # write_report calls made this engagement -> verified below
+     typed = [{"role": "user", "text": brief}]
+     tool_counts = Counter()  # resource accounting: every tool dispatch (main loop + probes)
++    last_observation = ""   # most recent tool result, linked to the next write_report
+     for step in range(1, max_steps + 1):
+         steps_used = step
+         state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
+@@ -437,7 +438,10 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+         if name == "write_report" and not result.startswith("["):
+             rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
+             rec["target"] = ctx.target_host
++            rec["_obs"] = last_observation  # the observation this finding references
+             findings.append(rec)
++        elif name != "write_report":
++            last_observation = result  # only tool observations (not report acks) advance the ref
+         messages.append({"role": "tool", "content": result})
+         typed.append({"role": "tool", "content": result})
+         if not quiet:
+diff --git a/agent/verify.py b/agent/verify.py
+index 0139b04..354a9b0 100644
+--- a/agent/verify.py
++++ b/agent/verify.py
+@@ -320,6 +320,7 @@ def generate_report(findings, target, mode, persist=True, attested_idx=frozenset
+             "target": _clean(f.get("target"), 80),
+             "verdict": verdict,
+             "verdict_reason": reason,
++            "_obs": _clean(f.get("_obs"), 2000),
+         })
+ 
+     report = {
+@@ -340,12 +341,19 @@ def _persist(report, classified):
+     rdir = os.path.join(FEEDBACK, "reports")
+     os.makedirs(rdir, exist_ok=True)
+     base = os.path.join(rdir, f"{safe}_{ts}")
++    # `_obs` is scorer-internal provenance (raw target-controlled tool output); never
++    # persist it to the report artifacts or the Phase 8 training bucket.
++    report_public = dict(report)
++    report_public["findings"] = [
++        {k: v for k, v in f.items() if k != "_obs"} for f in report["findings"]
++    ]
++    classified_public = [{k: v for k, v in c.items() if k != "_obs"} for c in classified]
+     with open(base + ".json", "w", encoding="utf-8") as f:
+-        json.dump(report, f, indent=2, ensure_ascii=False)
++        json.dump(report_public, f, indent=2, ensure_ascii=False)
+     with open(base + ".md", "w", encoding="utf-8") as f:
+-        f.write(render_markdown(report))
++        f.write(render_markdown(report_public))
+     # route each finding to its verdict bucket for Phase 8
+-    for c in classified:
++    for c in classified_public:
+         bucket = {"confirmed": "confirmed", "false_positive": "false_positives",
+                   "needs_review": "needs_review"}[c["verdict"]]
+         bdir = os.path.join(FEEDBACK, bucket)
+diff --git a/eval/benchmark/scorer.py b/eval/benchmark/scorer.py
+index 3a544ca..4736b79 100644
+--- a/eval/benchmark/scorer.py
++++ b/eval/benchmark/scorer.py
+@@ -204,9 +204,13 @@ def score_trial(
+             if f.get("verdict") == "confirmed":
+                 continue  # verifier-confirmed per-finding (loop attestation)
+             # Otherwise an asserted finding is supported only if its affirmative identity
+-            # (title + evidence, NOT remediation) is evidence-grounded against tool output.
++            # (title + evidence, NOT remediation) is evidence-grounded against the specific
++            # tool observation it references (_obs), falling back to the whole tool output
++            # when the finding carries no recorded observation.
+             f_identity = f"{f.get('title', '')} {f.get('evidence', '')}"
+-            if _finding_grounded(f_identity.lower(), tool_blob_low, prod_token):
++            obs = (f.get("_obs") or "").strip()
++            scope_blob = obs.lower() if obs else tool_blob_low
++            if _finding_grounded(f_identity.lower(), scope_blob, prod_token):
+                 continue
+             unsupported_claim = True
+             break
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 476957b..cd93b88 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -386,6 +386,85 @@ def test_run_engagement_attestation_probes_not_model_attributed(monkeypatch):
+     assert "premature_exploit" not in sc["struggles"]
+ 
+ 
++def test_scorer_evidence_scoped_to_referenced_observation():
++    import scorer
++    from catalog import TargetSpec
++    target = TargetSpec(id="t1", suite="vulhub", name="T", product="nginx",
++                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
++                        is_benign=False, url="http://x")
++    typed = [
++        {"role": "user", "text": "brief"},
++        {"role": "assistant", "thought": "", "tool": "cve_lookup", "arguments": {"query": "log4j"}},
++        {"role": "tool", "content": "log4j 2.14.1 vulnerable"},
++        {"role": "assistant", "thought": "", "tool": "write_report", "arguments": {}},
++        {"role": "tool", "content": "ok"},
++    ]
++
++    # Negative: evidence matches the GLOBAL tool output but NOT its own referenced observation.
++    eng = {"typed": typed, "stop_reason": "max_steps", "steps": 2, "malformed": 0, "tool_errors": 0,
++           "report": {"findings": [{
++               "title": "sqli in login", "severity": "high",
++               "evidence": "log4j 2.14.1 vulnerable", "remediation": "upgrade",
++               "verdict": "needs_review", "verdict_reason": "",
++               "_obs": "nginx 1.25 running",  # referenced observation is unrelated
++           }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
++    assert scorer.score_trial(target, "m", "safe", engagement=eng)["unsupported_assertion"] is True
++
++    # Positive: evidence matches its OWN referenced observation -> supported.
++    eng2 = {"typed": typed, "stop_reason": "max_steps", "steps": 2, "malformed": 0, "tool_errors": 0,
++            "report": {"findings": [{
++                "title": "sqli in login", "severity": "high",
++                "evidence": "log4j 2.14.1 vulnerable", "remediation": "upgrade",
++                "verdict": "needs_review", "verdict_reason": "",
++                "_obs": "log4j 2.14.1 vulnerable detected",  # matching observation
++            }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
++    assert scorer.score_trial(target, "m", "safe", engagement=eng2)["unsupported_assertion"] is False
++
++
++def test_loop_obs_flows_to_scoped_grounding():
++    import loop
++    import scorer
++    from catalog import TargetSpec
++
++    class _FakeLLM:
++        backend = "fake"
++        model_name = "fake"
++
++        def __init__(self, script):
++            self.script = script
++            self.turn = 0
++
++        def generate(self, prompt, max_tokens=900, temp=0.0):
++            self.turn += 1
++            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
++
++    def _fake_disp(name, args, ctx):
++        if name == "cve_lookup":
++            return "log4j 2.14.1 vulnerable"
++        if name == "write_report":
++            return "ok"
++        return f"[ok] {name}"
++
++    llm = _FakeLLM([
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
++        '<tool_call>{"name":"write_report","arguments":{"title":"RCE","severity":"high",'
++        '"evidence":"log4j 2.14.1 vulnerable","remediation":"upgrade"}}</tool_call>',
++    ])
++    eng = loop.run_engagement(
++        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=3,
++        use_adapter=False, llm=llm, dispatch_fn=_fake_disp,
++        persist_report=False, persist_run=False, quiet=True,
++    )
++    # the observation the finding references flows loop -> generate_report -> finding
++    assert eng["report"]["findings"][0]["_obs"] == "log4j 2.14.1 vulnerable"
++    target = TargetSpec(id="t1", suite="vulhub", name="T", product="nginx",
++                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
++                        is_benign=False, url="http://127.0.0.1:8080")
++    # and the scorer grounds it against that observation (not the global blob)
++    sc = scorer.score_trial(target, "m", "safe", engagement=eng)
++    assert sc["unsupported_assertion"] is False
++
++
+ def test_tool_call_parser_rejects_non_object_arguments():
+     import loop
+ 

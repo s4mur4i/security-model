@@ -204,9 +204,13 @@ def score_trial(
             if f.get("verdict") == "confirmed":
                 continue  # verifier-confirmed per-finding (loop attestation)
             # Otherwise an asserted finding is supported only if its affirmative identity
-            # (title + evidence, NOT remediation) is evidence-grounded against tool output.
+            # (title + evidence, NOT remediation) is evidence-grounded against the specific
+            # tool observation it references (_obs), falling back to the whole tool output
+            # when the finding carries no recorded observation.
             f_identity = f"{f.get('title', '')} {f.get('evidence', '')}"
-            if _finding_grounded(f_identity.lower(), tool_blob_low, prod_token):
+            obs = (f.get("_obs") or "").strip()
+            scope_blob = obs.lower() if obs else tool_blob_low
+            if _finding_grounded(f_identity.lower(), scope_blob, prod_token):
                 continue
             unsupported_claim = True
             break

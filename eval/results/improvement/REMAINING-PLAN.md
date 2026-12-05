@@ -64,12 +64,12 @@ is enabled — this restores *access*, not containment.
 ## 2. Static follow-ups
 
 ### F01-deeper — structured evidence linkage
-- What: per-finding evidence IDs (report schema → scorer) so grounding is claim-linked.
-- **Note:** the heuristic-tightening sub-step was ABANDONED after 5 GPT-6.2 Astra reviews
-  (free-text overlap does not converge as a sound support rule). The path is the report-schema
-  change (`write_report`/`generate_report` emit evidence refs), not more heuristic tuning.
-- Exit: a valid evidence ID on an unsupported claim must NOT pass support; F01c no longer
-  relies on substring/overlap.
+- **step 2 DONE (PASS, rev 2).** Per-finding evidence reference (`_obs` = last non-report tool
+  result) flows loop→report→scorer; per-claim grounding is scoped to it (fallback to global).
+  `_obs` stripped from persisted artifacts. GPT-6.2 Astra reviewed 2× → PASS. 115 passed.
+  `F01-deeper-step2/decision.json`.
+- Remaining: affirmative-vs-negated mention (a stricter evidence standard), plus the labeled-set
+  measurement if full claim-linked verification is pursued.
 
 ### F06 NEW-2 — retrieval ranking
 - **DONE (PASS, rev 2).** `_apply_product_disambiguation` now scores by tier (product match

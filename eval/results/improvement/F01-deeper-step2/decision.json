@@ -1,0 +1,30 @@
+{
+  "task_id": "F01-deeper-step2",
+  "revision": "v2",
+  "title": "Evidence-scoped grounding (per-finding _obs reference)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE — _obs leak into exports; test bypassed loop producer; legacy fallback",
+  "critic_v2": "PASS (static) — R1 persistence boundary test added; R2/R3 documented non-blocking",
+  "resolved": [
+    "loop links each finding to the specific observation (_obs) it references (last non-report tool result)",
+    "per-claim unsupported_assertion grounds against _obs (falls back to global when empty)",
+    "_obs stripped from persisted artifacts (report JSON/MD + findings.jsonl) to prevent target-controlled leakage",
+    "loop->scorer transport + scoped/global discrimination + persistence boundary tests"
+  ],
+  "documented_limitations": [
+    "recency-scoping, not verified claim-to-evidence linkage; negated/affirmative mention still unresolved",
+    "a report before any observation (_obs='') falls back to global grounding"
+  ],
+  "test_evidence": "115 passed in ~4.0s (112 baseline + 3 new tests)",
+  "files_changed": [
+    "agent/loop.py",
+    "agent/verify.py",
+    "eval/benchmark/scorer.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "per-finding evidence reference (_obs) flows loop->report->scorer; per-claim grounding is scoped to the referenced observation; _obs is scorer-internal and stripped from persistence.",
+  "rollback": "git checkout -- agent/loop.py agent/verify.py eval/benchmark/scorer.py tests/test_improvements.py",
+  "next_task": "F07 no-progress loop detection; or Docker-gated F00a/F04/F05"
+}

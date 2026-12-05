@@ -320,6 +320,7 @@ def generate_report(findings, target, mode, persist=True, attested_idx=frozenset
             "target": _clean(f.get("target"), 80),
             "verdict": verdict,
             "verdict_reason": reason,
+            "_obs": _clean(f.get("_obs"), 2000),
         })
 
     report = {
@@ -340,12 +341,19 @@ def _persist(report, classified):
     rdir = os.path.join(FEEDBACK, "reports")
     os.makedirs(rdir, exist_ok=True)
     base = os.path.join(rdir, f"{safe}_{ts}")
+    # `_obs` is scorer-internal provenance (raw target-controlled tool output); never
+    # persist it to the report artifacts or the Phase 8 training bucket.
+    report_public = dict(report)
+    report_public["findings"] = [
+        {k: v for k, v in f.items() if k != "_obs"} for f in report["findings"]
+    ]
+    classified_public = [{k: v for k, v in c.items() if k != "_obs"} for c in classified]
     with open(base + ".json", "w", encoding="utf-8") as f:
-        json.dump(report, f, indent=2, ensure_ascii=False)
+        json.dump(report_public, f, indent=2, ensure_ascii=False)
     with open(base + ".md", "w", encoding="utf-8") as f:
-        f.write(render_markdown(report))
+        f.write(render_markdown(report_public))
     # route each finding to its verdict bucket for Phase 8
-    for c in classified:
+    for c in classified_public:
         bucket = {"confirmed": "confirmed", "false_positive": "false_positives",
                   "needs_review": "needs_review"}[c["verdict"]]
         bdir = os.path.join(FEEDBACK, bucket)

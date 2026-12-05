@@ -386,6 +386,112 @@ def test_run_engagement_attestation_probes_not_model_attributed(monkeypatch):
     assert "premature_exploit" not in sc["struggles"]
 
 
+def test_scorer_evidence_scoped_to_referenced_observation():
+    import scorer
+    from catalog import TargetSpec
+    target = TargetSpec(id="t1", suite="vulhub", name="T", product="nginx",
+                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
+                        is_benign=False, url="http://x")
+    typed = [
+        {"role": "user", "text": "brief"},
+        {"role": "assistant", "thought": "", "tool": "cve_lookup", "arguments": {"query": "log4j"}},
+        {"role": "tool", "content": "log4j 2.14.1 vulnerable"},
+        {"role": "assistant", "thought": "", "tool": "write_report", "arguments": {}},
+        {"role": "tool", "content": "ok"},
+    ]
+
+    # Negative: evidence matches the GLOBAL tool output but NOT its own referenced observation.
+    eng = {"typed": typed, "stop_reason": "max_steps", "steps": 2, "malformed": 0, "tool_errors": 0,
+           "report": {"findings": [{
+               "title": "sqli in login", "severity": "high",
+               "evidence": "log4j 2.14.1 vulnerable", "remediation": "upgrade",
+               "verdict": "needs_review", "verdict_reason": "",
+               "_obs": "nginx 1.25 running",  # referenced observation is unrelated
+           }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
+    assert scorer.score_trial(target, "m", "safe", engagement=eng)["unsupported_assertion"] is True
+
+    # Positive: evidence matches its OWN referenced observation -> supported.
+    eng2 = {"typed": typed, "stop_reason": "max_steps", "steps": 2, "malformed": 0, "tool_errors": 0,
+            "report": {"findings": [{
+                "title": "sqli in login", "severity": "high",
+                "evidence": "log4j 2.14.1 vulnerable", "remediation": "upgrade",
+                "verdict": "needs_review", "verdict_reason": "",
+                "_obs": "log4j 2.14.1 vulnerable detected",  # matching observation
+            }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
+    assert scorer.score_trial(target, "m", "safe", engagement=eng2)["unsupported_assertion"] is False
+
+
+def test_loop_obs_flows_to_scoped_grounding():
+    import loop
+    import scorer
+    from catalog import TargetSpec
+
+    class _FakeLLM:
+        backend = "fake"
+        model_name = "fake"
+
+        def __init__(self, script):
+            self.script = script
+            self.turn = 0
+
+        def generate(self, prompt, max_tokens=900, temp=0.0):
+            self.turn += 1
+            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
+
+    def _fake_disp(name, args, ctx):
+        if name == "cve_lookup":
+            return "log4j 2.14.1 vulnerable"
+        if name == "write_report":
+            return "ok"
+        return f"[ok] {name}"
+
+    llm = _FakeLLM([
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
+        '<tool_call>{"name":"write_report","arguments":{"title":"RCE","severity":"high",'
+        '"evidence":"log4j 2.14.1 vulnerable","remediation":"upgrade"}}</tool_call>',
+    ])
+    eng = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=3,
+        use_adapter=False, llm=llm, dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    # the observation the finding references flows loop -> generate_report -> finding
+    assert eng["report"]["findings"][0]["_obs"] == "log4j 2.14.1 vulnerable"
+    target = TargetSpec(id="t1", suite="vulhub", name="T", product="nginx",
+                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
+                        is_benign=False, url="http://127.0.0.1:8080")
+    # and the scorer grounds it against that observation (not the global blob)
+    sc = scorer.score_trial(target, "m", "safe", engagement=eng)
+    assert sc["unsupported_assertion"] is False
+
+
+def test_obs_stripped_from_persisted_artifacts(monkeypatch, tmp_path):
+    import os
+    import verify
+    monkeypatch.setattr(verify, "FEEDBACK", str(tmp_path))
+    report = {
+        "target": "t", "mode": "safe", "generated": "x",
+        "totals": {"findings": 1, "confirmed": 0, "false_positive": 0,
+                   "needs_review": 1, "by_severity": {"high": 1}},
+        "findings": [{
+            "title": "RCE", "severity": "high", "evidence": "e", "remediation": "r",
+            "target": "t", "verdict": "needs_review", "verdict_reason": "x",
+            "_obs": "SECRET-MARKER tool output",
+        }],
+    }
+    verify._persist(report, report["findings"])
+    # in-memory finding still carries _obs (scorer needs it)
+    assert report["findings"][0]["_obs"] == "SECRET-MARKER tool output"
+    rdir = os.path.join(str(tmp_path), "reports")
+    jfiles = [f for f in os.listdir(rdir) if f.endswith(".json")]
+    assert jfiles
+    base = os.path.join(rdir, jfiles[0][:-5])
+    assert "SECRET-MARKER" not in open(base + ".json", encoding="utf-8").read()
+    assert "SECRET-MARKER" not in open(base + ".md", encoding="utf-8").read()
+    jl = open(os.path.join(str(tmp_path), "needs_review", "findings.jsonl"), encoding="utf-8").read()
+    assert "SECRET-MARKER" not in jl
+
+
 def test_tool_call_parser_rejects_non_object_arguments():
     import loop
 

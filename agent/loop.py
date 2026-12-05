@@ -350,6 +350,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     findings = []          # write_report calls made this engagement -> verified below
     typed = [{"role": "user", "text": brief}]
     tool_counts = Counter()  # resource accounting: every tool dispatch (main loop + probes)
+    last_observation = ""   # most recent tool result, linked to the next write_report
     for step in range(1, max_steps + 1):
         steps_used = step
         state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
@@ -437,7 +438,10 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         if name == "write_report" and not result.startswith("["):
             rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
             rec["target"] = ctx.target_host
+            rec["_obs"] = last_observation  # the observation this finding references
             findings.append(rec)
+        elif name != "write_report":
+            last_observation = result  # only tool observations (not report acks) advance the ref
         messages.append({"role": "tool", "content": result})
         typed.append({"role": "tool", "content": result})
         if not quiet:
