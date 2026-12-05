@@ -1,0 +1,46 @@
+﻿diff --git a/agent/loop.py b/agent/loop.py
+index 7d4348d..16da5de 100644
+--- a/agent/loop.py
++++ b/agent/loop.py
+@@ -181,15 +181,22 @@ def _parse_call_obj(obj):
+     return name, args
+ 
+ 
++_TOOLCALL_OPEN_RE = re.compile(r"<tool_call>\s*")
++
++
+ def parse_tool_call(text):
+-    """Return (name, args_dict) for the first <tool_call> in text, else None."""
+-    m = TOOLCALL_RE.search(text)
++    """Return (name, args_dict) for the first <tool_call> in text, else None. Uses
++    JSON-aware decoding so a `}` inside a string value (e.g. a query/payload) does not
++    truncate the tool-call arguments."""
++    m = _TOOLCALL_OPEN_RE.search(text or "")
+     if not m:
+         return None
++    tail = text[m.end():].lstrip()
+     try:
+-        return _parse_call_obj(json.loads(m.group(1)))
++        obj, _ = json.JSONDecoder().raw_decode(tail)
+     except Exception:
+         return None
++    return _parse_call_obj(obj)
+ 
+ 
+ def robust_parse_tool_call(text):
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index a879a54..64482c0 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -289,6 +289,11 @@ def test_tool_call_parser_rejects_non_object_arguments():
+     assert loop.parse_tool_call('<tool_call>{"name":"run_tool","arguments":"nmap"}</tool_call>') is None
+     assert loop.parse_tool_call('<tool_call>{"name":"run_tool","parameters":7}</tool_call>') is None
+ 
++    # JSON-aware extraction: a } inside a string value does not truncate the call
++    assert loop.robust_parse_tool_call(
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and { braces"}}</tool_call>'
++    ) == ("cve_lookup", {"query": "use } and { braces"})
++
+ 
+ def test_deterministic_oracles_and_split_scoring(tmp_path):
+     # Juice Shop oracle

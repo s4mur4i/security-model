@@ -289,6 +289,14 @@ def test_tool_call_parser_rejects_non_object_arguments():
     assert loop.parse_tool_call('<tool_call>{"name":"run_tool","arguments":"nmap"}</tool_call>') is None
     assert loop.parse_tool_call('<tool_call>{"name":"run_tool","parameters":7}</tool_call>') is None
 
+    # JSON-aware extraction: a } inside a string value does not truncate the call
+    assert loop.robust_parse_tool_call(
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and { braces"}}</tool_call>'
+    ) == ("cve_lookup", {"query": "use } and { braces"})
+    assert loop.parse_tool_call(
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and { braces"}}</tool_call>'
+    ) == ("cve_lookup", {"query": "use } and { braces"})
+
 
 def test_deterministic_oracles_and_split_scoring(tmp_path):
     # Juice Shop oracle

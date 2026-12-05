@@ -181,15 +181,22 @@ def _parse_call_obj(obj):
     return name, args
 
 
+_TOOLCALL_OPEN_RE = re.compile(r"<tool_call>\s*")
+
+
 def parse_tool_call(text):
-    """Return (name, args_dict) for the first <tool_call> in text, else None."""
-    m = TOOLCALL_RE.search(text)
+    """Return (name, args_dict) for the first <tool_call> in text, else None. Uses
+    JSON-aware decoding so a `}` inside a string value (e.g. a query/payload) does not
+    truncate the tool-call arguments."""
+    m = _TOOLCALL_OPEN_RE.search(text or "")
     if not m:
         return None
+    tail = text[m.end():].lstrip()
     try:
-        return _parse_call_obj(json.loads(m.group(1)))
+        obj, _ = json.JSONDecoder().raw_decode(tail)
     except Exception:
         return None
+    return _parse_call_obj(obj)
 
 
 def robust_parse_tool_call(text):
