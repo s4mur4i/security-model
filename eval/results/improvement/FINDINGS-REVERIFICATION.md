@@ -35,9 +35,12 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
 - F01b (PASS): CVE-target `detection_passed`/`success` now require
   `cve_matched AND (evidence_grounded OR verified_confirmed)`; added trial-level
   `unsupported_assertion` flag. 103 passed. See `F01b/decision.json`.
-- Deferred to F01c: per-claim support/attribution (mixed supported+unsupported report);
-  VTS vs RVS field split; duplicate-claim dedup; uncertain-hypothesis classification;
-  aggregate `detection_pct` OR shortcuts.
+- F01c (PASS-scoped): added `vts`/`rvs` fields; per-claim `unsupported_assertion` =
+  NOT(verdict==confirmed OR grounded). 108 passed. See `F01c/decision.json`.
+  Documented limitation: grounding is free-text overlap; full per-claim support needs
+  structured evidence linkage (per-finding evidence IDs), deferred.
+- Deferred: per-claim structured evidence linkage; exact per-CVE attribution; duplicate-claim
+  dedup; uncertain-hypothesis classification; aggregate `detection_pct` OR shortcuts.
 
 ## F02 — oracle attribution (`critic-f01-f02`)  — FIXED (F02, PASS)
 

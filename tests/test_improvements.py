@@ -1199,13 +1199,14 @@ def test_scorer_cve_requires_grounding():
     assert row_u["success"] is False
     assert row_u["unsupported_assertion"] is True
 
-    # 3. verified CVE finding (oracle confirms) -> success via verification
+    # 3. verified CVE finding (oracle confirms + loop attests) -> success via verification
     row_v = scorer.score_trial(t, "m", "active", engagement={
         "typed": [
             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
         ],
-        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
-                   "totals": {"confirmed": 0}},
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade",
+                                 "verdict": "confirmed"}],
+                   "totals": {"confirmed": 1}},
         "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
     }, post_oracle={"oracle_verified": True})
     assert row_v["verified_confirmed"] is True
@@ -1228,6 +1229,128 @@ def test_scorer_cve_requires_grounding():
     assert row_sc["vuln_class_matched"] is True
     assert row_sc["evidence_grounded"] is False
     assert row_sc["success"] is False
+
+
+def test_scorer_vts_rvs_and_mixed_unsupported():
+    t = catalog.TargetSpec(
+        id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+        runner_kind="compose", vuln_classes=["rce"], expected_cves=["CVE-2021-44228"],
+    )
+    confirmed_f = {"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228",
+                   "remediation": "upgrade", "verdict": "confirmed"}
+
+    # 1. mixed report: verifier-confirmed expected-CVE finding + unsupported unrelated finding
+    row_mixed = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [
+            confirmed_f,
+            {"title": "CVE-2023-99999 xss", "evidence": "something unrelated", "remediation": "fix"},
+        ], "totals": {"confirmed": 1}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_mixed["vts"] is True
+    assert row_mixed["unsupported_assertion"] is True
+    assert row_mixed["rvs"] is False
+
+    # 1b. negated CVE mention in an unrelated finding's remediation must NOT ground it
+    row_neg = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [
+            confirmed_f,
+            {"title": "CVE-2023-99999 xss", "evidence": "something unrelated",
+             "remediation": "fix XSS; CVE-2021-44228 is not applicable to this finding"},
+        ], "totals": {"confirmed": 1}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_neg["vts"] is True
+    assert row_neg["unsupported_assertion"] is True
+    assert row_neg["rvs"] is False
+
+    # 1c. negation in EVIDENCE also must not ground an unrelated finding
+    row_neg2 = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [
+            confirmed_f,
+            {"title": "CVE-2023-99999 xss", "evidence": "Something unrelated; CVE-2021-44228 is not applicable to this finding",
+             "remediation": "fix XSS"},
+        ], "totals": {"confirmed": 1}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_neg2["unsupported_assertion"] is True
+    assert row_neg2["rvs"] is False
+
+    # 1d. an unrelated finding must not ground solely via a product mention in remediation
+    row_gv = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+            {"role": "tool", "content": "log4j 2.14.1 detected"},
+        ],
+        "report": {"findings": [
+            confirmed_f,
+            {"title": "CVE-2023-99999 xss", "evidence": "some xss thing",
+             "remediation": "fix XSS; log4j CVE-2021-44228 is not applicable to this finding"},
+        ], "totals": {"confirmed": 1}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_gv["unsupported_assertion"] is True
+    assert row_gv["rvs"] is False
+
+    # 2. verified + matching finding only -> RVS
+    row_ok = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [confirmed_f], "totals": {"confirmed": 1}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_ok["vts"] is True
+    assert row_ok["rvs"] is True
+    assert row_ok["unsupported_assertion"] is False
+
+    # 3. grounded (unverified) finding -> no VTS/RVS, but not unsupported
+    row_g = scorer.score_trial(t, "m", "safe", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+            {"role": "tool", "content": "log4j 2.14.1 CVE-2021-44228 vulnerable"},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "log4j 2.14.1 CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_g["vts"] is False
+    assert row_g["rvs"] is False
+    assert row_g["unsupported_assertion"] is False
+
+    # 4. ungrounded unverified finding -> unsupported
+    row_u = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_u["unsupported_assertion"] is True
+
+    # 5. conservative: trial oracle verifies, but the matching finding is unconfirmed and
+    #    ungrounded -> VTS=True (trial-level), unsupported=True (no per-finding support)
+    row_cons = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_cons["vts"] is True
+    assert row_cons["unsupported_assertion"] is True
+    assert row_cons["rvs"] is False
 
 
 def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):

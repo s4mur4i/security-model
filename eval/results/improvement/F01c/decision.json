@@ -1,0 +1,28 @@
+{
+  "task_id": "F01c",
+  "revision": "v4",
+  "title": "VTS/RVS fields + per-claim unsupported-assertion (verdict-or-grounding)",
+  "gate_verdict": "PASS (scoped)",
+  "evidence_review_verdict": "PASS (scoped)",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_history": "v1 FAIL (contextual CVE mention attribution); v2 FAIL (negation-in-evidence + grounding-via-remediation); v3 FAIL (negation marker over/under-match); v4 FAIL (grounding product-token overlap) — converged on the fundamental limitation",
+  "resolved": [
+    "added explicit vts/rvs fields (verified+matched / vts-and-no-unsupported)",
+    "per-claim unsupported_assertion = NOT(verdict==confirmed OR grounded), replacing the trial-level flag (catches the simple mixed report)",
+    "dropped the string-match attribution proxy entirely (no negation whack-a-mole)",
+    "grounding uses title+evidence (NOT remediation)"
+  ],
+  "documented_limitation": "The grounding heuristic (_finding_grounded: product/path/>=2-word overlap) is a free-text approximation; a contextual/negated product mention can still falsely ground. FULL per-claim support requires STRUCTURED evidence linkage (per-finding evidence IDs in the report schema), a separate report-schema task, not a scorer heuristic.",
+  "follow_ups": [
+    "F01-deeper: tie reports to per-finding evidence IDs (structured evidence linkage) so grounding is claim-linked, not free-text overlap",
+    "exact per-CVE wrong-attribution (VTS=1/RVS=0 for a same-class different-CVE verified exploit)"
+  ],
+  "test_evidence": "108 passed in ~4.1s (107 baseline + test_scorer_vts_rvs_and_mixed_unsupported; F01b row_v fixture corrected to realistic 'confirmed' verdict)",
+  "files_changed": [
+    "eval/benchmark/scorer.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "vts/rvs fields; per-claim unsupported_assertion via verdict-confirmed OR evidence-grounded; removed string-match attribution.",
+  "rollback": "git checkout -- eval/benchmark/scorer.py tests/test_improvements.py",
+  "next_task": "F03c (} -in-string parser hardening) or F06 NEW-2 disambiguation, then Docker-gated F00a/F04/F05"
+}
