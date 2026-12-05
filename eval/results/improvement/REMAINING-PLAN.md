@@ -74,9 +74,9 @@ is enabled — this restores *access*, not containment.
   Recall@10/MRR@10 + applicability confusion matrix; promote only on measured gain.
 
 ### F03c-followup — JSON-aware thought-stripping
-- What: `TOOLCALL_RE.sub` truncates at `}`. Check whether altered thought text reaches
-  reporting/scoring; if it does, this is NOT merely cosmetic.
-- Exit: JSON-aware removal span + regression; confirm no scored record changes.
+- **DONE (PASS, rev 4).** `_strip_tool_call` returns the reasoning prefix before the first
+  `<tool_call>` (unambiguous; call args can never leak). GPT-6.2 Astra reviewed 4× → PASS.
+  108 passed. `F03c-followup/decision.json`.
 
 ### F03b-followup — outbound native tools
 - What: send `tools`/`tool_choice` for cloud backends.
