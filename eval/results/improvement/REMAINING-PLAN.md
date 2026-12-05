@@ -82,8 +82,9 @@ is enabled — this restores *access*, not containment.
   108 passed. `F03c-followup/decision.json`.
 
 ### F03b-followup — outbound native tools
-- What: send `tools`/`tool_choice` for cloud backends.
-- Exit: decide support/reject/defer explicitly; if supported, native round-trip both ways.
+- **DONE (PASS, rev 2).** `AGENT_NATIVE_TOOLS=1` sends `tools`/`tool_choice` for cloud
+  backends (default off); native `tool_calls` rendered to ChatML by F03b. GPT-6.2 Astra
+  reviewed 2× → PASS. 109 passed. `F03b-followup/decision.json`.
 
 ### F07 — state ledger + progress-aware stopping + resource accounting
 - Status: NOT RUN (pipeline/loop/dispatch). Exit: repeated no-progress loops stop; distinct

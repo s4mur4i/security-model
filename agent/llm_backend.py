@@ -364,6 +364,12 @@ class LLMBackend:
             # Supported natively by llama.cpp server (`llama-server`); enables
             # logit-level schema-valid <tool_call> JSON with optional thought text.
             payload["grammar"] = build_tool_call_gbnf()
+        elif os.environ.get("AGENT_NATIVE_TOOLS", "").strip().lower() == "1":
+            # Opt-in native function calling for cloud/OpenRouter backends. Native
+            # tool_calls in the response are rendered to ChatML by _native_tool_calls_to_chatml.
+            from trajectory_schema import AGENT_TOOLS  # noqa: E402
+            payload["tools"] = AGENT_TOOLS
+            payload["tool_choice"] = "auto"
         body_bytes = json.dumps(payload).encode("utf-8")
         last_err = None
         for attempt in range(5):

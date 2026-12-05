@@ -241,6 +241,60 @@ def test_openai_compat_renders_native_tool_calls(monkeypatch):
     assert loop.robust_parse_tool_call(out) == ("run_tool", {"tool": "httpx", "target": "http://x"})
 
 
+def test_openai_compat_native_tools_opt_in(monkeypatch):
+    import json as _json
+    import urllib.request
+
+    captured = {}
+
+    class _Resp:
+        def read(self):
+            return _json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def _fake_urlopen(req, timeout=None):
+        captured["body"] = _json.loads(req.data.decode("utf-8"))
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setenv("AGENT_NATIVE_TOOLS", "1")
+
+    be = llm_backend.LLMBackend("openai_compat", "gpt-4o-mini",
+                                base_url="https://api.openai.com/v1", api_key_env="OPENAI_API_KEY")
+    be._gen_openai_compat("prompt", 100, 0.0)
+
+    body = captured["body"]
+    assert "tools" in body and body["tool_choice"] == "auto"
+    assert isinstance(body["tools"], list) and body["tools"]
+    for t in body["tools"]:
+        assert t.get("type") == "function"
+        fn = t.get("function") or {}
+        assert isinstance(fn.get("name"), str) and fn["name"]
+        assert isinstance(fn.get("parameters"), dict)
+    assert "grammar" not in body  # cloud path sends tools, not the local GBNF grammar
+
+    # default (env unset) -> no tools/tool_choice
+    monkeypatch.delenv("AGENT_NATIVE_TOOLS")
+    captured.clear()
+    be._gen_openai_compat("prompt", 100, 0.0)
+    assert "tools" not in captured["body"] and "tool_choice" not in captured["body"]
+
+    # local base_url (GBNF grammar path) never sends tools, even with the flag set
+    monkeypatch.setenv("AGENT_NATIVE_TOOLS", "1")
+    captured.clear()
+    be_local = llm_backend.LLMBackend("openai_compat", "local-model",
+                                      base_url="http://127.0.0.1:8081/v1", api_key_env="OPENAI_API_KEY")
+    be_local._gen_openai_compat("prompt", 100, 0.0)
+    assert "tools" not in captured["body"] and "tool_choice" not in captured["body"]
+    assert "grammar" in captured["body"]
+
+
 def test_tool_call_parser_rejects_non_object_arguments():
     import loop
 

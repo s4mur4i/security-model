@@ -1,0 +1,27 @@
+{
+  "task_id": "F03b-followup",
+  "revision": "v2",
+  "title": "Outbound native tools for cloud backends (opt-in)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE — local-exclusion, import resolution, response shapes, schema parity",
+  "critic_v2": "PASS (static) — R1 descriptor-shape coverage, resolved",
+  "resolved": [
+    "opt-in AGENT_NATIVE_TOOLS=1 adds tools+tool_choice for cloud (non-GBNF) backends only",
+    "local flag-on exclusion test added (grammar only, no tools)",
+    "import resolution verified (trajectory_schema imports only json, already used by dispatch.py)",
+    "AGENT_TOOLS (7) and GBNF toolname grammar (7) match by name"
+  ],
+  "follow_ups": [
+    "live cloud verification (real native-tool-call round-trip against OpenRouter) — needs a paid run"
+  ],
+  "test_evidence": "109 passed in ~4.0s (108 baseline + test_openai_compat_native_tools_opt_in)",
+  "files_changed": [
+    "agent/llm_backend.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "_gen_openai_compat sends native tools/tool_choice for cloud backends when AGENT_NATIVE_TOOLS=1 (default off); native tool_calls rendered to ChatML by the prior F03b change.",
+  "rollback": "git checkout -- agent/llm_backend.py tests/test_improvements.py",
+  "next_task": "F06 NEW-2 (retrieval ranking) or F07 (state ledger)"
+}
