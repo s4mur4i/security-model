@@ -197,24 +197,22 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
                    expected_tokens: list[str] | None = None,
                    since_offset: int | None = None) -> dict:
     """Check an operator-configured OOB callback log for recorded confirmation tokens.
-    When `since_offset` is provided (per-trial isolation), reads only new lines
-    appended during this trial so callbacks never leak across trials."""
+
+    Verification requires at least one `expected_tokens` entry to appear in the slice
+    (bounded by `since_offset` for per-trial isolation). A callback line alone — or the
+    `target_id` appearing in the log — is NOT proof of the agent's action and never
+    verifies. `target_id` is retained for call-signature compatibility only.
+    """
     path = log_path if log_path is not None else os.environ.get("AGENT_OOB_LOG", "").strip()
-    if not path or not os.path.isfile(path):
+    tokens = [t for t in (expected_tokens or []) if t]
+    if not path or not os.path.isfile(path) or not tokens:
         return {"oracle": "oob_log", "oracle_verified": False, "milestones": []}
     try:
         with open(path, "rb") as fh:
             if since_offset is not None and since_offset > 0:
                 fh.seek(since_offset)
             raw = fh.read().decode("utf-8", errors="ignore")
-        tokens = [t for t in (expected_tokens or []) if t]
-        if tokens:
-            matched = [t for t in tokens if t in raw]
-        elif since_offset is not None:
-            # Per-trial isolated slice: any logged callback path during this trial confirms OOB reachability
-            matched = [ln.strip() for ln in raw.splitlines() if "path=/" in ln]
-        else:
-            matched = [target_id] if target_id in raw else []
+        matched = [t for t in tokens if t in raw]
         return {
             "oracle": "oob_log",
             "oracle_verified": len(matched) > 0,

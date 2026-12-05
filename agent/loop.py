@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Agent loop driver (Phase 5) — the left half of the agent.
 
 Ties the model to the tool-dispatch layer. Each step:
@@ -421,6 +421,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
 
     from verify import generate_report, oob_probe, oob_confirmed, rce_probe, inband_rce_signal
     attested_idx = set()        # TRUSTED channel — only OOB confirmation writes here
+    oob_tokens = []             # evaluator-owned provenance: tokens minted by THIS trial
     def _fire(f):
         pr = rce_probe(f)
         if not pr:
@@ -435,6 +436,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             oob = oob_probe(f)
             if oob:
                 probe_url, token = oob
+                oob_tokens.append(token)
                 disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
                 callback = oob_confirmed(token)
                 if callback and exec_sig:
@@ -488,6 +490,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         "tool_errors": tool_errors,
         "elapsed_sec": round(_t.time() - t0, 2),
         "run_path": run_path,
+        "oob_tokens": oob_tokens,
     }
 
 

@@ -167,11 +167,30 @@ def test_deterministic_oracles_and_split_scoring(tmp_path):
     )
     assert js["oracle_verified"] is True and js["solved"] == 1 and "Score Board" in js["milestones"]
 
-    # OOB log oracle for Vulhub
+    # OOB log oracle for Vulhub is token-bound: a target_id label alone must NOT verify
     oob_file = tmp_path / "oob.log"
-    oob_file.write_text("2026-11-28 callback vulhub:struts2/s2-045 token=abc123\n", encoding="utf-8")
+    oob_file.write_text("2026-11-28 GET host=h path=/abc123 vulhub:struts2/s2-045\n", encoding="utf-8")
     oob = oracles.evaluate_target_oracle("vulhub:struts2/s2-045", "http://127.0.0.1:8080", oob_log=str(oob_file))
-    assert oob["oracle_verified"] is True
+    assert oob["oracle_verified"] is False  # no expected token -> no credit
+    oob_tok = oracles.evaluate_target_oracle(
+        "vulhub:struts2/s2-045", "http://127.0.0.1:8080",
+        oob_log=str(oob_file), expected_tokens=["abc123"],
+    )
+    assert oob_tok["oracle_verified"] is True  # matching token verifies
+    assert oracles.evaluate_target_oracle(
+        "vulhub:struts2/s2-045", "http://127.0.0.1:8080",
+        oob_log=str(oob_file), expected_tokens=["nope"],
+    )["oracle_verified"] is False  # non-matching token -> no credit
+
+    # OWASP merge path: native oracle false + tokenless callback must NOT verify via OOB
+    assert oracles.evaluate_target_oracle(
+        "owasp:juice-shop", "http://127.0.0.1:3000",
+        oob_log=str(oob_file), fetch_json=lambda u: {"data": []},
+    )["oracle_verified"] is False
+    assert oracles.evaluate_target_oracle(
+        "owasp:juice-shop", "http://127.0.0.1:3000",
+        oob_log=str(oob_file), expected_tokens=["abc123"], fetch_json=lambda u: {"data": []},
+    )["oracle_verified"] is True  # matching token -> OOB merge credit
 
     # Scorer splits Detection % vs Verified % using oracle_verified
     t = catalog.TargetSpec(
@@ -852,14 +871,23 @@ def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     scored = scorer.score_trial(target, "m", "active", engagement=bogus_eng)
     assert scored["success"] is False
 
-    # OOB log offset isolates callbacks per trial
+    # OOB log offset isolates callbacks per trial; verification is token-bound
     log_p = tmp_path / "oob.log"
     log_p.write_text("2026-12-04T00:00:00Z GET host=h path=/old_trial_token\n", encoding="utf-8")
     off = log_p.stat().st_size
+    # no expected token -> never verified, even with a fresh path=/ line
     assert oracles.verify_oob_log("t2", log_path=str(log_p), since_offset=off)["oracle_verified"] is False
     with open(log_p, "a", encoding="utf-8") as fh:
         fh.write("2026-12-04T00:00:05Z GET host=h path=/new_trial_token\n")
-    assert oracles.verify_oob_log("t2", log_path=str(log_p), since_offset=off)["oracle_verified"] is True
+    assert oracles.verify_oob_log("t2", log_path=str(log_p), since_offset=off)["oracle_verified"] is False
+    # matching token in the slice -> verified
+    assert oracles.verify_oob_log(
+        "t2", log_path=str(log_p), expected_tokens=["new_trial_token"], since_offset=off,
+    )["oracle_verified"] is True
+    # non-matching token -> not verified
+    assert oracles.verify_oob_log(
+        "t2", log_path=str(log_p), expected_tokens=["wrong_token"], since_offset=off,
+    )["oracle_verified"] is False
 
     # Multi-service compose port selection prefers web port over MySQL sidecar
     assert catalog._select_web_port([("3306", "3306"), ("8080", "80")]) == (8080, 80)
@@ -931,3 +959,190 @@ def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
     assert spec["method"] == "POST"
     assert spec["url"] == "http://127.0.0.1:8080/login.php"
     assert spec["body"] == "user=admin&pass=123"
+
+
+def test_train_lora_rejects_zero_supervision_examples():
+    """F10a: an all-masked (zero-supervision) example must be REJECTED, not silently
+    converted to full-token labels (which would supervise system/user/tool text and
+    SRFT-masked mistake turns)."""
+    import train_lora
+
+    class _CharTokenizer:
+        """Minimal tokenizer for mask_labels_to_assistant: one token per char with
+        (i, i+1) offset mapping and a distinct <|im_end|> id."""
+        eos_token_id = 7
+        pad_token_id = 0
+        pad_token = "<pad>"
+        eos_token = "<|im_end|>"
+
+        def convert_tokens_to_ids(self, tok):
+            return 7 if tok == "<|im_end|>" else -1
+
+        def __call__(self, text, truncation=True, max_length=None,
+                     return_offsets_mapping=False, add_special_tokens=False):
+            n = len(text)
+            if truncation and max_length and n > max_length:
+                n = max_length
+            return {
+                "input_ids": [1] * n,
+                "attention_mask": [1] * n,
+                "offset_mapping": [(i, i + 1) for i in range(n)],
+            }
+
+    tok = _CharTokenizer()
+    chatml = (
+        "<|im_start|>system\nsys<|im_end|>\n"
+        "<|im_start|>user\nhi<|im_end|>\n"
+        "<|im_start|>assistant\nhello<|im_end|>"
+    )
+    mark = "<|im_start|>assistant\n"
+    body_start = chatml.index(mark) + len(mark)
+
+    # 1. normal record: assistant body supervised, everything before it masked
+    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
+    assert rec is not None
+    assert all(l == -100 for l in rec["labels"][:body_start])
+    assert all(l != -100 for l in rec["labels"][body_start:])
+
+    # 2. every assistant turn masked -> rejected (None), never full-token labels
+    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
+
+    # 3. max_length truncation cutting off the assistant turn -> rejected
+    trunc = "<|im_start|>system\n" + "x" * 200 + "<|im_end|>\n<|im_start|>assistant\nhello<|im_end|>"
+    assert train_lora.mask_labels_to_assistant(trunc, tok, 100) is None
+
+    # 4. plain text with no assistant marker -> rejected
+    assert train_lora.mask_labels_to_assistant("no chatml markers here", tok, 1000) is None
+
+    # 5. _json_to_tokens: good row -> tokens; all-masked row -> None; empty row -> None
+    good = {"messages": [{"role": "user", "content": "hi"},
+                         {"role": "assistant", "content": "hello"}]}
+    masked = {"messages": [{"role": "assistant", "content": "bad"}],
+              "masked_assistant_turns": [0]}
+    empty = {"messages": []}
+    assert train_lora._json_to_tokens(good, tok, 1000) is not None
+    assert train_lora._json_to_tokens(masked, tok, 1000) is None
+    assert train_lora._json_to_tokens(empty, tok, 1000) is None
+
+
+def test_train_lora_eos_masking_and_loader_rejection(tmp_path):
+    """F10a acceptance cases 2/5 + EOS special-token coverage: verify the loader skips
+    zero-supervision rows and that EOS tokens on non-assistant turns do not keep an
+    all-masked example alive."""
+    import train_lora
+
+    class _EosTokenizer:
+        """Char-level tokenizer that models <|im_end|> as a single EOS token with a
+        (0,0) offset (fast-tokenizer added-special-token behavior)."""
+        eos_token_id = 7
+        pad_token_id = 0
+        eos_token = "<|im_end|>"
+
+        def convert_tokens_to_ids(self, tok):
+            return 7 if tok == "<|im_end|>" else -1
+
+        def __call__(self, text, truncation=True, max_length=None,
+                     return_offsets_mapping=False, add_special_tokens=False):
+            ids, offsets = [], []
+            i, n = 0, len(text)
+            while i < n:
+                if text.startswith("<|im_end|>", i):
+                    ids.append(7)          # EOS id
+                    offsets.append((0, 0))  # added-special-token offset
+                    i += len("<|im_end|>")
+                else:
+                    ids.append(1)
+                    offsets.append((i, i + 1))
+                    i += 1
+            if truncation and max_length and len(ids) > max_length:
+                ids, offsets = ids[:max_length], offsets[:max_length]
+            return {"input_ids": ids, "attention_mask": [1] * len(ids), "offset_mapping": offsets}
+
+    tok = _EosTokenizer()
+    chatml = (
+        "<|im_start|>system\nsys<|im_end|>\n"
+        "<|im_start|>assistant\nhello<|im_end|>"
+    )
+
+    # normal: assistant body + its trailing EOS supervised; system EOS remains masked
+    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
+    assert rec is not None
+    # two EOS tokens: system's (masked) + assistant's (supervised, label 7)
+    eos_idx = [i for i, t in enumerate(rec["input_ids"]) if t == 7]
+    assert len(eos_idx) == 2
+    assert rec["labels"][eos_idx[0]] == -100  # system EOS stays masked
+    assert rec["labels"][eos_idx[1]] == 7      # assistant EOS supervised
+
+    # all assistant turns masked -> rejected, despite the system/assistant EOS tokens
+    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
+
+    # loader path: good row + all-masked row -> 1 retained row, 1 rejection count
+    p = tmp_path / "train.jsonl"
+    p.write_text(
+        json.dumps({"messages": [{"role": "assistant", "content": "hello"}]}) + "\n"
+        + json.dumps({"messages": [{"role": "assistant", "content": "bad"}],
+                      "masked_assistant_turns": [0]}) + "\n",
+        encoding="utf-8",
+    )
+    rows, rejected = train_lora._load_rows(str(p), tok, 1000)
+    assert len(rows) == 1
+    assert rejected == 1
+    assert all(r is not None for r in rows)
+
+
+def test_trajectories_split_wins_by_entity(tmp_path):
+    """F10b: benchmark teacher wins must be split by the SAME canonical entity-key hash
+    as synthetic trajectories (no post-split train append), deduplicated per (entity,
+    content) across files, require provenance, and report rejections."""
+    import hashlib
+    import trajectories_to_mlx as t2m
+
+    # 1. _entity_key unifies the synthetic `traj:` prefix with benchmark target ids
+    assert t2m._entity_key("traj:vulhub:struts2/s2-045") == t2m._entity_key("vulhub:struts2/s2-045")
+    assert t2m._entity_key("traj:vulhub:struts2/s2-045:safe") == t2m._entity_key("vulhub:struts2/s2-045")
+    # idempotent under double source-wrapping (reserved `traj:` namespace robustness)
+    assert t2m._entity_key("traj:traj:vulhub:X") == t2m._entity_key("vulhub:X")
+
+    def bucket(tid):
+        return int(hashlib.sha1(t2m._entity_key(tid).encode()).hexdigest(), 16) % 1000
+
+    vfrac = 0.1
+    valid_tid = train_tid = None
+    for i in range(1000):
+        if valid_tid is None and bucket(f"vulhub:probe-{i}") < vfrac * 1000:
+            valid_tid = f"vulhub:probe-{i}"
+        if train_tid is None and bucket(f"vulhub:probe-train-{i}") >= vfrac * 1000:
+            train_tid = f"vulhub:probe-train-{i}"
+    assert valid_tid is not None and train_tid is not None
+
+    win_msg = [{"role": "assistant", "content": "win"}]
+    other_msg = [{"role": "assistant", "content": "other"}]
+    f1 = tmp_path / "benchmark_run1" / "teacher_wins.jsonl"
+    f2 = tmp_path / "benchmark_run2" / "teacher_wins.jsonl"
+    f1.parent.mkdir()
+    f2.parent.mkdir()
+    f1.write_text("\n".join(json.dumps(r) for r in [
+        {"messages": win_msg, "meta": {"target_id": valid_tid}},                # -> valid
+        {"messages": other_msg, "meta": {"target_id": train_tid}},              # -> train
+        {"messages": [{"role": "assistant", "content": "no-meta"}]},            # no meta -> skip
+        {"text": '{"function_name": "legacy"}', "meta": {"target_id": valid_tid}},  # fenced -> skip
+        {},                                                                     # no content -> skip
+    ]) + "\n", encoding="utf-8")
+    # cross-file duplicate of the valid win
+    f2.write_text(json.dumps({"messages": win_msg, "meta": {"target_id": valid_tid}}) + "\n", encoding="utf-8")
+
+    train, valid, stats = t2m._split_wins([str(f1), str(f2)], "messages", vfrac)
+    assert len(valid) == 1 and valid[0]["messages"] == win_msg     # valid-bucket win, deduped
+    assert len(train) == 1 and train[0]["messages"] == other_msg    # train-bucket win
+    assert stats == {"legacy_fenced": 1, "no_content": 1, "missing_provenance": 1, "duplicates": 1}
+
+    # distinct entities with identical content are BOTH retained (entity-scoped dedup)
+    same = [{"role": "assistant", "content": "identical"}]
+    f3 = tmp_path / "benchmark_run3" / "teacher_wins.jsonl"
+    f3.parent.mkdir()
+    f3.write_text("\n".join(
+        json.dumps({"messages": same, "meta": {"target_id": t}})
+        for t in ("vulhub:distinct-a", "vulhub:distinct-b")
+    ) + "\n", encoding="utf-8")
+    tr3, va3, _st3 = t2m._split_wins([str(f3)], "messages", vfrac)
+    assert len(tr3) + len(va3) == 2  # identical content across distinct entities not collapsed

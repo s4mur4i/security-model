@@ -88,14 +88,53 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int,
             continue
         if any(a <= s and e <= b for a, b in spans):
             labels[i] = input_ids[i]
-    # Fallback: if no assistant spans matched (e.g., plain text), train on all tokens
+    # Reject zero-supervision examples instead of silently falling back to full-token
+    # labels. A record whose assistant turns are all SRFT-masked, were truncated away by
+    # max_length, or have no <|im_start|>assistant marker would otherwise be trained as
+    # full-prompt autoregression (supervising system/user/tool text and masked mistakes).
     if all(x == -100 for x in labels):
-        labels = list(input_ids)
+        return None
     return {
         "input_ids": input_ids,
         "attention_mask": enc["attention_mask"],
         "labels": labels,
     }
+
+
+def _json_to_tokens(obj: dict, tokenizer, max_length: int):
+    """Convert one JSONL record ({text} or {messages}) into a tokenized training
+    example, or None when the record is empty or has zero supervised assistant tokens
+    (all-masked / truncated / malformed). Callers must skip None records."""
+    txt = obj.get("text")
+    if not txt and obj.get("messages"):
+        parts = []
+        for m in obj["messages"]:
+            parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
+        txt = "\n".join(parts)
+    if not txt:
+        return None
+    return mask_labels_to_assistant(
+        txt, tokenizer, max_length,
+        masked_turns=obj.get("masked_assistant_turns"),
+    )
+
+
+def _load_rows(path: str, tokenizer, max_seq_length: int):
+    """Load a JSONL file into tokenized examples. Returns (rows, rejected_count);
+    rejected = empty records + zero-supervision records (all-masked/truncated/malformed)."""
+    rows = []
+    rejected = 0
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            rec = _json_to_tokens(json.loads(line), tokenizer, max_seq_length)
+            if rec is None:
+                rejected += 1
+                continue
+            rows.append(rec)
+    return rows, rejected
 
 
 def _adapter_has_nan(path: str) -> bool:
@@ -210,31 +249,20 @@ def run_peft(args):
     if tok.pad_token is None:
         tok.pad_token = tok.eos_token
 
-    def load_rows(path):
-        rows = []
-        with open(path, encoding="utf-8") as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                obj = json.loads(line)
-                txt = obj.get("text")
-                if not txt and obj.get("messages"):
-                    parts = []
-                    for m in obj["messages"]:
-                        parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
-                    txt = "\n".join(parts)
-                if txt:
-                    rows.append(
-                        mask_labels_to_assistant(
-                            txt, tok, args.max_seq_length,
-                            masked_turns=obj.get("masked_assistant_turns"),
-                        )
-                    )
-        return rows
+    def _report_rejected(count, path):
+        if count:
+            print(f"[train_lora: peft] rejected {count} zero-supervision example(s) "
+                  f"from {os.path.basename(path)} (all-masked/truncated/malformed)", flush=True)
 
-    train_ds = Dataset.from_list(load_rows(train_path))
-    valid_ds = Dataset.from_list(load_rows(valid_path)) if os.path.exists(valid_path) else None
+    train_rows, train_rejected = _load_rows(train_path, tok, args.max_seq_length)
+    _report_rejected(train_rejected, train_path)
+    train_ds = Dataset.from_list(train_rows)
+    if os.path.exists(valid_path):
+        valid_rows, valid_rejected = _load_rows(valid_path, tok, args.max_seq_length)
+        _report_rejected(valid_rejected, valid_path)
+        valid_ds = Dataset.from_list(valid_rows)
+    else:
+        valid_ds = None
 
     load_kw = {}
     use_4bit = use_cuda and has_module("bitsandbytes") and os.environ.get("AGENT_LOAD_4BIT", "1") == "1"

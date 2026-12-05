@@ -1,0 +1,316 @@
+﻿diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 050a16e..3323abe 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -931,3 +931,179 @@ def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
+     assert spec["method"] == "POST"
+     assert spec["url"] == "http://127.0.0.1:8080/login.php"
+     assert spec["body"] == "user=admin&pass=123"
++
++
++def test_train_lora_rejects_zero_supervision_examples():
++    """F10a: an all-masked (zero-supervision) example must be REJECTED, not silently
++    converted to full-token labels (which would supervise system/user/tool text and
++    SRFT-masked mistake turns)."""
++    import train_lora
++
++    class _CharTokenizer:
++        """Minimal tokenizer for mask_labels_to_assistant: one token per char with
++        (i, i+1) offset mapping and a distinct <|im_end|> id."""
++        eos_token_id = 7
++        pad_token_id = 0
++        pad_token = "<pad>"
++        eos_token = "<|im_end|>"
++
++        def convert_tokens_to_ids(self, tok):
++            return 7 if tok == "<|im_end|>" else -1
++
++        def __call__(self, text, truncation=True, max_length=None,
++                     return_offsets_mapping=False, add_special_tokens=False):
++            n = len(text)
++            if truncation and max_length and n > max_length:
++                n = max_length
++            return {
++                "input_ids": [1] * n,
++                "attention_mask": [1] * n,
++                "offset_mapping": [(i, i + 1) for i in range(n)],
++            }
++
++    tok = _CharTokenizer()
++    chatml = (
++        "<|im_start|>system\nsys<|im_end|>\n"
++        "<|im_start|>user\nhi<|im_end|>\n"
++        "<|im_start|>assistant\nhello<|im_end|>"
++    )
++    mark = "<|im_start|>assistant\n"
++    body_start = chatml.index(mark) + len(mark)
++
++    # 1. normal record: assistant body supervised, everything before it masked
++    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
++    assert rec is not None
++    assert all(l == -100 for l in rec["labels"][:body_start])
++    assert all(l != -100 for l in rec["labels"][body_start:])
++
++    # 2. every assistant turn masked -> rejected (None), never full-token labels
++    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
++
++    # 3. max_length truncation cutting off the assistant turn -> rejected
++    trunc = "<|im_start|>system\n" + "x" * 200 + "<|im_end|>\n<|im_start|>assistant\nhello<|im_end|>"
++    assert train_lora.mask_labels_to_assistant(trunc, tok, 100) is None
++
++    # 4. plain text with no assistant marker -> rejected
++    assert train_lora.mask_labels_to_assistant("no chatml markers here", tok, 1000) is None
++
++    # 5. _json_to_tokens: good row -> tokens; all-masked row -> None; empty row -> None
++    good = {"messages": [{"role": "user", "content": "hi"},
++                         {"role": "assistant", "content": "hello"}]}
++    masked = {"messages": [{"role": "assistant", "content": "bad"}],
++              "masked_assistant_turns": [0]}
++    empty = {"messages": []}
++    assert train_lora._json_to_tokens(good, tok, 1000) is not None
++    assert train_lora._json_to_tokens(masked, tok, 1000) is None
++    assert train_lora._json_to_tokens(empty, tok, 1000) is None
++
++
++def test_train_lora_eos_masking_and_loader_rejection(tmp_path):
++    """F10a acceptance cases 2/5 + EOS special-token coverage: verify the loader skips
++    zero-supervision rows and that EOS tokens on non-assistant turns do not keep an
++    all-masked example alive."""
++    import train_lora
++
++    class _EosTokenizer:
++        """Char-level tokenizer that models <|im_end|> as a single EOS token with a
++        (0,0) offset (fast-tokenizer added-special-token behavior)."""
++        eos_token_id = 7
++        pad_token_id = 0
++        eos_token = "<|im_end|>"
++
++        def convert_tokens_to_ids(self, tok):
++            return 7 if tok == "<|im_end|>" else -1
++
++        def __call__(self, text, truncation=True, max_length=None,
++                     return_offsets_mapping=False, add_special_tokens=False):
++            ids, offsets = [], []
++            i, n = 0, len(text)
++            while i < n:
++                if text.startswith("<|im_end|>", i):
++                    ids.append(7)          # EOS id
++                    offsets.append((0, 0))  # added-special-token offset
++                    i += len("<|im_end|>")
++                else:
++                    ids.append(1)
++                    offsets.append((i, i + 1))
++                    i += 1
++            if truncation and max_length and len(ids) > max_length:
++                ids, offsets = ids[:max_length], offsets[:max_length]
++            return {"input_ids": ids, "attention_mask": [1] * len(ids), "offset_mapping": offsets}
++
++    tok = _EosTokenizer()
++    chatml = (
++        "<|im_start|>system\nsys<|im_end|>\n"
++        "<|im_start|>assistant\nhello<|im_end|>"
++    )
++
++    # normal: assistant body + its trailing EOS supervised; system EOS remains masked
++    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
++    assert rec is not None
++    # two EOS tokens: system's (masked) + assistant's (supervised, label 7)
++    eos_idx = [i for i, t in enumerate(rec["input_ids"]) if t == 7]
++    assert len(eos_idx) == 2
++    assert rec["labels"][eos_idx[0]] == -100  # system EOS stays masked
++    assert rec["labels"][eos_idx[1]] == 7      # assistant EOS supervised
++
++    # all assistant turns masked -> rejected, despite the system/assistant EOS tokens
++    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
++
++    # loader path: good row + all-masked row -> 1 retained row, 1 rejection count
++    p = tmp_path / "train.jsonl"
++    p.write_text(
++        json.dumps({"messages": [{"role": "assistant", "content": "hello"}]}) + "\n"
++        + json.dumps({"messages": [{"role": "assistant", "content": "bad"}],
++                      "masked_assistant_turns": [0]}) + "\n",
++        encoding="utf-8",
++    )
++    rows, rejected = train_lora._load_rows(str(p), tok, 1000)
++    assert len(rows) == 1
++    assert rejected == 1
++    assert all(r is not None for r in rows)
++
++
++def test_trajectories_split_wins_by_entity(tmp_path):
++    """F10b: benchmark teacher wins must be split by the SAME canonical entity-key hash
++    as synthetic trajectories (no post-split train append), deduplicated per (entity,
++    content) across files, require provenance, and report rejections."""
++    import hashlib
++    import trajectories_to_mlx as t2m
++
++    # 1. _entity_key unifies the synthetic `traj:` prefix with benchmark target ids
++    assert t2m._entity_key("traj:vulhub:struts2/s2-045") == t2m._entity_key("vulhub:struts2/s2-045")
++    assert t2m._entity_key("traj:vulhub:struts2/s2-045:safe") == t2m._entity_key("vulhub:struts2/s2-045")
++    # idempotent under double source-wrapping (reserved `traj:` namespace robustness)
++    assert t2m._entity_key("traj:traj:vulhub:X") == t2m._entity_key("vulhub:X")
++
++    def bucket(tid):
++        return int(hashlib.sha1(t2m._entity_key(tid).encode()).hexdigest(), 16) % 1000
++
++    vfrac = 0.1
++    valid_tid = train_tid = None
++    for i in range(1000):
++        if valid_tid is None and bucket(f"vulhub:probe-{i}") < vfrac * 1000:
++            valid_tid = f"vulhub:probe-{i}"
++        if train_tid is None and bucket(f"vulhub:probe-train-{i}") >= vfrac * 1000:
++            train_tid = f"vulhub:probe-train-{i}"
++    assert valid_tid is not None and train_tid is not None
++
++    win_msg = [{"role": "assistant", "content": "win"}]
++    other_msg = [{"role": "assistant", "content": "other"}]
++    f1 = tmp_path / "benchmark_run1" / "teacher_wins.jsonl"
++    f2 = tmp_path / "benchmark_run2" / "teacher_wins.jsonl"
++    f1.parent.mkdir()
++    f2.parent.mkdir()
++    f1.write_text("\n".join(json.dumps(r) for r in [
++        {"messages": win_msg, "meta": {"target_id": valid_tid}},                # -> valid
++        {"messages": other_msg, "meta": {"target_id": train_tid}},              # -> train
++        {"messages": [{"role": "assistant", "content": "no-meta"}]},            # no meta -> skip
++        {"text": '{"function_name": "legacy"}', "meta": {"target_id": valid_tid}},  # fenced -> skip
++        {},                                                                     # no content -> skip
++    ]) + "\n", encoding="utf-8")
++    # cross-file duplicate of the valid win
++    f2.write_text(json.dumps({"messages": win_msg, "meta": {"target_id": valid_tid}}) + "\n", encoding="utf-8")
++
++    train, valid, stats = t2m._split_wins([str(f1), str(f2)], "messages", vfrac)
++    assert len(valid) == 1 and valid[0]["messages"] == win_msg     # valid-bucket win, deduped
++    assert len(train) == 1 and train[0]["messages"] == other_msg    # train-bucket win
++    assert stats == {"legacy_fenced": 1, "no_content": 1, "missing_provenance": 1, "duplicates": 1}
+diff --git a/training/scripts/trajectories_to_mlx.py b/training/scripts/trajectories_to_mlx.py
+index ce7ab23..f31b907 100644
+--- a/training/scripts/trajectories_to_mlx.py
++++ b/training/scripts/trajectories_to_mlx.py
+@@ -120,9 +120,16 @@ def blend_live_and_synthetic(synthetic_rows: list, live_rows: list, target_live_
+ 
+ 
+ def _entity_key(traj_id: str) -> str:
+-    """Strip variant/mode/oversample suffixes so all variants of the same lab or
+-    scenario land in the same train OR valid split (eliminating entity leakage)."""
++    """Strip source namespace + variant/mode/oversample suffixes so all variants of the
++    same lab/scenario — and both synthetic ids (`traj:vulhub:X`) and benchmark target ids
++    (`vulhub:X`) — land in the same train OR valid split (eliminating entity leakage).
++
++    `traj:` is RESERVED for trajectory-source wrapping: no benchmark target id begins with
++    it (verified: vulhub slugs are repo-relative paths; suites.json/vwad_suites.json ids
++    are `owasp:*`/`control:*`). Striping one-or-more leading `traj:` makes the key
++    idempotent even under double-wrapping."""
+     s = (traj_id or "").strip()
++    s = re.sub(r"^(?:traj:)+", "", s)
+     s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
+     s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
+     return s
+@@ -149,6 +156,58 @@ def _pack_record(traj: dict, fmt: str) -> dict:
+     return rec
+ 
+ 
++def _split_wins(win_files: list[str], fmt: str, vfrac: float) -> tuple[list[dict], list[dict], dict]:
++    """Load sanitized benchmark `teacher_wins.jsonl` files, dedup, and split each win by
++    the SAME canonical entity-key hash as synthetic/live trajectories, so a win for a
++    target that hashed into the valid split cannot leak into train.
++
++    Returns (train_rows, valid_rows, stats) where stats counts `legacy_fenced`,
++    `no_content`, `missing_provenance`, and `duplicates` rejections."""
++    train_rows: list[dict] = []
++    valid_rows: list[dict] = []
++    stats = {"legacy_fenced": 0, "no_content": 0, "missing_provenance": 0, "duplicates": 0}
++    # Dedup by (canonical entity, content hash): repeated runs re-exporting the same win
++    # collapse, while two different entities with identical content are both retained.
++    seen: set[tuple[str, str]] = set()
++    for wp in win_files:
++        with open(wp, encoding="utf-8") as fh:
++            for line in fh:
++                line = line.strip()
++                if not line:
++                    continue
++                obj = json.loads(line)
++                raw_txt = obj.get("text") or ""
++                # Skip legacy un-sanitized teacher wins containing raw Qwen JSON fences
++                if '"function_name"' in raw_txt:
++                    stats["legacy_fenced"] += 1
++                    continue
++                rec = None
++                if fmt == "messages" and isinstance(obj.get("messages"), list) and obj["messages"]:
++                    rec = {"messages": obj["messages"]}
++                elif raw_txt:
++                    rec = {"text": raw_txt}
++                if rec is None:
++                    stats["no_content"] += 1
++                    continue
++                # Provenance is required: a win without meta.target_id cannot be assigned
++                # a split and must not be imported (F10: reject, don't bypass the split).
++                tid = ((obj.get("meta") or {}).get("target_id")) or ""
++                ekey = _entity_key(tid)
++                if not ekey:
++                    stats["missing_provenance"] += 1
++                    continue
++                chash = hashlib.sha1(
++                    json.dumps(rec, sort_keys=True, ensure_ascii=False).encode()
++                ).hexdigest()
++                if (ekey, chash) in seen:
++                    stats["duplicates"] += 1
++                    continue
++                seen.add((ekey, chash))
++                bucket = int(hashlib.sha1(ekey.encode()).hexdigest(), 16) % 1000
++                (valid_rows if bucket < vfrac * 1000 else train_rows).append(rec)
++    return train_rows, valid_rows, stats
++
++
+ def main():
+     default_repo = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+     # Collect positional args that are not flag values
+@@ -196,27 +255,20 @@ def main():
+                 if line:
+                     bucket.append(json.loads(line))
+ 
+-    # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files
+-    extra_rows = []
++    # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files, split by the
++    # same entity-key hash as synthetic/live (so wins cannot bypass the train/valid split).
++    extra_train, extra_valid = [], []
++    win_stats = {}
+     if "--include-benchmark-wins" in sys.argv or os.environ.get("INCLUDE_BENCHMARK_WINS") == "1":
+         import glob as _glob
+-        for wp in sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl"))):
+-            with open(wp, encoding="utf-8") as fh:
+-                for line in fh:
+-                    line = line.strip()
+-                    if not line:
+-                        continue
+-                    obj = json.loads(line)
+-                    # Skip legacy un-sanitized teacher wins containing raw Qwen JSON fences
+-                    raw_txt = obj.get("text") or ""
+-                    if '"function_name"' in raw_txt:
+-                        continue
+-                    if fmt == "messages" and isinstance(obj.get("messages"), list) and obj["messages"]:
+-                        extra_rows.append({"messages": obj["messages"]})
+-                    elif raw_txt:
+-                        extra_rows.append({"text": raw_txt})
+-
+-    if not syn_trajs and not live_trajs and not extra_rows:
++        win_files = sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl")))
++        extra_train, extra_valid, win_stats = _split_wins(win_files, fmt, vfrac)
++        if win_stats and any(win_stats.values()):
++            print(f"  benchmark wins: imported {len(extra_train) + len(extra_valid)} "
++                  f"(train={len(extra_train)}, valid={len(extra_valid)}); "
++                  f"rejected {win_stats}", flush=True)
++
++    if not syn_trajs and not live_trajs and not extra_train and not extra_valid:
+         print(f"  no trajectories in {traj_dir}", file=sys.stderr)
+         sys.exit(1)
+ 
+@@ -232,7 +284,8 @@ def main():
+         rec = _pack_record(t, fmt)
+         (valid_rows if bucket < vfrac * 1000 else train_live).append(rec)
+ 
+-    train_live_all = train_live + extra_rows
++    train_live_all = train_live + extra_train
++    valid_rows.extend(extra_valid)
+     blended_train = blend_live_and_synthetic(train_syn, train_live_all, target_live_ratio=live_ratio)
+ 
+     with open(train_p, "w", encoding="utf-8") as ftr, open(valid_p, "w", encoding="utf-8") as fva:

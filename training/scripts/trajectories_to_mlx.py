@@ -120,9 +120,16 @@ def blend_live_and_synthetic(synthetic_rows: list, live_rows: list, target_live_
 
 
 def _entity_key(traj_id: str) -> str:
-    """Strip variant/mode/oversample suffixes so all variants of the same lab or
-    scenario land in the same train OR valid split (eliminating entity leakage)."""
+    """Strip source namespace + variant/mode/oversample suffixes so all variants of the
+    same lab/scenario — and both synthetic ids (`traj:vulhub:X`) and benchmark target ids
+    (`vulhub:X`) — land in the same train OR valid split (eliminating entity leakage).
+
+    `traj:` is RESERVED for trajectory-source wrapping: no benchmark target id begins with
+    it (verified: vulhub slugs are repo-relative paths; suites.json/vwad_suites.json ids
+    are `owasp:*`/`control:*`). Striping one-or-more leading `traj:` makes the key
+    idempotent even under double-wrapping."""
     s = (traj_id or "").strip()
+    s = re.sub(r"^(?:traj:)+", "", s)
     s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
     s = re.sub(r":(?:safe|active|recover|benign|golden|explore-safe|explore-active|v\d+)$", "", s)
     return s
@@ -147,6 +154,58 @@ def _pack_record(traj: dict, fmt: str) -> dict:
     if masked:
         rec["masked_assistant_turns"] = masked
     return rec
+
+
+def _split_wins(win_files: list[str], fmt: str, vfrac: float) -> tuple[list[dict], list[dict], dict]:
+    """Load sanitized benchmark `teacher_wins.jsonl` files, dedup, and split each win by
+    the SAME canonical entity-key hash as synthetic/live trajectories, so a win for a
+    target that hashed into the valid split cannot leak into train.
+
+    Returns (train_rows, valid_rows, stats) where stats counts `legacy_fenced`,
+    `no_content`, `missing_provenance`, and `duplicates` rejections."""
+    train_rows: list[dict] = []
+    valid_rows: list[dict] = []
+    stats = {"legacy_fenced": 0, "no_content": 0, "missing_provenance": 0, "duplicates": 0}
+    # Dedup by (canonical entity, content hash): repeated runs re-exporting the same win
+    # collapse, while two different entities with identical content are both retained.
+    seen: set[tuple[str, str]] = set()
+    for wp in win_files:
+        with open(wp, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                raw_txt = obj.get("text") or ""
+                # Skip legacy un-sanitized teacher wins containing raw Qwen JSON fences
+                if '"function_name"' in raw_txt:
+                    stats["legacy_fenced"] += 1
+                    continue
+                rec = None
+                if fmt == "messages" and isinstance(obj.get("messages"), list) and obj["messages"]:
+                    rec = {"messages": obj["messages"]}
+                elif raw_txt:
+                    rec = {"text": raw_txt}
+                if rec is None:
+                    stats["no_content"] += 1
+                    continue
+                # Provenance is required: a win without meta.target_id cannot be assigned
+                # a split and must not be imported (F10: reject, don't bypass the split).
+                tid = ((obj.get("meta") or {}).get("target_id")) or ""
+                ekey = _entity_key(tid)
+                if not ekey:
+                    stats["missing_provenance"] += 1
+                    continue
+                chash = hashlib.sha1(
+                    json.dumps(rec, sort_keys=True, ensure_ascii=False).encode()
+                ).hexdigest()
+                if (ekey, chash) in seen:
+                    stats["duplicates"] += 1
+                    continue
+                seen.add((ekey, chash))
+                bucket = int(hashlib.sha1(ekey.encode()).hexdigest(), 16) % 1000
+                (valid_rows if bucket < vfrac * 1000 else train_rows).append(rec)
+    return train_rows, valid_rows, stats
 
 
 def main():
@@ -196,27 +255,20 @@ def main():
                 if line:
                     bucket.append(json.loads(line))
 
-    # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files
-    extra_rows = []
+    # Optionally fold in pre-sanitized benchmark teacher_wins.jsonl files, split by the
+    # same entity-key hash as synthetic/live (so wins cannot bypass the train/valid split).
+    extra_train, extra_valid = [], []
+    win_stats = {}
     if "--include-benchmark-wins" in sys.argv or os.environ.get("INCLUDE_BENCHMARK_WINS") == "1":
         import glob as _glob
-        for wp in sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl"))):
-            with open(wp, encoding="utf-8") as fh:
-                for line in fh:
-                    line = line.strip()
-                    if not line:
-                        continue
-                    obj = json.loads(line)
-                    # Skip legacy un-sanitized teacher wins containing raw Qwen JSON fences
-                    raw_txt = obj.get("text") or ""
-                    if '"function_name"' in raw_txt:
-                        continue
-                    if fmt == "messages" and isinstance(obj.get("messages"), list) and obj["messages"]:
-                        extra_rows.append({"messages": obj["messages"]})
-                    elif raw_txt:
-                        extra_rows.append({"text": raw_txt})
+        win_files = sorted(_glob.glob(os.path.join(traj_dir, "benchmark_*", "teacher_wins.jsonl")))
+        extra_train, extra_valid, win_stats = _split_wins(win_files, fmt, vfrac)
+        if win_stats and any(win_stats.values()):
+            print(f"  benchmark wins: imported {len(extra_train) + len(extra_valid)} "
+                  f"(train={len(extra_train)}, valid={len(extra_valid)}); "
+                  f"rejected {win_stats}", flush=True)
 
-    if not syn_trajs and not live_trajs and not extra_rows:
+    if not syn_trajs and not live_trajs and not extra_train and not extra_valid:
         print(f"  no trajectories in {traj_dir}", file=sys.stderr)
         sys.exit(1)
 
@@ -232,7 +284,8 @@ def main():
         rec = _pack_record(t, fmt)
         (valid_rows if bucket < vfrac * 1000 else train_live).append(rec)
 
-    train_live_all = train_live + extra_rows
+    train_live_all = train_live + extra_train
+    valid_rows.extend(extra_valid)
     blended_train = blend_live_and_synthetic(train_syn, train_live_all, target_live_ratio=live_ratio)
 
     with open(train_p, "w", encoding="utf-8") as ftr, open(valid_p, "w", encoding="utf-8") as fva:

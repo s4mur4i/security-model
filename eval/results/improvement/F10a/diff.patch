@@ -1,0 +1,245 @@
+﻿diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 050a16e..af728ef 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -931,3 +931,132 @@ def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
+     assert spec["method"] == "POST"
+     assert spec["url"] == "http://127.0.0.1:8080/login.php"
+     assert spec["body"] == "user=admin&pass=123"
++
++
++def test_train_lora_rejects_zero_supervision_examples():
++    """F10a: an all-masked (zero-supervision) example must be REJECTED, not silently
++    converted to full-token labels (which would supervise system/user/tool text and
++    SRFT-masked mistake turns)."""
++    import train_lora
++
++    class _CharTokenizer:
++        """Minimal tokenizer for mask_labels_to_assistant: one token per char with
++        (i, i+1) offset mapping and a distinct <|im_end|> id."""
++        eos_token_id = 7
++        pad_token_id = 0
++        pad_token = "<pad>"
++        eos_token = "<|im_end|>"
++
++        def convert_tokens_to_ids(self, tok):
++            return 7 if tok == "<|im_end|>" else -1
++
++        def __call__(self, text, truncation=True, max_length=None,
++                     return_offsets_mapping=False, add_special_tokens=False):
++            n = len(text)
++            if truncation and max_length and n > max_length:
++                n = max_length
++            return {
++                "input_ids": [1] * n,
++                "attention_mask": [1] * n,
++                "offset_mapping": [(i, i + 1) for i in range(n)],
++            }
++
++    tok = _CharTokenizer()
++    chatml = (
++        "<|im_start|>system\nsys<|im_end|>\n"
++        "<|im_start|>user\nhi<|im_end|>\n"
++        "<|im_start|>assistant\nhello<|im_end|>"
++    )
++    mark = "<|im_start|>assistant\n"
++    body_start = chatml.index(mark) + len(mark)
++
++    # 1. normal record: assistant body supervised, everything before it masked
++    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
++    assert rec is not None
++    assert all(l == -100 for l in rec["labels"][:body_start])
++    assert all(l != -100 for l in rec["labels"][body_start:])
++
++    # 2. every assistant turn masked -> rejected (None), never full-token labels
++    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
++
++    # 3. max_length truncation cutting off the assistant turn -> rejected
++    trunc = "<|im_start|>system\n" + "x" * 200 + "<|im_end|>\n<|im_start|>assistant\nhello<|im_end|>"
++    assert train_lora.mask_labels_to_assistant(trunc, tok, 100) is None
++
++    # 4. plain text with no assistant marker -> rejected
++    assert train_lora.mask_labels_to_assistant("no chatml markers here", tok, 1000) is None
++
++    # 5. _json_to_tokens: good row -> tokens; all-masked row -> None; empty row -> None
++    good = {"messages": [{"role": "user", "content": "hi"},
++                         {"role": "assistant", "content": "hello"}]}
++    masked = {"messages": [{"role": "assistant", "content": "bad"}],
++              "masked_assistant_turns": [0]}
++    empty = {"messages": []}
++    assert train_lora._json_to_tokens(good, tok, 1000) is not None
++    assert train_lora._json_to_tokens(masked, tok, 1000) is None
++    assert train_lora._json_to_tokens(empty, tok, 1000) is None
++
++
++def test_train_lora_eos_masking_and_loader_rejection(tmp_path, capsys):
++    """F10a acceptance cases 2/5 + EOS special-token coverage: verify the loader skips
++    zero-supervision rows and that EOS tokens on non-assistant turns do not keep an
++    all-masked example alive."""
++    import train_lora
++
++    class _EosTokenizer:
++        """Char-level tokenizer that models <|im_end|> as a single EOS token with a
++        (0,0) offset (fast-tokenizer added-special-token behavior)."""
++        eos_token_id = 7
++        pad_token_id = 0
++        eos_token = "<|im_end|>"
++
++        def convert_tokens_to_ids(self, tok):
++            return 7 if tok == "<|im_end|>" else -1
++
++        def __call__(self, text, truncation=True, max_length=None,
++                     return_offsets_mapping=False, add_special_tokens=False):
++            ids, offsets = [], []
++            i, n = 0, len(text)
++            while i < n:
++                if text.startswith("<|im_end|>", i):
++                    ids.append(7)          # EOS id
++                    offsets.append((0, 0))  # added-special-token offset
++                    i += len("<|im_end|>")
++                else:
++                    ids.append(1)
++                    offsets.append((i, i + 1))
++                    i += 1
++            if truncation and max_length and len(ids) > max_length:
++                ids, offsets = ids[:max_length], offsets[:max_length]
++            return {"input_ids": ids, "attention_mask": [1] * len(ids), "offset_mapping": offsets}
++
++    tok = _EosTokenizer()
++    chatml = (
++        "<|im_start|>system\nsys<|im_end|>\n"
++        "<|im_start|>assistant\nhello<|im_end|>"
++    )
++
++    # normal: assistant body + its trailing EOS supervised; system EOS remains masked
++    rec = train_lora.mask_labels_to_assistant(chatml, tok, 1000)
++    assert rec is not None
++    # two EOS tokens: system's (masked) + assistant's (supervised, label 7)
++    eos_idx = [i for i, t in enumerate(rec["input_ids"]) if t == 7]
++    assert len(eos_idx) == 2
++    assert rec["labels"][eos_idx[0]] == -100  # system EOS stays masked
++    assert rec["labels"][eos_idx[1]] == 7      # assistant EOS supervised
++
++    # all assistant turns masked -> rejected, despite the system/assistant EOS tokens
++    assert train_lora.mask_labels_to_assistant(chatml, tok, 1000, masked_turns={0}) is None
++
++    # loader path: good row + all-masked row -> 1 row, 1 rejection, 1 message
++    p = tmp_path / "train.jsonl"
++    p.write_text(
++        json.dumps({"messages": [{"role": "assistant", "content": "hello"}]}) + "\n"
++        + json.dumps({"messages": [{"role": "assistant", "content": "bad"}],
++                      "masked_assistant_turns": [0]}) + "\n",
++        encoding="utf-8",
++    )
++    rows, rejected = train_lora._load_rows(str(p), tok, 1000)
++    assert len(rows) == 1
++    assert rejected == 1
++    assert all(r is not None for r in rows)
+diff --git a/training/scripts/train_lora.py b/training/scripts/train_lora.py
+index 2d66b42..cd176fc 100644
+--- a/training/scripts/train_lora.py
++++ b/training/scripts/train_lora.py
+@@ -88,9 +88,12 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int,
+             continue
+         if any(a <= s and e <= b for a, b in spans):
+             labels[i] = input_ids[i]
+-    # Fallback: if no assistant spans matched (e.g., plain text), train on all tokens
++    # Reject zero-supervision examples instead of silently falling back to full-token
++    # labels. A record whose assistant turns are all SRFT-masked, were truncated away by
++    # max_length, or have no <|im_start|>assistant marker would otherwise be trained as
++    # full-prompt autoregression (supervising system/user/tool text and masked mistakes).
+     if all(x == -100 for x in labels):
+-        labels = list(input_ids)
++        return None
+     return {
+         "input_ids": input_ids,
+         "attention_mask": enc["attention_mask"],
+@@ -98,6 +101,42 @@ def mask_labels_to_assistant(text: str, tokenizer, max_length: int,
+     }
+ 
+ 
++def _json_to_tokens(obj: dict, tokenizer, max_length: int):
++    """Convert one JSONL record ({text} or {messages}) into a tokenized training
++    example, or None when the record is empty or has zero supervised assistant tokens
++    (all-masked / truncated / malformed). Callers must skip None records."""
++    txt = obj.get("text")
++    if not txt and obj.get("messages"):
++        parts = []
++        for m in obj["messages"]:
++            parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
++        txt = "\n".join(parts)
++    if not txt:
++        return None
++    return mask_labels_to_assistant(
++        txt, tokenizer, max_length,
++        masked_turns=obj.get("masked_assistant_turns"),
++    )
++
++
++def _load_rows(path: str, tokenizer, max_seq_length: int):
++    """Load a JSONL file into tokenized examples. Returns (rows, rejected_count);
++    rejected = empty records + zero-supervision records (all-masked/truncated/malformed)."""
++    rows = []
++    rejected = 0
++    with open(path, encoding="utf-8") as fh:
++        for line in fh:
++            line = line.strip()
++            if not line:
++                continue
++            rec = _json_to_tokens(json.loads(line), tokenizer, max_seq_length)
++            if rec is None:
++                rejected += 1
++                continue
++            rows.append(rec)
++    return rows, rejected
++
++
+ def _adapter_has_nan(path: str) -> bool:
+     """True if any tensor in a .safetensors adapter is non-finite (NaN/Inf).
+     A late-step gradient blowup in mlx_lm leaves the SAVED final adapter all-NaN
+@@ -210,31 +249,20 @@ def run_peft(args):
+     if tok.pad_token is None:
+         tok.pad_token = tok.eos_token
+ 
+-    def load_rows(path):
+-        rows = []
+-        with open(path, encoding="utf-8") as fh:
+-            for line in fh:
+-                line = line.strip()
+-                if not line:
+-                    continue
+-                obj = json.loads(line)
+-                txt = obj.get("text")
+-                if not txt and obj.get("messages"):
+-                    parts = []
+-                    for m in obj["messages"]:
+-                        parts.append(f"<|im_start|>{m['role']}\n{m['content']}<|im_end|>")
+-                    txt = "\n".join(parts)
+-                if txt:
+-                    rows.append(
+-                        mask_labels_to_assistant(
+-                            txt, tok, args.max_seq_length,
+-                            masked_turns=obj.get("masked_assistant_turns"),
+-                        )
+-                    )
+-        return rows
+-
+-    train_ds = Dataset.from_list(load_rows(train_path))
+-    valid_ds = Dataset.from_list(load_rows(valid_path)) if os.path.exists(valid_path) else None
++    def _report_rejected(count, path):
++        if count:
++            print(f"[train_lora: peft] rejected {count} zero-supervision example(s) "
++                  f"from {os.path.basename(path)} (all-masked/truncated/malformed)", flush=True)
++
++    train_rows, train_rejected = _load_rows(train_path, tok, args.max_seq_length)
++    _report_rejected(train_rejected, train_path)
++    train_ds = Dataset.from_list(train_rows)
++    if os.path.exists(valid_path):
++        valid_rows, valid_rejected = _load_rows(valid_path, tok, args.max_seq_length)
++        _report_rejected(valid_rejected, valid_path)
++        valid_ds = Dataset.from_list(valid_rows)
++    else:
++        valid_ds = None
+ 
+     load_kw = {}
+     use_4bit = use_cuda and has_module("bitsandbytes") and os.environ.get("AGENT_LOAD_4BIT", "1") == "1"

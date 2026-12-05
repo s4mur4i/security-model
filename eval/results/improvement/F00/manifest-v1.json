@@ -1,0 +1,29 @@
+{
+  "task_id": "F00",
+  "revision": "v1",
+  "status": "IN PROGRESS",
+  "frozen_at": "2026-12-05T21:25:00+03:00",
+  "git_baseline_commit": "2a5e7af",
+  "git_baseline_subject": "Phase D: CPU merge fix for 14B GGUF export, Hermes-4-14B eval & live benchmark docs",
+  "intent": "research_only",
+  "incumbent_model": "pentest-lora-v11",
+  "candidate_models": ["hermes4-14b-v1"],
+  "reference_models": ["base", "openrouter:qwen/qwen3-coder", "openrouter:openai/gpt-4.1-mini"],
+  "metric_version": "M1@2a5e7af",
+  "metric_version_note": "pre-F01 semantics; re-freeze M2 after F01",
+  "sealed_final_inventory": "NOT_DESIGNATED",
+  "statistical_design": "OPEN",
+  "containment_status": "F00a NOT RUN",
+  "budget": "UNSET",
+  "critic_route_preferred": "openrouter/openai/gpt-6-astra (high)",
+  "critic_route_status": "BLOCKED",
+  "critic_route_available": "deepseek-account/deepseek-v4-pro (procedural only, same family)",
+  "l0_test_baseline": {"pytest": "98 passed in 5.84s", "commit": "2a5e7af"},
+  "open_items": [
+    "sealed final inventory (>=60 vulnerable targets across >=6 strata + benign set)",
+    "leakage_group / task_stratum / inference_cluster definitions",
+    "paired fixed-sample analysis contract",
+    "F00a containment manifest + boundary tests",
+    "deployment_profile (human owner) if operational release ever intended"
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "task_id": "F02",
+  "revision": "v1",
+  "title": "Token-bound OOB oracle attribution (no 'any callback' credit)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE / accept-with-changes — coverage gap (loop test + non-matching + merge), merge audit, residual F01 reachability, doc precision",
+  "resolved_findings": [
+    "verify_oob_log now requires a matching expected_token; tokenless path=/ and target_id branches removed",
+    "added non-matching-token and OWASP/VWAD merge-path tests (merge passes expected_tokens through to the now token-required verify_oob_log, so no tokenless bypass remains)",
+    "contract hypothesis wording corrected (tokenless webhook, not all webhook)",
+    "patch-provenance resolved by committing F10a/F10b/F02 together"
+  ],
+  "follow_ups": [
+    "Q-F02-02 — add a scripted-LLM active-loop integration test asserting run_engagement returns minted oob_tokens (deferred: no loop harness exists yet; production logic verified by inspection by me + critic)",
+    "F01 — separate reachability (token callback) from execution (in-band signal) in the scorer; verified_confirmed = totals.confirmed>0 OR oracle_verified still lets a token-bearing SSRF/webhook verify"
+  ],
+  "test_evidence": "101 passed in ~4.0s (oracle token-binding fully covered; no regressions)",
+  "files_changed": [
+    "eval/benchmark/oracles.py",
+    "eval/benchmark/run_benchmark.py",
+    "agent/loop.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "verify_oob_log requires expected_tokens; loop records minted oob_tokens and returns them; run_benchmark forwards them to evaluate_target_oracle.",
+  "rollback": "git checkout -- eval/benchmark/oracles.py eval/benchmark/run_benchmark.py agent/loop.py tests/test_improvements.py",
+  "next_task": "F01 (scorer semantics: VTS vs RVS, reachability vs execution)"
+}

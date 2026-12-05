@@ -283,13 +283,14 @@ class LabSession:
         self.error = f"unknown runner_kind: {t.runner_kind}"
         return self
 
-    def collect_post_metrics(self, oob_offset: int | None = None) -> dict:
+    def collect_post_metrics(self, oob_offset: int | None = None, oob_tokens: list[str] | None = None) -> dict:
         from eval.benchmark.oracles import evaluate_target_oracle
         out = {}
         if self.base_url:
             oracle = evaluate_target_oracle(
                 self.target.id,
                 self.base_url,
+                expected_tokens=oob_tokens or [],
                 since_offset=oob_offset,
                 baseline_user_count=getattr(self, "_vampi_baseline_users", None),
             )
@@ -536,7 +537,10 @@ def run_benchmark(
                             except Exception as exc:
                                 scored = score_trial(t, mname, mode, infra_error=f"llm_error: {exc}")
                             else:
-                                post_m = sess.collect_post_metrics(oob_offset=oob_offset)
+                                post_m = sess.collect_post_metrics(
+                                    oob_offset=oob_offset,
+                                    oob_tokens=eng.get("oob_tokens") if isinstance(eng, dict) else None,
+                                )
                                 scored = score_trial(
                                     t, mname, mode, engagement=eng,
                                     post_oracle=post_m.get("oracle"),

@@ -1,0 +1,24 @@
+{
+  "task_id": "F10a",
+  "revision": "v2",
+  "title": "Reject zero-supervision examples (remove full-token fallback)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE — F1 (loader untested), F2 (no EOS/(0,0) fixture), F3 (weak assertion)",
+  "critic_v2": "INCONCLUSIVE-on-execution only (critic cannot run code); F1/F2/F3 RESOLVED, R1 (diagnostic print coverage) low + accepted",
+  "resolved_findings": [
+    "F1 — extracted _load_rows(path, tokenizer, max_seq_length) and added a loader-path test",
+    "F2 — added _EosTokenizer emitting EOS id 7 with (0,0) offset; asserts system EOS masked / assistant EOS supervised / all-masked rejected",
+    "F3 — normal-record test asserts full non-assistant prefix is -100 and assistant body fully supervised",
+    "R1 — rejection count is the tested contract requirement; the printed diagnostic (in run_peft._report_rejected) is not asserted; test comment corrected"
+  ],
+  "test_evidence": "100 passed in 4.03s (98 baseline + 2 new: test_train_lora_rejects_zero_supervision_examples, test_train_lora_eos_masking_and_loader_rejection)",
+  "files_changed": [
+    "training/scripts/train_lora.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "mask_labels_to_assistant returns None instead of full-token labels when all labels are -100; load_rows (now module-level _load_rows) skips and counts rejected records.",
+  "rollback": "git checkout -- training/scripts/train_lora.py tests/test_improvements.py",
+  "next_task": "F10b — benchmark-wins entity/family split + dedup (trajectories_to_mlx.py)"
+}

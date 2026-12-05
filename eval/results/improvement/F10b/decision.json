@@ -1,0 +1,28 @@
+{
+  "task_id": "F10b",
+  "revision": "v2",
+  "title": "Split + dedup benchmark-wins by entity (no split bypass)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE / ACCEPT-WITH-CHANGES — F1 namespace, F2 content-dedup, F3 silent rejection, F4 cross-file test, F5 version guard",
+  "critic_v2": "PASS (static review) — F1-F4 resolved; F5 + D1 (contract wording) accepted as follow-ups",
+  "resolved_findings": [
+    "F1 — _entity_key strips ^(?:traj:)+ (idempotent); reserved namespace verified against suites.json/vwad_suites.json/vulhub slugs",
+    "F2 — dedup keyed on (canonical_entity, content_hash); distinct entities retained (tested)",
+    "F3 — _split_wins returns stats dict; main prints rejection counts",
+    "F4 — cross-file duplicate covered by a second teacher_wins.jsonl fixture",
+    "D1 — contract.md updated to v2 (three-value return + entity-scoped dedup)"
+  ],
+  "follow_ups": [
+    "F5 — dataset/checkpoint version guard + regenerate before retraining (release prerequisite)"
+  ],
+  "test_evidence": "101 passed in ~4.0s (100 baseline after F10a + 1 new: test_trajectories_split_wins_by_entity)",
+  "files_changed": [
+    "training/scripts/trajectories_to_mlx.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "_entity_key canonicalizes the traj: source prefix; _split_wins splits benchmark wins by the same entity hash, dedups per (entity, content), and reports rejections; wins no longer bypass the train/valid split.",
+  "rollback": "git checkout -- training/scripts/trajectories_to_mlx.py tests/test_improvements.py",
+  "next_task": "F01 (scorer semantics) or F02 (oracle attribution)"
+}
