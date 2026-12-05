@@ -64,15 +64,12 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
   skipped. 106 passed. See `F03b/decision.json`.
 - Deferred: JSON-aware extraction for `}` in string values; outbound `tools`/`tool_choice`.
 
-## F06 — retrieval correctness (`critic-f06`)  — COMPLETE
+## F06 — retrieval correctness (`critic-f06`)  — PARTIALLY-FIXED (F06 PASS; NEW-2 pending)
 
-**VERDICT: PARTIALLY-FIXED** — substantial remediation exists (product-alias table,
-`apache X` special-case, RRF fusion, product disambiguation, version-range scoring), but
-both defect classes remain reachable.
-
-- **Mis-anchoring still reachable:** `_PRODUCT_CPE_ALIASES` (`agent/dispatch.py:197-203`) maps `apache` → `{http_server, httpd, apache_http_server}` only. For `"Apache Druid 24.0.0"`, `druid` is not in the alias table, so `_query_anchor_products` (`265-278`) keeps `anchor_prods == ["apache"]` (length 1 → drop-`apache` special case does not fire) → `wanted` collapses to httpd; httpd CVEs get the +0.25 exact boost while real Druid CVEs rank below.
-- **Guard makes it worse:** `h_cve_lookup` (`1056-1080`) confirms any doc whose `cpe_products` intersects `wanted` OR whose first 450 chars contain `"apache"` → httpd CVEs are *confirmed* (not rejected) for an Apache Druid query.
-- **Unordered candidate limiting:** `_cpe_product_candidates` (`693-713`) runs one query per product with `LIMIT 40` and **no `ORDER BY`**, iterating a Python `set` in nondeterministic order → candidate membership is arbitrary/unspecified (NOT established to be oldest-first), so newer/backported-version CVEs can be excluded from version-range scoring. [corrected]
-- NEW-1: `LIMIT 40` + no `ORDER BY` over a `set` → nondeterministic candidate membership (unspecified ordering; not proven oldest-first). [corrected]
-- NEW-2: `_apply_product_disambiguation` appends expanded candidates at distance 1.0 (rank ≈0); max boost 0.65 vs top-1 Stage-1 candidate 1.0+0.25 → the expanded exact-product CVE plausibly often fails to surface at top-1 (frequency claim; needs a labeled retrieval measurement to confirm). [corrected]
-- Residual: needs a labeled query set (`Apache Druid/Kafka/Flink/httpd/Tomcat`, `nginx`, backported versions) to measure frequency; reachability proven by inspection.
+**VERDICT: FIXED for mis-anchor + ordering (F06, PASS).**
+- `_query_anchor_products` now drops the `apache` VENDOR when another product token exists
+  (e.g. "Apache Druid" → `druid`, not httpd); `non_apache[:2]` retains up to 2 products.
+- `_cpe_product_candidates` now `ORDER BY m.id DESC` (deterministic descending-ID).
+- 107 passed. See `F06/decision.json`.
+- Deferred: `_apply_product_disambiguation` NEW-2 (appended candidates rarely top-1) and a
+  labeled retrieval query set to measure frequency.

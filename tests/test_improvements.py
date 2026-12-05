@@ -509,6 +509,55 @@ def test_query_anchor_products_alias_expansion():
     _, wanted2 = dispatch._query_anchor_products("nginx 1.31.10")
     assert "nginx" in wanted2
 
+    # Apache vendor mis-anchor: a specific sub-project wins over the httpd vendor alias
+    anchor_druid, wanted_druid = dispatch._query_anchor_products("Apache Druid 24.0.0")
+    assert anchor_druid == ["druid"]
+    assert "druid" in wanted_druid and "httpd" not in wanted_druid and "http_server" not in wanted_druid
+    assert dispatch._query_anchor_products("Apache Struts 2")[0] == ["struts"]
+    assert dispatch._query_anchor_products("Apache httpd 2.4.71")[0] == ["httpd"]
+    assert dispatch._query_anchor_products("Apache 2.4.49")[0] == ["apache"]  # apache alone -> httpd
+
+    # generic words / version after "apache" do NOT displace the vendor default
+    assert dispatch._query_anchor_products("apache server")[0] == ["apache"]
+    assert dispatch._query_anchor_products("apache web server")[0] == ["apache"]
+    assert dispatch._query_anchor_products("apache 2.4")[0] == ["apache"]
+
+    # multiple unaliased products are all retained (up to the 2-product cap)
+    assert dispatch._query_anchor_products("Apache Druid Kafka 3")[0] == ["druid", "kafka"]
+
+
+def test_cpe_product_candidates_deterministic_order(tmp_path):
+    import build_fts
+
+    corpus = tmp_path / "cve_corpus.jsonl"
+    docs = [
+        {"id": "CVE-2021-00001", "type": "cve", "text": "druid a",
+         "metadata": {"cpe_products": ["druid"], "kev": False}},
+        {"id": "CVE-2024-10000", "type": "cve", "text": "druid b",
+         "metadata": {"cpe_products": ["druid"], "kev": False}},
+        {"id": "CVE-2023-00001", "type": "cve", "text": "druid c",
+         "metadata": {"cpe_products": ["druid"], "kev": False}},
+        {"id": "CVE-2024-9999", "type": "cve", "text": "druid d",
+         "metadata": {"cpe_products": ["druid"], "kev": False}},
+        {"id": "CVE-2019-00001", "type": "cve", "text": "druid e",
+         "metadata": {"cpe_products": ["druid"], "kev": False}},
+    ]
+    with open(corpus, "w", encoding="utf-8") as fh:
+        for d in docs:
+            fh.write(json.dumps(d) + "\n")
+
+    db = tmp_path / "fts.sqlite"
+    build_fts.build_from_jsonl(str(corpus), str(db), "cve")
+    r = dispatch.Retriever(chroma_dir=str(tmp_path / "no_chroma"), fts_db=str(db))
+    cands = r._cpe_product_candidates(["druid"], limit=40)
+    # Deterministic descending CVE-ID order: year-prefixed (2024 before 2023 before 2021...)
+    # and lexicographic within a year ("9999" before "10000", NOT numeric).
+    assert [c[0] for c in cands] == [
+        "CVE-2024-9999", "CVE-2024-10000", "CVE-2023-00001", "CVE-2021-00001", "CVE-2019-00001",
+    ]
+    # limit truncates deterministically too
+    assert [c[0] for c in r._cpe_product_candidates(["druid"], limit=2)] == ["CVE-2024-9999", "CVE-2024-10000"]
+
 
 def test_append_candidates_dedup_and_distance():
     merged = {"ids": [["A", "B"]], "documents": [["d1", "d2"]],

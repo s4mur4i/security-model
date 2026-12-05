@@ -263,10 +263,15 @@ def _query_anchor_products(query: str) -> tuple[list[str], set[str]] | None:
     if not prod_toks:
         return None
     anchor_prods = [t for t in prod_toks if t in _PRODUCT_CPE_ALIASES]
-    # Special case: "apache struts" / "apache tomcat" -> anchor on the specific
-    # sub-project, not the generic "apache" vendor token.
-    if "apache" in anchor_prods and len(anchor_prods) > 1:
+    # "apache" is a VENDOR, not a specific product (its alias maps to httpd). When a query
+    # names "apache" AND another product token, anchor on the SPECIFIC product — including
+    # un-aliased ones like "druid"/"kafka"/"flink" — instead of collapsing to httpd.
+    non_apache = [t for t in prod_toks if t != "apache"]
+    if "apache" in anchor_prods and non_apache:
         anchor_prods = [t for t in anchor_prods if t != "apache"]
+        if not anchor_prods:
+            # Retain up to 2 specific products (matches the generic fallback cap below).
+            anchor_prods = non_apache[:2]
     if not anchor_prods and len(prod_toks) <= 4:
         anchor_prods = prod_toks[:2]
     if not anchor_prods:
@@ -709,7 +714,7 @@ class Retriever:
                 )
                 if kev_only:
                     sql += " AND json_extract(m.meta_json, '$.kev') = 1"
-                sql += " LIMIT ?"
+                sql += " ORDER BY m.id DESC LIMIT ?"
                 for cid, doc, mjson in conn.execute(sql, (p, limit)):
                     if cid in seen:
                         continue

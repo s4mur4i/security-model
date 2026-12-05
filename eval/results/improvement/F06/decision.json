@@ -1,0 +1,28 @@
+{
+  "task_id": "F06",
+  "revision": "v2",
+  "title": "Fix Apache vendor mis-anchor + deterministic candidate ordering",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL — F1 ordering semantics, F2 generic-word filtering, F3 multi-product truncation, F4 CVE-only scope, F5 incidental mentions",
+  "critic_v2": "PASS — R1 (contract wording) + R2 (coverage) low, resolved",
+  "resolved_findings": [
+    "Apache vendor token dropped when another product token exists (druid/kafka/flink now anchor correctly)",
+    "non_apache[:2] retains up to 2 specific products (multi-product queries)",
+    "ORDER BY m.id DESC for deterministic candidate ordering (documented as descending-ID, not chronology)",
+    "generic-word/version filtering verified (apache server / apache web server / apache 2.4 -> [apache])"
+  ],
+  "follow_ups": [
+    "stronger structured CPE matching in h_cve_lookup (incidental-mention substring)",
+    "_apply_product_disambiguation NEW-2 (appended candidates rarely top-1) + labeled retrieval query set"
+  ],
+  "test_evidence": "107 passed in ~4.0s (106 baseline + extended anchor test + new ordering test)",
+  "files_changed": [
+    "agent/dispatch.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "drop 'apache' vendor when a specific product token is present; deterministic ORDER BY m.id DESC in _cpe_product_candidates.",
+  "rollback": "git checkout -- agent/dispatch.py tests/test_improvements.py",
+  "next_task": "F01c (VTS/RVS) or F00 v2 contract / F00a boundary tests"
+}

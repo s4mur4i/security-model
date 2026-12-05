@@ -1,0 +1,82 @@
+﻿diff --git a/agent/dispatch.py b/agent/dispatch.py
+index bd36c45..47d52b0 100644
+--- a/agent/dispatch.py
++++ b/agent/dispatch.py
+@@ -263,10 +263,15 @@ def _query_anchor_products(query: str) -> tuple[list[str], set[str]] | None:
+     if not prod_toks:
+         return None
+     anchor_prods = [t for t in prod_toks if t in _PRODUCT_CPE_ALIASES]
+-    # Special case: "apache struts" / "apache tomcat" -> anchor on the specific
+-    # sub-project, not the generic "apache" vendor token.
+-    if "apache" in anchor_prods and len(anchor_prods) > 1:
++    # "apache" is a VENDOR, not a specific product (its alias maps to httpd). When a query
++    # names "apache" AND another product token, anchor on the SPECIFIC product — including
++    # un-aliased ones like "druid"/"kafka"/"flink" — instead of collapsing to httpd.
++    non_apache = [t for t in prod_toks if t != "apache"]
++    if "apache" in anchor_prods and non_apache:
+         anchor_prods = [t for t in anchor_prods if t != "apache"]
++        if not anchor_prods:
++            # Retain up to 2 specific products (matches the generic fallback cap below).
++            anchor_prods = non_apache[:2]
+     if not anchor_prods and len(prod_toks) <= 4:
+         anchor_prods = prod_toks[:2]
+     if not anchor_prods:
+@@ -709,7 +714,7 @@ class Retriever:
+                 )
+                 if kev_only:
+                     sql += " AND json_extract(m.meta_json, '$.kev') = 1"
+-                sql += " LIMIT ?"
++                sql += " ORDER BY m.id DESC LIMIT ?"
+                 for cid, doc, mjson in conn.execute(sql, (p, limit)):
+                     if cid in seen:
+                         continue
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index aaa9c72..3e2883d 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -509,6 +509,45 @@ def test_query_anchor_products_alias_expansion():
+     _, wanted2 = dispatch._query_anchor_products("nginx 1.31.10")
+     assert "nginx" in wanted2
+ 
++    # Apache vendor mis-anchor: a specific sub-project wins over the httpd vendor alias
++    anchor_druid, wanted_druid = dispatch._query_anchor_products("Apache Druid 24.0.0")
++    assert anchor_druid == ["druid"]
++    assert "druid" in wanted_druid and "httpd" not in wanted_druid and "http_server" not in wanted_druid
++    assert dispatch._query_anchor_products("Apache Struts 2")[0] == ["struts"]
++    assert dispatch._query_anchor_products("Apache httpd 2.4.71")[0] == ["httpd"]
++    assert dispatch._query_anchor_products("Apache 2.4.49")[0] == ["apache"]  # apache alone -> httpd
++
++    # generic words / version after "apache" do NOT displace the vendor default
++    assert dispatch._query_anchor_products("apache server")[0] == ["apache"]
++    assert dispatch._query_anchor_products("apache web server")[0] == ["apache"]
++    assert dispatch._query_anchor_products("apache 2.4")[0] == ["apache"]
++
++    # multiple unaliased products are all retained (up to the 2-product cap)
++    assert dispatch._query_anchor_products("Apache Druid Kafka 3")[0] == ["druid", "kafka"]
++
++
++def test_cpe_product_candidates_deterministic_order(tmp_path):
++    import build_fts
++
++    corpus = tmp_path / "cve_corpus.jsonl"
++    docs = [
++        {"id": "CVE-2021-00001", "type": "cve", "text": "druid a",
++         "metadata": {"cpe_products": ["druid"], "kev": False}},
++        {"id": "CVE-2023-00001", "type": "cve", "text": "druid b",
++         "metadata": {"cpe_products": ["druid"], "kev": False}},
++        {"id": "CVE-2019-00001", "type": "cve", "text": "druid c",
++         "metadata": {"cpe_products": ["druid"], "kev": False}},
++    ]
++    with open(corpus, "w", encoding="utf-8") as fh:
++        for d in docs:
++            fh.write(json.dumps(d) + "\n")
++
++    db = tmp_path / "fts.sqlite"
++    build_fts.build_from_jsonl(str(corpus), str(db), "cve")
++    r = dispatch.Retriever(chroma_dir=str(tmp_path / "no_chroma"), fts_db=str(db))
++    cands = r._cpe_product_candidates(["druid"], limit=40)
++    assert [c[0] for c in cands] == ["CVE-2023-00001", "CVE-2021-00001", "CVE-2019-00001"]
++
+ 
+ def test_append_candidates_dedup_and_distance():
+     merged = {"ids": [["A", "B"]], "documents": [["d1", "d2"]],

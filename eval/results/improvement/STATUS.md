@@ -34,6 +34,7 @@ Cost is billed to the OpenRouter key — user authorized this budget on 2026-12-
 | F03a — strict argument parsing (no `{}` coercion) | v3 | **PASS** | PASS (critic v3; N2 non-blocking) | 104 passed; `F03a/decision.json`; F03b (native-tool lifecycle) pending |
 | F03b — native tool_calls rendering (no silent drop) | v2 | **PASS** | PASS (critic v2) | 106 passed; `F03b/decision.json`; F03c (`}`-in-string + outbound tools) deferred |
 | F06 — retrieval correctness | — | RE-VERIFIED | **PARTIALLY-FIXED** | `critic-f06`: Apache sub-project mis-anchor + unordered `LIMIT 40` candidate cut remain; see `FINDINGS-REVERIFICATION.md` |
+| F06 — Apache vendor mis-anchor + deterministic order | v2 | **PASS** | PASS (critic v2; R1/R2 resolved) | 107 passed; `F06/decision.json`; NEW-2 disambiguation + labeled set deferred |
 | F10 — training-data correctness | — | RE-VERIFIED | **CONFIRMED** (both findings) | `critic-f10`: `train_lora.py:91-93` all-masked fallback + `trajectories_to_mlx.py:235` post-split wins append; see `FINDINGS-REVERIFICATION.md` |
 | F10a — reject zero-supervision examples | v2 | **PASS** | PASS (critic: F1/F2/F3 resolved) | 100 passed; `F10a/decision.json`; fix in `train_lora.py` (return None, `_load_rows` skip+count) |
 | F10b — split + dedup benchmark wins | v2 | **PASS** | PASS (critic v2; F1-F4 resolved) | 101 passed; `F10b/decision.json`; fix in `trajectories_to_mlx.py` (`_entity_key` canonicalize + `_split_wins`); F5 version-guard follow-up |
