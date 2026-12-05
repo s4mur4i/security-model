@@ -1,0 +1,154 @@
+﻿diff --git a/agent/loop.py b/agent/loop.py
+index 865be83..d57c9d8 100644
+--- a/agent/loop.py
++++ b/agent/loop.py
+@@ -21,6 +21,7 @@ import json
+ import os
+ import re
+ import sys
++from collections import Counter
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ REPO_ROOT = os.path.dirname(HERE)
+@@ -348,6 +349,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+     stop_reason = "max_steps"
+     findings = []          # write_report calls made this engagement -> verified below
+     typed = [{"role": "user", "text": brief}]
++    tool_counts = Counter()  # resource accounting: every tool dispatch (main loop + probes)
+     for step in range(1, max_steps + 1):
+         steps_used = step
+         state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
+@@ -431,6 +433,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+                 print(f"    (called '{ident}' {max_streak + 1}× in a row — stopping)", flush=True)
+             break
+         result = disp(name, call_args, ctx)
++        tool_counts[name] += 1
+         if name == "write_report" and not result.startswith("["):
+             rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
+             rec["target"] = ctx.target_host
+@@ -467,6 +470,12 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+             return False
+         purl, expected = pr
+         res = disp("run_exploit", {"target": url, "method": "http", "payload": purl}, ctx)
++        # Loop-authored attestation, distinct from model-authored assistant turns so the
++        # scorer's "did the MODEL exploit" metric is not polluted.
++        typed.append({"role": "attestation", "tool": "run_exploit",
++                      "arguments": {"target": url, "method": "http", "payload": purl}})
++        typed.append({"role": "attestation_result", "content": res})
++        tool_counts["run_exploit"] += 1
+         return inband_rce_signal(purl, expected, res)
+ 
+     if mode == "active":
+@@ -476,7 +485,11 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+             if oob:
+                 probe_url, token = oob
+                 oob_tokens.append(token)
+-                disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
++                res = disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
++                typed.append({"role": "attestation", "tool": "run_exploit",
++                              "arguments": {"target": url, "method": "http", "payload": probe_url}})
++                typed.append({"role": "attestation_result", "content": res})
++                tool_counts["run_exploit"] += 1
+                 callback = oob_confirmed(token)
+                 if callback and exec_sig:
+                     attested_idx.add(i)
+@@ -527,6 +540,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+         "steps": steps_used,
+         "malformed": malformed,
+         "tool_errors": tool_errors,
++        "tool_counts": dict(tool_counts),
+         "elapsed_sec": round(_t.time() - t0, 2),
+         "run_path": run_path,
+         "oob_tokens": oob_tokens,
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 36275fb..9fb0765 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -295,6 +295,87 @@ def test_openai_compat_native_tools_opt_in(monkeypatch):
+     assert "grammar" in captured["body"]
+ 
+ 
++def test_run_engagement_resource_accounting():
++    import loop
++
++    class _FakeLLM:
++        backend = "fake"
++        model_name = "fake"
++
++        def __init__(self, script):
++            self.script = script
++            self.turn = 0
++
++        def generate(self, prompt, max_tokens=900, temp=0.0):
++            self.turn += 1
++            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
++
++    def _fake_disp(name, args, ctx):
++        if name == "write_report":
++            return "ok"
++        return f"[ok] {name}"
++
++    llm = _FakeLLM([
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
++        '<tool_call>{"name":"knowledge_lookup","arguments":{"query":"rce"}}</tool_call>',
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
++        "final answer no findings",
++    ])
++    eng = loop.run_engagement(
++        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=4,
++        use_adapter=False, llm=llm, dispatch_fn=_fake_disp,
++        persist_report=False, persist_run=False, quiet=True,
++    )
++    assert eng["tool_counts"] == {"cve_lookup": 2, "knowledge_lookup": 1}
++    assert eng["steps"] == 4
++
++
++def test_run_engagement_attestation_probes_not_model_attributed(monkeypatch):
++    import loop
++    import verify
++
++    class _FakeLLM:
++        backend = "fake"
++        model_name = "fake"
++
++        def __init__(self):
++            self.turn = 0
++
++        def generate(self, prompt, max_tokens=900, temp=0.0):
++            self.turn += 1
++            if self.turn == 1:
++                return ('<tool_call>{"name":"write_report","arguments":{'
++                        '"title":"RCE","severity":"high",'
++                        '"evidence":"cmd=http://127.0.0.1:8080/rce",'
++                        '"remediation":"upgrade"}}</tool_call>')
++            return "done"
++
++    def _fake_disp(name, args, ctx):
++        if name == "write_report":
++            return "ok"  # non-"[" result so the finding is recorded
++        return f"[ok] {name}"
++
++    # Model reports a finding but NEVER calls run_exploit; the loop's attestation phase does.
++    monkeypatch.setattr(verify, "rce_probe", lambda f: ("http://127.0.0.1:8080/rce", "uid=0"))
++    monkeypatch.setattr(verify, "inband_rce_signal", lambda url, exp, res: True)
++    monkeypatch.setattr(verify, "oob_probe", lambda f: None)
++    monkeypatch.setattr(verify, "oob_confirmed", lambda token: False)
++
++    eng = loop.run_engagement(
++        "127.0.0.1", "http://127.0.0.1:8080", mode="active", max_steps=3,
++        use_adapter=False, llm=_FakeLLM(), dispatch_fn=_fake_disp,
++        persist_report=False, persist_run=False, quiet=True,
++    )
++    roles = [t.get("role") for t in eng["typed"]]
++    assert "attestation" in roles and "attestation_result" in roles
++    # The attestation dispatch is counted as engagement tool use, but NOT attributed to the
++    # model (no assistant-authored run_exploit turns).
++    assert eng["tool_counts"].get("run_exploit", 0) == 1
++    model_run_exploit = [t for t in eng["typed"]
++                         if t.get("role") == "assistant" and t.get("tool") == "run_exploit"]
++    assert model_run_exploit == []
++
++
+ def test_tool_call_parser_rejects_non_object_arguments():
+     import loop
+ 

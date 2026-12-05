@@ -1,0 +1,28 @@
+{
+  "task_id": "F07-step1",
+  "revision": "v2",
+  "title": "Resource accounting + state-ledger completeness (attestation probes)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL — attestation run_exploit would pollute scorer used_exploit/premature_exploit; provenance; probe sites untested",
+  "critic_v2": "PASS (static) — R1 scorer end-to-end assertion; R2 OOB branch (same recording pattern); R3 contract clarified (returned calls)",
+  "resolved": [
+    "attestation probes recorded with distinct roles attestation/attestation_result (not assistant/tool)",
+    "scorer does NOT attribute loop-authored probes to model run_exploit (end-to-end assertion)",
+    "tool_counts counts every returned dispatch (main loop + both probe sites)",
+    "safe-mode accounting + active-mode attestation tests added"
+  ],
+  "follow_ups": [
+    "F07 no-progress loop detection (non-consecutive repeat) — deferred",
+    "separate L1 ablations — deferred"
+  ],
+  "test_evidence": "112 passed in ~4.0s (110 baseline + resource accounting + attestation tests)",
+  "files_changed": [
+    "agent/loop.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "loop returns tool_counts (Counter of returned dispatches); active-mode attestation run_exploit probes are recorded in typed with distinct roles so they are in the ledger but not model-attributed.",
+  "rollback": "git checkout -- agent/loop.py tests/test_improvements.py",
+  "next_task": "F01-deeper (structured evidence) or Docker-gated F00a/F04/F05"
+}

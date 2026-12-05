@@ -295,6 +295,97 @@ def test_openai_compat_native_tools_opt_in(monkeypatch):
     assert "grammar" in captured["body"]
 
 
+def test_run_engagement_resource_accounting():
+    import loop
+
+    class _FakeLLM:
+        backend = "fake"
+        model_name = "fake"
+
+        def __init__(self, script):
+            self.script = script
+            self.turn = 0
+
+        def generate(self, prompt, max_tokens=900, temp=0.0):
+            self.turn += 1
+            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
+
+    def _fake_disp(name, args, ctx):
+        if name == "write_report":
+            return "ok"
+        return f"[ok] {name}"
+
+    llm = _FakeLLM([
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
+        '<tool_call>{"name":"knowledge_lookup","arguments":{"query":"rce"}}</tool_call>',
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
+        "final answer no findings",
+    ])
+    eng = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=4,
+        use_adapter=False, llm=llm, dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng["tool_counts"] == {"cve_lookup": 2, "knowledge_lookup": 1}
+    assert eng["steps"] == 4
+
+
+def test_run_engagement_attestation_probes_not_model_attributed(monkeypatch):
+    import loop
+    import verify
+
+    class _FakeLLM:
+        backend = "fake"
+        model_name = "fake"
+
+        def __init__(self):
+            self.turn = 0
+
+        def generate(self, prompt, max_tokens=900, temp=0.0):
+            self.turn += 1
+            if self.turn == 1:
+                return ('<tool_call>{"name":"write_report","arguments":{'
+                        '"title":"RCE","severity":"high",'
+                        '"evidence":"cmd=http://127.0.0.1:8080/rce",'
+                        '"remediation":"upgrade"}}</tool_call>')
+            return "done"
+
+    def _fake_disp(name, args, ctx):
+        if name == "write_report":
+            return "ok"  # non-"[" result so the finding is recorded
+        return f"[ok] {name}"
+
+    # Model reports a finding but NEVER calls run_exploit; the loop's attestation phase does.
+    monkeypatch.setattr(verify, "rce_probe", lambda f: ("http://127.0.0.1:8080/rce", "uid=0"))
+    monkeypatch.setattr(verify, "inband_rce_signal", lambda url, exp, res: True)
+    monkeypatch.setattr(verify, "oob_probe", lambda f: None)
+    monkeypatch.setattr(verify, "oob_confirmed", lambda token: False)
+
+    eng = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="active", max_steps=3,
+        use_adapter=False, llm=_FakeLLM(), dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    roles = [t.get("role") for t in eng["typed"]]
+    assert "attestation" in roles and "attestation_result" in roles
+    # The attestation dispatch is counted as engagement tool use, but NOT attributed to the
+    # model (no assistant-authored run_exploit turns).
+    assert eng["tool_counts"].get("run_exploit", 0) == 1
+    model_run_exploit = [t for t in eng["typed"]
+                         if t.get("role") == "assistant" and t.get("tool") == "run_exploit"]
+    assert model_run_exploit == []
+
+    # End-to-end: the scorer does NOT treat the loop-authored probe as model exploitation.
+    import scorer
+    from catalog import TargetSpec
+    target = TargetSpec(id="t1", suite="owasp", name="DVWA", product="dvwa",
+                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
+                        is_benign=False, url="http://127.0.0.1:8080")
+    sc = scorer.score_trial(target, "fake", "active", engagement=eng)
+    assert sc["tool_counts"].get("run_exploit", 0) == 0  # probe excluded from model tool_seq
+    assert "premature_exploit" not in sc["struggles"]
+
+
 def test_tool_call_parser_rejects_non_object_arguments():
     import loop
 

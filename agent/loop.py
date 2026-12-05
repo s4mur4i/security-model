@@ -21,6 +21,7 @@ import json
 import os
 import re
 import sys
+from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.dirname(HERE)
@@ -348,6 +349,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     stop_reason = "max_steps"
     findings = []          # write_report calls made this engagement -> verified below
     typed = [{"role": "user", "text": brief}]
+    tool_counts = Counter()  # resource accounting: every tool dispatch (main loop + probes)
     for step in range(1, max_steps + 1):
         steps_used = step
         state_blk = ctx.render_state() if hasattr(ctx, "render_state") else ""
@@ -431,6 +433,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
                 print(f"    (called '{ident}' {max_streak + 1}× in a row — stopping)", flush=True)
             break
         result = disp(name, call_args, ctx)
+        tool_counts[name] += 1
         if name == "write_report" and not result.startswith("["):
             rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
             rec["target"] = ctx.target_host
@@ -467,6 +470,12 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             return False
         purl, expected = pr
         res = disp("run_exploit", {"target": url, "method": "http", "payload": purl}, ctx)
+        # Loop-authored attestation, distinct from model-authored assistant turns so the
+        # scorer's "did the MODEL exploit" metric is not polluted.
+        typed.append({"role": "attestation", "tool": "run_exploit",
+                      "arguments": {"target": url, "method": "http", "payload": purl}})
+        typed.append({"role": "attestation_result", "content": res})
+        tool_counts["run_exploit"] += 1
         return inband_rce_signal(purl, expected, res)
 
     if mode == "active":
@@ -476,7 +485,11 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             if oob:
                 probe_url, token = oob
                 oob_tokens.append(token)
-                disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
+                res = disp("run_exploit", {"target": url, "method": "http", "payload": probe_url}, ctx)
+                typed.append({"role": "attestation", "tool": "run_exploit",
+                              "arguments": {"target": url, "method": "http", "payload": probe_url}})
+                typed.append({"role": "attestation_result", "content": res})
+                tool_counts["run_exploit"] += 1
                 callback = oob_confirmed(token)
                 if callback and exec_sig:
                     attested_idx.add(i)
@@ -527,6 +540,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         "steps": steps_used,
         "malformed": malformed,
         "tool_errors": tool_errors,
+        "tool_counts": dict(tool_counts),
         "elapsed_sec": round(_t.time() - t0, 2),
         "run_path": run_path,
         "oob_tokens": oob_tokens,

@@ -88,8 +88,10 @@ is enabled — this restores *access*, not containment.
   reviewed 2× → PASS. 109 passed. `F03b-followup/decision.json`.
 
 ### F07 — state ledger + progress-aware stopping + resource accounting
-- Status: NOT RUN (pipeline/loop/dispatch). Exit: repeated no-progress loops stop; distinct
-  same-tool actions continue; all automatic + worker requests counted; separate L1 ablations.
+- **step 1 DONE (PASS, rev 2).** `tool_counts` returned; attestation probes recorded in `typed`
+  with distinct roles (not model-attributed). GPT-6.2 Astra reviewed 2× → PASS. 112 passed.
+  `F07-step1/decision.json`.
+- Remaining: no-progress loop detection (non-consecutive repeats) + separate L1 ablations.
 
 ### F08 — scoped execution + browser containment (optional)
 - Status: NOT RUN (needs F02 + reviewed threat model). Deny-by-default egress, no host
