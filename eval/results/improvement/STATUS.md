@@ -31,6 +31,7 @@ Cost is billed to the OpenRouter key — user authorized this budget on 2026-12-
 | F02 — oracle attribution / independent verification | — | RE-VERIFIED | **CONFIRMED** | `critic-f01-f02`: `oracles.py:210-217` vacuous `path=/` slice match, no token binding wired; see `FINDINGS-REVERIFICATION.md` |
 | F02 — token-bound OOB attribution | v1 | **PASS** | PASS (critic: change sound; coverage+merge resolved) | 101 passed; `F02/decision.json`; tokenless `path=/`/`target_id` credit removed; loop returns `oob_tokens`; Q-F02-02 loop-test + F01 reachability follow-ups |
 | F03 — tool protocol / dispatch contracts | — | RE-VERIFIED | **CONFIRMED** (both findings) | `critic-f03`: `loop.py:165` `{}` coercion + `llm_backend.py` native-tool gap; see `FINDINGS-REVERIFICATION.md` |
+| F03a — strict argument parsing (no `{}` coercion) | v3 | **PASS** | PASS (critic v3; N2 non-blocking) | 104 passed; `F03a/decision.json`; F03b (native-tool lifecycle) pending |
 | F06 — retrieval correctness | — | RE-VERIFIED | **PARTIALLY-FIXED** | `critic-f06`: Apache sub-project mis-anchor + unordered `LIMIT 40` candidate cut remain; see `FINDINGS-REVERIFICATION.md` |
 | F10 — training-data correctness | — | RE-VERIFIED | **CONFIRMED** (both findings) | `critic-f10`: `train_lora.py:91-93` all-masked fallback + `trajectories_to_mlx.py:235` post-split wins append; see `FINDINGS-REVERIFICATION.md` |
 | F10a — reject zero-supervision examples | v2 | **PASS** | PASS (critic: F1/F2/F3 resolved) | 100 passed; `F10a/decision.json`; fix in `train_lora.py` (return None, `_load_rows` skip+count) |

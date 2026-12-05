@@ -49,13 +49,14 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
   101 passed. See `F02/decision.json`.
 - Follow-ups: Q-F02-02 loop integration test; F01 reachability-vs-execution scorer split.
 
-## F03 — tool protocol (`critic-f03`)  — COMPLETE
+## F03 — tool protocol (`critic-f03`)  — PARTIALLY-FIXED (F03a PASS; F03b pending)
 
-**Finding A (argument parser `{}` substitution): CONFIRMED** (lenient coercion; mislabels malformed shape as missing-arg, bypasses malformed telemetry/recovery).
-- `agent/loop.py:165`: `return obj["name"], (args if isinstance(args, dict) else {})` — string/list/scalar/`null`/absent `arguments` collapse to `{}`; inner stringified-JSON `json.loads` never attempted.
-- Impact nuance: call still fires with `{}`; the observed handlers return `missing required args`-style errors, but universal fail-closed is **not established** (a handler with defaults or no mandatory args could execute). The dedicated malformed-call recovery (`loop.py:325-341`) and `malformed += 1` counter are bypassed, so `stop_reason="malformed_tool_call"` cannot trigger for this class. [corrected]
-- NEW: flat-form reconstruction (`loop.py:193-201`) is dead for **tagged** flat JSON — `parse_tool_call` already returns `{}` before the `args is None` branch runs, so hoisted keys are dropped.
-- NEW (minor): `obj["name"]` is strict (KeyError→None) while `arguments` is lenient (`{}`) — asymmetric erroring.
+**Finding A (argument parser `{}` substitution): FIXED (F03a, PASS).**
+- Original `agent/loop.py:165`: `return obj["name"], (args if isinstance(args, dict) else {})`.
+- Fixed: `_parse_call_obj` rejects non-dict arguments (None) and reconstructs flat form;
+  recovery path classifies by first non-whitespace char (rejects top-level arrays). 104
+  passed. See `F03a/decision.json`.
+- N2 accepted: prose beginning with `[` is no longer recovered (safe tradeoff).
 
 **Finding B (API adapter omits native tools / reads only `content`): CONFIRMED**.
 - `agent/llm_backend.py:319-325`: payload has no `tools`/`tool_choice`; GBNF grammar only for local URLs or `AGENT_CONSTRAINED_TOOLS=1`.

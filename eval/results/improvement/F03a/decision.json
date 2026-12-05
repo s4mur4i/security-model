@@ -1,0 +1,28 @@
+{
+  "task_id": "F03a",
+  "revision": "v3",
+  "title": "Strict tool-call argument parsing (no silent `{}` coercion)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "INCONCLUSIVE — F1 recovery boundary, F2-F5 coverage",
+  "critic_v2": "FAIL — F1 whitespace bypass, N1 numbered-prose regression",
+  "critic_v3": "PASS — N2 (prose starting with '[') non-blocking, documented",
+  "resolved_findings": [
+    "non-dict arguments (string/list/int/null/bool) now rejected (None), never coerced to {}",
+    "tagged flat form reconstructed via _flat_args",
+    "recovery boundary: first-non-whitespace-char classification rejects top-level arrays (incl. whitespace-prefixed) and preserves prose/JSON-scalar-prefix recovery",
+    "N2 accepted: prose beginning with '[' is no longer recovered (safe tradeoff vs reinterpreting array bodies)"
+  ],
+  "follow_ups": [
+    "F03b — API adapter native-tool lifecycle (llm_backend.py reads only content, omits tools/tool_call_id)"
+  ],
+  "test_evidence": "104 passed in ~4.0s (103 baseline + test_tool_call_parser_rejects_non_object_arguments)",
+  "files_changed": [
+    "agent/loop.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "parse_tool_call/robust_parse_tool_call route through _parse_call_obj (strict object validation + flat reconstruction); recovery path classifies by first non-whitespace char.",
+  "rollback": "git checkout -- agent/loop.py tests/test_improvements.py",
+  "next_task": "F03b (native-tool lifecycle) or F06 (retrieval)"
+}

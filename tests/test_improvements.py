@@ -159,6 +159,55 @@ def test_gbnf_tool_call_grammar_covers_all_tools():
     assert "<tool_call>" in g and "</tool_call>" in g
 
 
+def test_tool_call_parser_rejects_non_object_arguments():
+    import loop
+
+    # valid dict arguments preserved
+    assert loop.robust_parse_tool_call(
+        '<tool_call>{"name":"run_tool","arguments":{"tool":"httpx","target":"http://x"}}</tool_call>'
+    ) == ("run_tool", {"tool": "httpx", "target": "http://x"})
+
+    # non-dict arguments rejected (never silently coerced to {})
+    for bad in ('"nmap x"', "[1,2]", "5", "null", "true"):
+        text = f'<tool_call>{{"name":"run_tool","arguments":{bad}}}</tool_call>'
+        assert loop.robust_parse_tool_call(text) is None, bad
+
+    # tagged flat form reconstructed
+    assert loop.robust_parse_tool_call(
+        '<tool_call>{"name":"run_tool","tool":"httpx","target":"http://x"}</tool_call>'
+    ) == ("run_tool", {"tool": "httpx", "target": "http://x"})
+
+    # bare flat form reconstructed
+    assert loop.robust_parse_tool_call('{"name":"run_tool","tool":"nmap","target":"127.0.0.1"}') == (
+        "run_tool", {"tool": "nmap", "target": "127.0.0.1"}
+    )
+
+    # missing name / non-object body -> None
+    assert loop.robust_parse_tool_call('<tool_call>{"arguments":{"tool":"httpx"}}</tool_call>') is None
+    assert loop.robust_parse_tool_call('<tool_call>["not","an","object"]</tool_call>') is None
+    # a top-level list/array body must NOT be reinterpreted as its nested object
+    assert loop.robust_parse_tool_call('<tool_call>[{"name":"run_tool","arguments":{}}]</tool_call>') is None
+    # ...including when preceded by whitespace
+    assert loop.robust_parse_tool_call('<tool_call>\n[{"name":"run_tool","arguments":{}}]</tool_call>') is None
+
+    # numbered-prose prefix still recovers the bare object
+    assert loop.robust_parse_tool_call('1. Here is the call: {"name":"run_tool","arguments":{"tool":"httpx","target":"http://x"}}') == (
+        "run_tool", {"tool": "httpx", "target": "http://x"}
+    )
+
+    # name-only object -> empty args dict (documented; required-field validation is downstream)
+    assert loop.robust_parse_tool_call('<tool_call>{"name":"run_tool"}</tool_call>') == ("run_tool", {})
+
+    # arguments precedence: invalid `arguments` does NOT fall back to a valid `parameters`
+    assert loop.robust_parse_tool_call(
+        '<tool_call>{"name":"run_tool","arguments":null,"parameters":{"tool":"httpx"}}</tool_call>'
+    ) is None
+
+    # parse_tool_call (strict, tagged) also rejects non-dict arguments
+    assert loop.parse_tool_call('<tool_call>{"name":"run_tool","arguments":"nmap"}</tool_call>') is None
+    assert loop.parse_tool_call('<tool_call>{"name":"run_tool","parameters":7}</tool_call>') is None
+
+
 def test_deterministic_oracles_and_split_scoring(tmp_path):
     # Juice Shop oracle
     js = oracles.evaluate_target_oracle(

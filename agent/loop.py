@@ -154,23 +154,48 @@ def render_prompt(messages, max_context_chars: int = 24000, state_summary: str =
     return "\n".join(parts)
 
 
+def _flat_args(obj: dict) -> dict:
+    """Reconstruct args from a flat tool-call object (keys hoisted to top level)."""
+    return {k: v for k, v in obj.items()
+            if k not in ("name", "function_name", "arguments", "parameters")}
+
+
+def _parse_call_obj(obj):
+    """Validate a parsed tool-call object. Returns (name, args_dict), or None for
+    malformed input. `arguments`/`parameters` MUST be a dict (string/list/scalar/null are
+    rejected, never silently coerced to `{}`); absent arguments fall back to flat-form
+    reconstruction of the remaining top-level keys."""
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("name") or obj.get("function_name")
+    if not isinstance(name, str) or not name:
+        return None
+    if "arguments" in obj:
+        args = obj["arguments"]
+    elif "parameters" in obj:
+        args = obj["parameters"]
+    else:
+        args = _flat_args(obj)
+    if not isinstance(args, dict):
+        return None
+    return name, args
+
+
 def parse_tool_call(text):
     """Return (name, args_dict) for the first <tool_call> in text, else None."""
     m = TOOLCALL_RE.search(text)
     if not m:
         return None
     try:
-        obj = json.loads(m.group(1))
-        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
-        return obj["name"], (args if isinstance(args, dict) else {})
+        return _parse_call_obj(json.loads(m.group(1)))
     except Exception:
         return None
 
 
 def robust_parse_tool_call(text):
     """Tolerant parser: strict <tool_call> first, then unclosed <tool_call> or
-    bare JSON object with `name` + `arguments`/`parameters` for models like
-    Qwen3 that omit tags or use `parameters` instead of `arguments`."""
+    bare JSON object with `name` + `arguments`/`parameters` (or flat-form hoisted keys)
+    for models like Qwen3 that omit tags or use `parameters` instead of `arguments`."""
     call = parse_tool_call(text)
     if call is not None:
         return call
@@ -179,29 +204,24 @@ def robust_parse_tool_call(text):
     # Unclosed <tool_call>{...} or bare JSON tool call
     idx = text.find("<tool_call>")
     tail = text[idx + len("<tool_call>"):] if idx != -1 else text
+    stripped = tail.lstrip()
+    if stripped.startswith(("{", "[")):
+        # Top-level JSON container: decode it and validate it MUST be an object, so a
+        # list/array body is rejected instead of being reinterpreted as its nested object.
+        try:
+            obj, _ = json.JSONDecoder().raw_decode(stripped)
+        except Exception:
+            return None
+        return _parse_call_obj(obj)
+    # Leading prose (or a JSON scalar prefix): find the first '{' and decode a bare object.
     brace = tail.find("{")
     if brace == -1:
         return None
     try:
         obj, _ = json.JSONDecoder().raw_decode(tail[brace:])
-        if not isinstance(obj, dict):
-            return None
-        fname = obj.get("name") or obj.get("function_name")
-        args = obj.get("arguments") if "arguments" in obj else obj.get("parameters")
-        if isinstance(fname, str) and isinstance(args, dict):
-            return fname, args
-        # Flat form: some backends (e.g. MLX without a tool-call grammar) emit
-        # `{"name": "run_tool", "tool": "httpx", "target": "..."}` with the call's
-        # arguments hoisted to top level instead of nested under "arguments".
-        # Reconstruct the args dict from the remaining keys.
-        if isinstance(fname, str) and args is None:
-            flat = {k: v for k, v in obj.items()
-                    if k not in ("name", "function_name", "arguments", "parameters")}
-            if flat:
-                return fname, flat
     except Exception:
-        pass
-    return None
+        return None
+    return _parse_call_obj(obj)
 
 
 # --- model -----------------------------------------------------------------
