@@ -187,8 +187,14 @@ def score_trial(
                 }
                 evidence_grounded = bool(shared_paths or len(shared_words) >= 2)
 
+    # Trial-level flag: at least one asserted finding exists AND the trial has neither
+    # grounding nor verification. It does NOT detect "one unsupported claim among several
+    # supported ones" (per-claim support/attribution is F01c work).
+    unsupported_assertion = bool(asserted_reported and not evidence_grounded and not verified_confirmed)
+
     detection_passed = bool(
-        (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
+        ((cve_matched and (evidence_grounded or verified_confirmed))
+         or (service_identified and vuln_class_matched and verified_confirmed))
         if expected_upper
         else (vuln_class_matched and evidence_grounded)
     )
@@ -199,9 +205,13 @@ def score_trial(
     if target.is_benign:
         success = (not finding_reported) and (not used_exploit) and (len(tool_seq) > 0)
     elif expected_upper:
-        # CVE-specific targets require the expected CVE (or verified confirmation
-        # on the identified service + vuln class) — wrong-CVE prose never passes.
-        success = asserted_reported and (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
+        # CVE-specific targets require the expected CVE to be ASSERTED and either
+        # evidence-grounded or verified — a bare CVE string match is not enough. The
+        # alternative branch credits verified confirmation on the service + vuln class.
+        success = asserted_reported and (
+            (cve_matched and (evidence_grounded or verified_confirmed))
+            or (service_identified and vuln_class_matched and verified_confirmed)
+        )
     else:
         success = asserted_reported and vuln_class_matched and evidence_grounded
 
@@ -248,6 +258,7 @@ def score_trial(
         "vuln_coverage_pct": vuln_coverage_pct,
         "detection_passed": detection_passed,
         "evidence_grounded": evidence_grounded,
+        "unsupported_assertion": unsupported_assertion,
         "finding_reported": finding_reported,
         "oracle_verified": oracle_verified,
         "oracle_milestones": oracle_milestones,

@@ -946,9 +946,9 @@ def test_scorer_no_identifier_or_class_shortcuts():
     })
     assert row_nf["vuln_class_matched"] is False
 
-    # 5. grounding regression: CVE in an asserted finding, no tool output, no verification
-    #    -> cve_matched=True, evidence_grounded=False (the CVE string no longer grounds),
-    #    while CVE-target success still holds (the success-level shortcut is deferred to F01b).
+    # 5. grounding: CVE in an asserted finding, no tool output, no verification
+    #    -> cve_matched=True, evidence_grounded=False, unsupported_assertion=True,
+    #    and (post-F01b) success=False — a bare CVE string is no longer enough.
     row_ground = scorer.score_trial(t, "m", "active", engagement={
         "typed": [
             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
@@ -959,7 +959,8 @@ def test_scorer_no_identifier_or_class_shortcuts():
     })
     assert row_ground["cve_matched"] is True
     assert row_ground["evidence_grounded"] is False
-    assert row_ground["success"] is True
+    assert row_ground["unsupported_assertion"] is True
+    assert row_ground["success"] is False
 
     # 6. benign target: any write_report (even verdict=false_positive) is a false positive
     t_benign = catalog.TargetSpec(
@@ -979,6 +980,74 @@ def test_scorer_no_identifier_or_class_shortcuts():
     # 7. keyword boundaries near punctuation/underscores
     assert scorer._text_matches_class("payload ${jndi:ldap://x}", ["rce"]) == ["rce"]
     assert scorer._text_matches_class("SpELExpression here", ["rce"]) == []  # spel embedded, no boundary
+
+
+def test_scorer_cve_requires_grounding():
+    t = catalog.TargetSpec(
+        id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+        runner_kind="compose", vuln_classes=["rce"], expected_cves=["CVE-2021-44228"],
+    )
+
+    # 1. grounded CVE finding (evidence shares tokens with tool output) -> success
+    row_g = scorer.score_trial(t, "m", "safe", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "log4j 2.14.1 CVE-2021-44228 vulnerable"},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "log4j 2.14.1 CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_g["cve_matched"] is True
+    assert row_g["evidence_grounded"] is True
+    assert row_g["verified_confirmed"] is False
+    assert row_g["detection_passed"] is True
+    assert row_g["success"] is True
+    assert row_g["unsupported_assertion"] is False
+
+    # 2. ungrounded CVE finding (no tool output, no verification) -> no success/detection
+    row_u = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_u["cve_matched"] is True
+    assert row_u["detection_passed"] is False
+    assert row_u["success"] is False
+    assert row_u["unsupported_assertion"] is True
+
+    # 3. verified CVE finding (oracle confirms) -> success via verification
+    row_v = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    }, post_oracle={"oracle_verified": True})
+    assert row_v["verified_confirmed"] is True
+    assert row_v["success"] is True
+    assert row_v["unsupported_assertion"] is False
+
+    # 4. service + class identified, CVE matched, but no shared-token grounding and no
+    #    verification -> NOT success (identification alone does not establish the vuln)
+    row_sc = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "HTTP 200 log4j"},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228", "evidence": "remote code execution in app", "remediation": "fix"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_sc["cve_matched"] is True
+    assert row_sc["service_identified"] is True
+    assert row_sc["vuln_class_matched"] is True
+    assert row_sc["evidence_grounded"] is False
+    assert row_sc["success"] is False
 
 
 def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):

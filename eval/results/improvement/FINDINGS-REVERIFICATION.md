@@ -32,9 +32,12 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
 - F01a (PASS): word-boundary class matching; `cve_matched`/`vuln_class_matched` over
   asserted findings only; verdict-aware `asserted_reported` gates success; `evidence_grounded`
   no longer short-circuits on `cve_matched`. 102 passed. See `F01a/decision.json`.
-- Deferred to F01b: CVE-target success still passes on `cve_matched` without evidence
-  grounding; VTS vs RVS split; unsupported-assertion flag; aggregate `detection_pct` OR
-  shortcuts.
+- F01b (PASS): CVE-target `detection_passed`/`success` now require
+  `cve_matched AND (evidence_grounded OR verified_confirmed)`; added trial-level
+  `unsupported_assertion` flag. 103 passed. See `F01b/decision.json`.
+- Deferred to F01c: per-claim support/attribution (mixed supported+unsupported report);
+  VTS vs RVS field split; duplicate-claim dedup; uncertain-hypothesis classification;
+  aggregate `detection_pct` OR shortcuts.
 
 ## F02 — oracle attribution (`critic-f01-f02`)  — FIXED (F02, PASS)
 
