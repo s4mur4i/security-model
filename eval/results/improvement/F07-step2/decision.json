@@ -1,0 +1,26 @@
+{
+  "task_id": "F07-step2",
+  "revision": "v4",
+  "title": "Non-consecutive no-progress loop detection (repeat-budget guard)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL — double-warning on consecutive-after-warning; test coverage; 'without progress' wording",
+  "critic_v2": "FAIL — reverse ordering A B A A B A (consecutive guard didn't mark warned)",
+  "critic_v3": "FAIL (test coverage only) — guard ordering fixed, missing step-5 warning assertion",
+  "critic_v4": "PASS",
+  "resolved": [
+    "sig_counts + nudged_sigs: 3rd occurrence of an identical signature warns once, next occurrence stops",
+    "terminal pre-check gives a warned signature stop-precedence over the consecutive nudge (no double warning)",
+    "consecutive guard marks >=threshold signatures as warned (handles A B A A B A ordering)",
+    "documented as a repeat-budget heuristic (attempts), not a progress measure; reuses repeated_identical_call"
+  ],
+  "test_evidence": "116 passed in ~3.9s (115 baseline + test_run_engagement_nonconsecutive_repeat_guard)",
+  "files_changed": [
+    "agent/loop.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "a call signature issued 3+ times across the engagement (even with other tools between) warns once then aborts with repeated_identical_call; distinct args are distinct signatures.",
+  "rollback": "git checkout -- agent/loop.py tests/test_improvements.py",
+  "next_task": "Docker-gated F00a/F04/F05 (needs operator scope freeze)"
+}

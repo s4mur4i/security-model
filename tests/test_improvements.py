@@ -465,6 +465,103 @@ def test_loop_obs_flows_to_scoped_grounding():
     assert sc["unsupported_assertion"] is False
 
 
+def test_run_engagement_nonconsecutive_repeat_guard():
+    import loop
+
+    class _FakeLLM:
+        backend = "fake"
+        model_name = "fake"
+
+        def __init__(self, script):
+            self.script = script
+            self.turn = 0
+
+        def generate(self, prompt, max_tokens=900, temp=0.0):
+            self.turn += 1
+            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
+
+    def _fake_disp(name, args, ctx):
+        if name == "write_report":
+            return "ok"
+        return f"[ok] {name}"
+
+    def _call(name, **args):
+        return f'<tool_call>{{"name":"{name}","arguments":{json.dumps(args)}}}</tool_call>'
+
+    # cve(log4j) appears at steps 1,3,5,7 -> 3rd nudges, 4th (step 7) stops.
+    script = [
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+        _call("http_request", url="http://x/1"),
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+    ]
+    eng = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=8,
+        use_adapter=False, llm=_FakeLLM(script), dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng["stop_reason"] == "repeated_identical_call"
+    assert eng["steps"] == 7  # 3rd A warned at step 5, 4th A stopped at step 7
+    first_nudges = [t.get("content", "") for t in eng["typed"]
+                    if t.get("role") == "tool" and "pivot" in t.get("content", "").lower()]
+    assert len(first_nudges) == 1 and "3x" in first_nudges[0]  # one warning at the 3rd A
+
+    # reverse ordering A B A A B A: the 3rd A is also consecutive, so the consecutive guard
+    # warns at step 4 and marks it warned; the 4th A at step 6 stops (no third warning).
+    rev = [
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+    ]
+    eng_r = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=8,
+        use_adapter=False, llm=_FakeLLM(rev), dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng_r["stop_reason"] == "repeated_identical_call"
+    assert eng_r["steps"] == 6  # stopped on the 4th A at step 6
+    rev_nudges = [t.get("content", "") for t in eng_r["typed"]
+                  if t.get("role") == "tool" and "pivot" in t.get("content", "").lower()]
+    assert len(rev_nudges) == 1  # one warning (at step 4), then stop
+    mixed = [
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+        _call("knowledge_lookup", query="rce"),
+        _call("cve_lookup", query="log4j"),
+        _call("cve_lookup", query="log4j"),
+    ]
+    eng_m = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=8,
+        use_adapter=False, llm=_FakeLLM(mixed), dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng_m["stop_reason"] == "repeated_identical_call"
+    assert eng_m["steps"] == 6  # stopped on the 4th A, not warned a second time
+    nudges = [t.get("content", "") for t in eng_m["typed"]
+              if t.get("role") == "tool" and "pivot" in t.get("content", "").lower()]
+    assert len(nudges) == 1  # exactly one total-count warning
+
+    # distinct same-tool actions (different args) do NOT trip the guard
+    distinct = [
+        _call("cve_lookup", query="log4j"),
+        _call("cve_lookup", query="spring"),
+        _call("cve_lookup", query="struts"),
+    ]
+    eng2 = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=4,
+        use_adapter=False, llm=_FakeLLM(distinct), dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng2["stop_reason"] == "final_answer"
+
+
 def test_obs_stripped_from_persisted_artifacts(monkeypatch, tmp_path):
     import os
     import verify

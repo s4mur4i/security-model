@@ -341,6 +341,8 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
 
     last_call = None
     repeat_nudges = 0
+    sig_counts = Counter()  # non-consecutive repeated-call detection (no-progress loop)
+    nudged_sigs = set()
     err_streak = same_name_streak = 0
     prev_name = None
     malformed = 0
@@ -390,15 +392,28 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         name, call_args = call
         messages.append({"role": "assistant", "content": out})
         sig = (name, json.dumps(call_args, sort_keys=True))
+        sig_counts[sig] += 1
         thought = _strip_tool_call(out).strip()
         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
         if not quiet:
             print(f"[{step}] {('· ' + thought) if thought else ''}\n    -> {name}({json.dumps(call_args)})", flush=True)
+        # guard 1b pre-check: a signature that already received a total-count warning
+        # stops on its very next occurrence (takes precedence over the consecutive nudge,
+        # so the model is warned once, then stopped — never warned twice).
+        if sig in nudged_sigs:
+            stop_reason = "repeated_identical_call"
+            if not quiet:
+                print("    (repeat warned earlier — stopping)", flush=True)
+            break
         # guard 1: identical call twice in a row — soft-nudge once so the model
         # can recover/pivot (matching the stall recovery hint), abort on repeat.
         if sig == last_call:
             if repeat_nudges == 0:
                 repeat_nudges += 1
+                # A consecutive repeat at/above the budget threshold also counts as a
+                # total-count warning, so its NEXT occurrence stops (no third warning).
+                if sig_counts[sig] >= 3:
+                    nudged_sigs.add(sig)
                 nudge = (
                     f"[stall: you already ran {name} with identical arguments — do NOT repeat it. "
                     f"Pivot to a different tool (e.g. page_inspect, api_discover, http_request, "
@@ -415,6 +430,21 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             break
         last_call = sig
         repeat_nudges = 0
+        # guard 1b: NON-consecutive repeated identical call (repeat-budget). A call
+        # signature issued 3+ times across the engagement — even with other tools in
+        # between — gets one pivot nudge; distinct arguments are distinct signatures.
+        if sig_counts[sig] >= 3:
+            nudged_sigs.add(sig)
+            nudge = (
+                f"[stall: you have issued {name} with identical arguments "
+                f"{sig_counts[sig]}x across the engagement — do NOT repeat it. "
+                f"Pivot to a different tool or conclude your report.]"
+            )
+            messages.append({"role": "tool", "content": nudge})
+            typed.append({"role": "tool", "content": nudge})
+            if not quiet:
+                print("    (repeated call across engagement — injected pivot nudge)", flush=True)
+            continue
         # guard 2: same effective tool hammered consecutively without advancing.
         # Allow iterative HTTP/lookup exploration with distinct args (up to 6x for
         # http_request / run_exploit, 4x for lookups/inspectors, 3x for coarse scanners).
