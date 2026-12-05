@@ -26,16 +26,15 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
 - Original: `trajectories_to_mlx.py` appended wins after the split (`train_live_all = train_live + extra_rows`), no entity key/dedup.
 - Fixed: `_entity_key` canonicalizes the `traj:` prefix; `_split_wins` splits wins by the same entity hash, dedups per (entity, content), requires `meta.target_id`, reports rejections. 101 passed. See `F10b/decision.json`.
 
-## F01 — scorer semantics (`critic-f01-f02`)  — COMPLETE
+## F01 — scorer semantics (`critic-f01-f02`)  — PARTIALLY-FIXED (F01a PASS; F01b pending)
 
-**Finding A (identifier mentions / findings / attempts / verification conflation): CONFIRMED.**
-- `scorer.py:142`: `cve_matched` = raw substring test over `combined_report_text` (findings **plus last two assistant text turns**), so a bare CVE mention (even negative: "no evidence of CVE-…") satisfies it.
-- `scorer.py:151`: `finding_reported = len(findings) > 0` — any `write_report`, regardless of per-finding verdict (`confirmed/needs_review/false_positive` from `verify.py:183-200` is never read by the scorer).
-- `scorer.py:191`: for CVE targets `success = finding_reported and cve_matched` — `verified_confirmed` is only the *alternative* branch, not required. [corrected: the safe-mode branch still requires a finding + identifier match, not a bare mention alone]
-- Action-attempt conflation persists: `false_positive` (`scorer.py:183`) and benign success (`:187`) treat a single `run_exploit` attempt as equivalent to a finding.
-- NEW-A1: `evidence_grounded` bypassed by `cve_matched` itself (`scorer.py:160-162`).
-- NEW-A2: `_text_matches_class` substring match (`"rce" in low`) fires on "force"/"source"/"resource"/"commerce"; short ids `xss`/`xxe` likewise — spurious `vuln_class_matched`/`vuln_coverage_pct`.
-- NEW-A3: `detection_pct` (`scorer.py:316-318`) counts `cve_matched or vuln_class_matched` → mentions inflate reported detection.
+**Finding A (identifier mentions / findings / attempts / verification conflation): PARTIALLY-FIXED.**
+- F01a (PASS): word-boundary class matching; `cve_matched`/`vuln_class_matched` over
+  asserted findings only; verdict-aware `asserted_reported` gates success; `evidence_grounded`
+  no longer short-circuits on `cve_matched`. 102 passed. See `F01a/decision.json`.
+- Deferred to F01b: CVE-target success still passes on `cve_matched` without evidence
+  grounding; VTS vs RVS split; unsupported-assertion flag; aggregate `detection_pct` OR
+  shortcuts.
 
 ## F02 — oracle attribution (`critic-f01-f02`)  — FIXED (F02, PASS)
 
