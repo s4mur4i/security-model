@@ -184,6 +184,18 @@ def _parse_call_obj(obj):
 _TOOLCALL_OPEN_RE = re.compile(r"<tool_call>\s*")
 
 
+def _strip_tool_call(text):
+    """Return the assistant reasoning text that precedes the first <tool_call> (the
+    'thought'). Everything from the first <tool_call> onward is the tool call, which the loop
+    parses separately, so call arguments can never leak into the thought. Returns the trimmed
+    whole text when there is no tool call."""
+    out = text or ""
+    m = _TOOLCALL_OPEN_RE.search(out)
+    if not m:
+        return out.strip()
+    return out[:m.start()].strip()
+
+
 def parse_tool_call(text):
     """Return (name, args_dict) for the first <tool_call> in text, else None. Uses
     JSON-aware decoding so a `}` inside a string value (e.g. a query/payload) does not
@@ -359,7 +371,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
                     if not quiet:
                         print("    (repeated malformed calls — stopping)", flush=True)
                     break
-                salvaged = _strip(TOOLCALL_RE.sub("", out), ("<tool_call>", "</tool_call>"))
+                salvaged = _strip(_strip_tool_call(out), ("<tool_call>", "</tool_call>"))
                 messages.append({"role": "assistant", "content": salvaged.strip()})
                 messages.append({"role": "tool", "content":
                     "[your last tool call was malformed or too long — reissue it as a single "
@@ -375,7 +387,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         name, call_args = call
         messages.append({"role": "assistant", "content": out})
         sig = (name, json.dumps(call_args, sort_keys=True))
-        thought = TOOLCALL_RE.sub("", out).strip()
+        thought = _strip_tool_call(out).strip()
         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
         if not quiet:
             print(f"[{step}] {('· ' + thought) if thought else ''}\n    -> {name}({json.dumps(call_args)})", flush=True)

@@ -297,6 +297,30 @@ def test_tool_call_parser_rejects_non_object_arguments():
         '<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and { braces"}}</tool_call>'
     ) == ("cve_lookup", {"query": "use } and { braces"})
 
+    # JSON-aware thought extraction: a } inside a string value leaves no fragment; only the
+    # reasoning BEFORE the first <tool_call> is kept, so call args never leak into thought.
+    assert loop._strip_tool_call(
+        'Think.\n<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and {"}}</tool_call>'
+    ) == "Think."
+
+    # a second call block (and prose after the first call) never reaches the thought
+    assert loop._strip_tool_call(
+        'Think.<tool_call>{"name":"run_tool","arguments":{"tool":"httpx"}}</tool_call> More.'
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"leak"}}</tool_call>'
+    ) == "Think."
+
+    # trailing junk after a malformed/unclosed call is not part of the thought
+    assert loop._strip_tool_call(
+        'Before<tool_call>{"name":"run_tool","arguments":{}} after'
+    ) == "Before"
+
+    # a malformed block cannot cause a later valid }-containing block to leak
+    assert loop._strip_tool_call(
+        '<tool_call>{"name":"run_tool","arguments":{"tool":"httpx"}}</tool_call>'
+        '<tool_call>{bad json}</tool_call>'
+        '<tool_call>{"name":"cve_lookup","arguments":{"query":"}MARKER"}}</tool_call>'
+    ) == ""
+
 
 def test_deterministic_oracles_and_split_scoring(tmp_path):
     # Juice Shop oracle

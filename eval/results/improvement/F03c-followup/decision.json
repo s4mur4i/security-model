@@ -1,0 +1,23 @@
+{
+  "task_id": "F03c-followup",
+  "revision": "v4",
+  "title": "JSON-aware thought extraction (prefix before first <tool_call>)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_history": "v1 FAIL (second-call leakage + unclosed separator); v2 FAIL (unbounded regex fallback); v3 FAIL (trailing-junk / quoted-delimiter); v4 PASS (prefix-only semantic)",
+  "resolved": [
+    "thought = text before the first <tool_call> (unambiguous; call args can never leak)",
+    "removes all block-removal edge cases (closer/junk/quoted-delimiter) by not removing blocks at all",
+    "used in both malformed-recovery salvage and valid-turn thought"
+  ],
+  "documented_limitation": "prefix extraction discards prose after a completed call (loop is single-call-per-turn, so no real prose is lost); a literal <tool_call> inside reasoning text would end the prefix.",
+  "test_evidence": "108 passed in ~4.0s",
+  "files_changed": [
+    "agent/loop.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "_strip_tool_call returns the trimmed prefix before the first <tool_call>; replaced the truncating TOOLCALL_RE.sub.",
+  "rollback": "git checkout -- agent/loop.py tests/test_improvements.py",
+  "next_task": "F01-deeper (structured evidence linkage) or F06 NEW-2 (retrieval ranking)"
+}

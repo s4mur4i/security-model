@@ -1,0 +1,76 @@
+﻿diff --git a/agent/loop.py b/agent/loop.py
+index 16da5de..2252e0d 100644
+--- a/agent/loop.py
++++ b/agent/loop.py
+@@ -184,6 +184,18 @@ def _parse_call_obj(obj):
+ _TOOLCALL_OPEN_RE = re.compile(r"<tool_call>\s*")
+ 
+ 
++def _strip_tool_call(text):
++    """Return the assistant reasoning text that precedes the first <tool_call> (the
++    'thought'). Everything from the first <tool_call> onward is the tool call, which the loop
++    parses separately, so call arguments can never leak into the thought. Returns the text
++    unchanged when there is no tool call."""
++    out = text or ""
++    m = _TOOLCALL_OPEN_RE.search(out)
++    if not m:
++        return out.strip()
++    return out[:m.start()].strip()
++
++
+ def parse_tool_call(text):
+     """Return (name, args_dict) for the first <tool_call> in text, else None. Uses
+     JSON-aware decoding so a `}` inside a string value (e.g. a query/payload) does not
+@@ -359,7 +371,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+                     if not quiet:
+                         print("    (repeated malformed calls — stopping)", flush=True)
+                     break
+-                salvaged = _strip(TOOLCALL_RE.sub("", out), ("<tool_call>", "</tool_call>"))
++                salvaged = _strip(_strip_tool_call(out), ("<tool_call>", "</tool_call>"))
+                 messages.append({"role": "assistant", "content": salvaged.strip()})
+                 messages.append({"role": "tool", "content":
+                     "[your last tool call was malformed or too long — reissue it as a single "
+@@ -375,7 +387,7 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
+         name, call_args = call
+         messages.append({"role": "assistant", "content": out})
+         sig = (name, json.dumps(call_args, sort_keys=True))
+-        thought = TOOLCALL_RE.sub("", out).strip()
++        thought = _strip_tool_call(out).strip()
+         typed.append({"role": "assistant", "thought": thought, "tool": name, "arguments": call_args})
+         if not quiet:
+             print(f"[{step}] {('· ' + thought) if thought else ''}\n    -> {name}({json.dumps(call_args)})", flush=True)
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 9e945e9..7908d76 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -297,6 +297,30 @@ def test_tool_call_parser_rejects_non_object_arguments():
+         '<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and { braces"}}</tool_call>'
+     ) == ("cve_lookup", {"query": "use } and { braces"})
+ 
++    # JSON-aware thought extraction: a } inside a string value leaves no fragment; only the
++    # reasoning BEFORE the first <tool_call> is kept, so call args never leak into thought.
++    assert loop._strip_tool_call(
++        'Think.\n<tool_call>{"name":"cve_lookup","arguments":{"query":"use } and {"}}</tool_call>'
++    ) == "Think."
++
++    # a second call block (and prose after the first call) never reaches the thought
++    assert loop._strip_tool_call(
++        'Think.<tool_call>{"name":"run_tool","arguments":{"tool":"httpx"}}</tool_call> More.'
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"leak"}}</tool_call>'
++    ) == "Think."
++
++    # trailing junk after a malformed/unclosed call is not part of the thought
++    assert loop._strip_tool_call(
++        'Before<tool_call>{"name":"run_tool","arguments":{}} after'
++    ) == "Before"
++
++    # a malformed block cannot cause a later valid }-containing block to leak
++    assert loop._strip_tool_call(
++        '<tool_call>{"name":"run_tool","arguments":{"tool":"httpx"}}</tool_call>'
++        '<tool_call>{bad json}</tool_call>'
++        '<tool_call>{"name":"cve_lookup","arguments":{"query":"}MARKER"}}</tool_call>'
++    ) == ""
++
+ 
+ def test_deterministic_oracles_and_split_scoring(tmp_path):
+     # Juice Shop oracle
