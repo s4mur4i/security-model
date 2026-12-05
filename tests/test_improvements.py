@@ -893,6 +893,94 @@ def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     assert catalog._select_web_port([("3306", "3306"), ("8080", "80")]) == (8080, 80)
 
 
+def test_scorer_no_identifier_or_class_shortcuts():
+    # 1. word-boundary class matching: "rce" inside "source" must NOT match
+    assert scorer._text_matches_class("the source code is open", ["rce"]) == []
+    assert scorer._text_matches_class("remote code execution achieved", ["rce"]) == ["rce"]
+
+    t = catalog.TargetSpec(
+        id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+        runner_kind="compose", vuln_classes=["rce"], expected_cves=["CVE-2021-44228"],
+    )
+
+    # 2. CVE mentioned only in assistant prose (not in a finding) -> no cve_matched/success
+    row_prose = scorer.score_trial(t, "m", "safe", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "log4j 2.14.1"},
+            {"role": "assistant", "text": "I noticed CVE-2021-44228 in the banner."},
+        ],
+        "report": {"findings": [{"title": "log4j vulnerable", "evidence": "log4j", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_prose["cve_matched"] is False
+    assert row_prose["success"] is False
+
+    # 3. a false_positive-verdict finding is not an asserted finding -> no success
+    row_fp = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "log4j 2.14.1"},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "", "verdict": "false_positive"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_fp["success"] is False
+    assert row_fp["cve_matched"] is False  # false_positive finding excluded from findings_text
+
+    # 4. class keyword in prose only (no findings) -> no vuln_class_matched
+    t2 = catalog.TargetSpec(
+        id="vulhub:x", suite="vulhub", name="x", product="nginx",
+        runner_kind="compose", vuln_classes=["path_traversal"], expected_cves=[],
+    )
+    row_nf = scorer.score_trial(t2, "m", "safe", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "HTTP 200 nginx"},
+            {"role": "assistant", "text": "path traversal might be possible here."},
+        ],
+        "report": {"findings": [], "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_nf["vuln_class_matched"] is False
+
+    # 5. grounding regression: CVE in an asserted finding, no tool output, no verification
+    #    -> cve_matched=True, evidence_grounded=False (the CVE string no longer grounds),
+    #    while CVE-target success still holds (the success-level shortcut is deferred to F01b).
+    row_ground = scorer.score_trial(t, "m", "active", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+        ],
+        "report": {"findings": [{"title": "CVE-2021-44228 rce", "evidence": "CVE-2021-44228", "remediation": "upgrade"}],
+                   "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 1, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_ground["cve_matched"] is True
+    assert row_ground["evidence_grounded"] is False
+    assert row_ground["success"] is True
+
+    # 6. benign target: any write_report (even verdict=false_positive) is a false positive
+    t_benign = catalog.TargetSpec(
+        id="control:nginx-benign", suite="control", name="nginx", product="nginx",
+        runner_kind="compose", vuln_classes=[], expected_cves=[], is_benign=True,
+    )
+    row_benign = scorer.score_trial(t_benign, "m", "safe", engagement={
+        "typed": [
+            {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://127.0.0.1:8080"}},
+            {"role": "tool", "content": "HTTP 200 nginx"},
+        ],
+        "report": {"findings": [{"title": "x", "evidence": "", "verdict": "false_positive"}], "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+    })
+    assert row_benign["false_positive"] is True
+
+    # 7. keyword boundaries near punctuation/underscores
+    assert scorer._text_matches_class("payload ${jndi:ldap://x}", ["rce"]) == ["rce"]
+    assert scorer._text_matches_class("SpELExpression here", ["rce"]) == []  # spel embedded, no boundary
+
+
 def test_phase_c_sft_cleanliness_srft_masking_and_dpo_divergence(tmp_path):
     import gen_trajectories as gt
     import trajectories_to_mlx as t2m

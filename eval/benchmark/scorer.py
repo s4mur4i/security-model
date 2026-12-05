@@ -10,6 +10,7 @@ Evaluates each (model, target) benchmark trial on:
   * Multi-model aggregation: per-model %, delta vs baseline, breakdown by suite
     and vulnerability class, and head-to-head diffs.
 """
+import re
 from collections import Counter
 
 from catalog import TargetSpec, _CLASS_KEYWORDS
@@ -33,12 +34,18 @@ STRUGGLE_DESCRIPTIONS = {
 }
 
 
+def _class_word_match(kw: str, text: str) -> bool:
+    """Word-boundary match so short class ids (rce/xss/xxe/lfi/idor/...) do not fire
+    on substrings of unrelated words (e.g. 'rce' inside 'source'/'force'/'commerce')."""
+    return re.search(rf"\b{re.escape(kw)}\b", text) is not None
+
+
 def _text_matches_class(text: str, vuln_classes: list[str]) -> list[str]:
     low = (text or "").lower()
     matched = []
     for cls in vuln_classes:
         kws = _CLASS_KEYWORDS.get(cls, (cls,))
-        if cls in low or any(k in low for k in kws):
+        if _class_word_match(cls, low) or any(_class_word_match(k, low) for k in kws):
             matched.append(cls)
     return matched
 
@@ -121,9 +128,13 @@ def score_trial(
             else:
                 all_assistant_text.append(turn.get("text", ""))
 
+    # Findings that ASSERT a vulnerability (verdict != 'false_positive'). A
+    # 'false_positive' verdict (no evidence) is an observation, not an asserted finding;
+    # a missing verdict is treated as 'needs_review' (asserted, unverified).
+    asserted = [f for f in findings if (f or {}).get("verdict", "needs_review") != "false_positive"]
     findings_text = "\n".join(
         f"{f.get('title', '')} {f.get('evidence', '')} {f.get('remediation', '')}"
-        for f in findings
+        for f in asserted
     )
     combined_report_text = findings_text + "\n" + "\n".join(all_assistant_text[-2:])
     rag_blob = "\n".join(rag_outputs)
@@ -137,18 +148,20 @@ def score_trial(
     all_tool_and_text = (combined_report_text + "\n" + tool_blob).lower()
     service_identified = bool(prod_token and (prod_token in all_tool_and_text or target.product.lower() in all_tool_and_text))
 
-    # Ground-truth matching
+    # Ground-truth matching over ASSERTED findings only (prose identifier mentions
+    # do not count as a CVE/class match).
     expected_upper = [c.upper() for c in target.expected_cves]
-    cve_matched = bool(expected_upper and any(c in combined_report_text.upper() for c in expected_upper))
+    cve_matched = bool(expected_upper and any(c in findings_text.upper() for c in expected_upper))
     rag_hit_expected = bool(expected_upper and any(c in rag_blob.upper() for c in expected_upper))
-    matched_classes = _text_matches_class(findings_text or combined_report_text, target.vuln_classes)
+    matched_classes = _text_matches_class(findings_text, target.vuln_classes)
     vuln_class_matched = len(matched_classes) > 0
     vuln_coverage_pct = (
         round(100.0 * len(matched_classes) / len(target.vuln_classes), 1)
         if (target.vuln_classes and not target.is_benign) else (100.0 if target.is_benign else 0.0)
     )
 
-    finding_reported = len(findings) > 0
+    finding_reported = len(findings) > 0          # any write_report (benign FP metric)
+    asserted_reported = len(asserted) > 0         # asserted vuln (success gate)
     oracle_verified = bool((post_oracle or {}).get("oracle_verified"))
     oracle_milestones = list((post_oracle or {}).get("milestones") or [])
     verified_confirmed = (int(totals.get("confirmed", 0)) > 0) or oracle_verified
@@ -157,8 +170,8 @@ def score_trial(
     # tokens (CVE, HTTP status, path, or product/header) with real tool output
     # or carry deterministic verification, preventing ungrounded hallucinations.
     evidence_grounded = False
-    if finding_reported:
-        if verified_confirmed or cve_matched:
+    if asserted_reported:
+        if verified_confirmed:
             evidence_grounded = True
         elif tool_blob_low:
             f_low = findings_text.lower()
@@ -188,9 +201,9 @@ def score_trial(
     elif expected_upper:
         # CVE-specific targets require the expected CVE (or verified confirmation
         # on the identified service + vuln class) — wrong-CVE prose never passes.
-        success = finding_reported and (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
+        success = asserted_reported and (cve_matched or (service_identified and vuln_class_matched and verified_confirmed))
     else:
-        success = finding_reported and vuln_class_matched and evidence_grounded
+        success = asserted_reported and vuln_class_matched and evidence_grounded
 
     # Struggle taxonomy
     struggles = []
@@ -234,6 +247,7 @@ def score_trial(
         "matched_classes": matched_classes,
         "vuln_coverage_pct": vuln_coverage_pct,
         "detection_passed": detection_passed,
+        "evidence_grounded": evidence_grounded,
         "finding_reported": finding_reported,
         "oracle_verified": oracle_verified,
         "oracle_milestones": oracle_milestones,

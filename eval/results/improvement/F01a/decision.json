@@ -1,0 +1,27 @@
+{
+  "task_id": "F01a",
+  "revision": "v2",
+  "title": "Remove identifier/class-string shortcuts to proof (scorer)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL (coverage) — R1 missing grounding regression, R2 dead-code claim, R5 fallback, R6 benign fixture",
+  "critic_v2": "PASS (static) — no blocking findings; residual CVE-target success shortcut deferred to F01b",
+  "resolved_findings": [
+    "R1 — added grounding regression (cve_matched=True, evidence_grounded=False, success=True); evidence_grounded now returned in trial record",
+    "R2 — documented that grounding-shortcut removal changes evidence_grounded VALUE on CVE paths (not fully dead code)",
+    "R5 — removed except re.error fail-open fallback; added punctuation/boundary tests",
+    "R6 — added benign-only false_positive fixture (any-report FP preserved)"
+  ],
+  "follow_ups": [
+    "F01b — CVE-target success shortcut (asserted CVE can still pass without evidence grounding); VTS vs RVS split; unsupported-assertion flag; aggregate detection_pct OR shortcuts"
+  ],
+  "test_evidence": "102 passed in ~3.9s (101 baseline + test_scorer_no_identifier_or_class_shortcuts)",
+  "files_changed": [
+    "eval/benchmark/scorer.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "word-boundary class matching; cve_matched/vuln_class_matched over asserted findings only; verdict-aware asserted_reported gates success; evidence_grounded no longer short-circuits on cve_matched.",
+  "rollback": "git checkout -- eval/benchmark/scorer.py tests/test_improvements.py",
+  "next_task": "F01b (VTS/RVS + CVE-success grounding) or F03 (tool protocol)"
+}
