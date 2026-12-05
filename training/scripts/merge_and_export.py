@@ -186,10 +186,12 @@ def merge_peft_adapter(base_model: str, adapter_dir: str, out_dir: str,
     if not os.path.exists(os.path.join(adapter_dir, "adapter_config.json")):
         raise FileNotFoundError(f"No PEFT adapter_config.json found in {adapter_dir}")
 
-    print(f"[merge] Loading base model {base_model} (fp16/bf16 on CPU/GPU)...", flush=True)
+    print(f"[merge] Loading base model {base_model} (bf16/fp16 on CPU for clean LoRA merge)...", flush=True)
     dtype = torch.bfloat16 if (torch.cuda.is_available() and torch.cuda.is_bf16_supported()) else torch.float16
     tok = AutoTokenizer.from_pretrained(base_model)
-    base = AutoModelForCausalLM.from_pretrained(base_model, torch_dtype=dtype, device_map="auto" if torch.cuda.is_available() else None)
+    base = AutoModelForCausalLM.from_pretrained(
+        base_model, torch_dtype=dtype, device_map="cpu", low_cpu_mem_usage=True
+    )
 
     print(f"[merge] Applying PEFT adapter {adapter_dir} and merging weights...", flush=True)
     model = PeftModel.from_pretrained(base, adapter_dir)

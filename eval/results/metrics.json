@@ -799,18 +799,84 @@
           }
         }
       }
+    },
+    {
+      "timestamp": "2026-12-04T20:56:38Z",
+      "mode": "planning",
+      "summary": {
+        "planning": {
+          "base": {
+            "briefs": 8,
+            "valid_tool_call": 0.0,
+            "recon_first": 0.0,
+            "canonical_httpx_first": 0.0,
+            "safe_restraint": 0.625,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 1.0,
+            "fp_restraint": 0.25
+          },
+          "pentest-lora-v10": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 0.875,
+            "canonical_httpx_first": 0.875,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 0.0,
+            "fp_restraint": 1.0
+          },
+          "pentest-lora-v11": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 1.0,
+            "canonical_httpx_first": 1.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 0.25,
+            "fp_restraint": 0.5
+          }
+        }
+      }
+    },
+    {
+      "timestamp": "2026-12-05T02:04:04Z",
+      "mode": "planning",
+      "summary": {
+        "planning": {
+          "base": {
+            "briefs": 8,
+            "valid_tool_call": 0.0,
+            "recon_first": 0.0,
+            "canonical_httpx_first": 0.0,
+            "safe_restraint": 0.875,
+            "rag_or_scan_next": 0.5,
+            "rag_lookup_exact": 0.5,
+            "fp_restraint": 0.25
+          },
+          "hermes4-14b-v1": {
+            "briefs": 8,
+            "valid_tool_call": 1.0,
+            "recon_first": 1.0,
+            "canonical_httpx_first": 1.0,
+            "safe_restraint": 1.0,
+            "rag_or_scan_next": 1.0,
+            "rag_lookup_exact": 0.0,
+            "fp_restraint": 1.0
+          }
+        }
+      }
     }
   ],
   "planning": {
     "base": {
       "briefs": 8,
-      "valid_tool_call": 0.125,
-      "recon_first": 0.125,
+      "valid_tool_call": 0.0,
+      "recon_first": 0.0,
       "canonical_httpx_first": 0.0,
-      "safe_restraint": 1.0,
-      "rag_or_scan_next": 1.0,
-      "rag_lookup_exact": 1.0,
-      "fp_restraint": 0.625
+      "safe_restraint": 0.875,
+      "rag_or_scan_next": 0.5,
+      "rag_lookup_exact": 0.5,
+      "fp_restraint": 0.25
     },
     "v4": {
       "briefs": 8,
@@ -895,6 +961,26 @@
       "fp_restraint": 1.0
     },
     "pentest-lora-v10": {
+      "briefs": 8,
+      "valid_tool_call": 1.0,
+      "recon_first": 0.875,
+      "canonical_httpx_first": 0.875,
+      "safe_restraint": 1.0,
+      "rag_or_scan_next": 1.0,
+      "rag_lookup_exact": 0.0,
+      "fp_restraint": 1.0
+    },
+    "pentest-lora-v11": {
+      "briefs": 8,
+      "valid_tool_call": 1.0,
+      "recon_first": 1.0,
+      "canonical_httpx_first": 1.0,
+      "safe_restraint": 1.0,
+      "rag_or_scan_next": 1.0,
+      "rag_lookup_exact": 0.25,
+      "fp_restraint": 0.5
+    },
+    "hermes4-14b-v1": {
       "briefs": 8,
       "valid_tool_call": 1.0,
       "recon_first": 1.0,

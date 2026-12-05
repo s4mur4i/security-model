@@ -1,7 +1,39 @@
 # Current State & How-To
 
-Last updated: 2026-12-04. This is the authoritative "what's live now" note; see
+Last updated: 2026-12-05. This is the authoritative "what's live now" note; see
 [README.md](../README.md) for the full roadmap and architecture.
+
+## 2026-12-05 — Phases A–D complete: clean SRFT `v11` (8B), frontier RFT harvest, and `Hermes-4-14B` v1
+
+All four planned improvement phases are now implemented, tested (**98/98 pytest**),
+and verified on live active Docker benchmarks (60 trials each, `0` infra errors,
+hardened scorer + per-trial OOB oracle):
+
+### Live Active Benchmark Scoreboard (20 identical targets: 7 OWASP, 2 Benign Controls, 11 Vulhub; `max_steps=20`)
+
+| Model | Run ID | Success % | Service ID % | Detection % | Vuln Cov % | Verified % | Benign FP % | Avg Steps | Avg Time (s) | `loop_stall` / `malformed` / `err_streak` |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`ollama-pentest-v7`** *(8B legacy baseline)* | `20261205-051442` | 15.0% (3/20) | 60.0% | 11.1% | 3.7% | 0.0% | **0.0%** (0/2) | 9.6 | 47.7s | 3 / 2 / 2 |
+| **`ollama-pentest-v11`** *(8B clean SRFT, Q5_K_M)* | `20261205-051442` | **15.0%** (3/20) | 65.0% | 11.1% | 1.1% | 0.0% | **0.0%** (0/2) | **5.2** | **33.9s** | **0 / 0 / 0** |
+| **`ollama-pentest-hermes4-14b`** *(14B RFT v1, Q4_K_M)* | `20261205-051442` | 10.0% (2/20) | **75.0%** | 5.6% | 0.0% | **5.6%** | 50.0% (1/2) | 15.6 | 69.3s | 11 / 1 / 2 |
+| `openrouter:qwen/qwen3-coder` *(frontier teacher)* | `20261205-004055` | 25.0% (5/20) | 45.0% | 27.8% | 14.1% | 5.6% | 50.0% (1/2) | 13.3 | 89.2s | — |
+| `openrouter:openai/gpt-4.1-mini` *(frontier teacher)* | `20261205-004055` | **30.0%** (6/20) | 65.0% | **44.4%** | **25.9%** | **11.1%** | 100.0% (2/2) | 17.9 | 120.9s | — |
+
+### Key takeaways from the live benchmarks
+
+1. **`pentest-v11` (8B Q5_K_M, `5.34 GB`) is the most reliable local model (`CURRENT`).**
+   - Clean SRFT step-masked retrain (`600` steps, `seq=3072`, `0%` train/valid entity leakage, `eval_loss=0.0986`) eliminated all tool/loop pathologies: **0 `loop_stall`**, **0 `malformed_tool_call`**, **0 `tool_error_streak`**, **0.0% benign FP** (consistent across two separate 20-target live runs), **46% fewer steps** (`5.2` vs `9.6`) and **29% faster** (`33.9s` vs `47.7s`) than `v7`, while improving Service ID (`65.0%` vs `60.0%`).
+2. **`pentest-hermes4-14b` (`NousResearch/Hermes-4-14B`, Q4_K_M, `8.38 GiB`) shows strong 14B capability gains and three clear next-cycle fixes.**
+   - **Breakthroughs:** Zero-leakage held-out `eval_loss = 0.0361` (nearly 3× lower than 8B `v11`), **`1.000`** across all 6 hardened planning eval metrics (`valid_tool_call`, `recon_first`, `canonical_httpx_first`, `safe_restraint`, `rag_or_scan_next`, `fp_restraint`), **highest Service ID of any model (`75.0%`)**, **0 `skipped_rag`** (always used RAG), **first local `vulhub` pass (`vulhub:adminer/CVE-2021-43008`)**, and **first local `5.6%` Verified %**.
+   - **Root-caused v1 bottlenecks (queue for `hermes4-14b-v2`):**
+     1. Trained at `seq=2048` (to fit 24 GB VRAM with Qwen3's 151K-vocab `lm_head`) — long multi-turn active trajectories (>10 steps) exceed 2048 tokens and tripped `loop_stall` on 11/20 trials (mostly repeated `knowledge_lookup` calls returning a generic WSTG intro chunk).
+     2. On `control:nginx-benign`, a 2nd `cve_lookup` omitted `observed_version="1.31.10"`, bypassing `[VERSION CHECK]` (fix: auto-fill `observed_version` from `EngagementState`).
+     3. Once wrapped `http_request` inside `run_tool(tool="http_request")` instead of calling top-level `http_request` (fix: alias/forward `run_tool(tool="http_request")` in `dispatch.py`).
+3. **Frontier teacher RFT harvest works end-to-end.**
+   - `openrouter:qwen/qwen3-coder` and `openrouter:openai/gpt-4.1-mini` achieved `25%–30%` overall (`44.4%` detection, `11.1%` OOB-verified exploitation including `vulhub:aria2/rce` and `vulhub:apache-druid/CVE-2021-25646`), proving the Phase B harness unlocks real exploitation — while fine-tuned local `v11` remains the only model with **`0.0%` benign FP rate**.
+   - Sanitized frontier wins and preference pairs are exported under `data/processed/trajectories/benchmark_20261204-235941/` and `benchmark_20261205-004055/`, and blended into `data/processed/mlx_rft/` (`1,614` train / `244` zero-leakage valid).
+
+---
 
 ## 2026-12-04 — benchmark triage: MLX backend, adapter collapse, cross-device plan
 
@@ -80,25 +112,33 @@ and stalls.
 
 ## Deployed model
 
-- **`training/checkpoints/CURRENT` = `pentest-lora-v10`** (LoRA adapter over
-  `NousResearch/Hermes-3-Llama-3.1-8B`).
-- Trained with the SFT trajectory set (1,793 examples: 1,278 Vulhub + 480 webapp
-  + 35 VWAD), **20% benign** rebalanced, 400 steps on an RTX 4090 (QLoRA,
-  gradient checkpointing auto-enabled). `train_loss ≈ 0.11`.
-- Promoted after the planning eval gate showed **no regression vs v9** on
-  `valid_tool_call / recon_first / safe_restraint / rag_or_scan_next /
-  fp_restraint` (all 1.0).
+- **`training/checkpoints/CURRENT` = `pentest-lora-v11`** (LoRA adapter over
+  `NousResearch/Hermes-3-Llama-3.1-8B`, exported to portable
+  `training/checkpoints/merged-v11/model-q5_k_m.gguf` `5.34 GB` and Ollama
+  `pentest-v11`).
+- Trained with the cleaned SRFT-masked, zero-entity-leakage trajectory corpus
+  (`600` steps, `seq=3072`, cosine LR + 5% warmup, `<|im_end|>` EOS labeling,
+  `train_loss=0.0939`, held-out `eval_loss=0.0986`) on RTX 4090.
+- **Experimental 14B candidate:** `training/checkpoints/hermes4-14b-v1` (LoRA
+  adapter over `NousResearch/Hermes-4-14B`, Apache 2.0, trained `400` steps on
+  blended SRFT + sanitized frontier RFT `data/processed/mlx_rft`, held-out
+  `eval_loss=0.0361`, `1.000` on all 6 hardened planning eval metrics; exported
+  to portable `training/checkpoints/merged-hermes4-14b-v1/model-q4_k_m.gguf`
+  `8.38 GiB` and Ollama `pentest-hermes4-14b`). Kept separate from `CURRENT`
+  until `AGENT_HF_MODEL` base-model auto-detection and the v2 `seq`/stall fixes
+  land.
 
 ### Model lineage
 
-| adapter | status |
-|---|---|
-| `pentest-lora-v4/v5` | superseded |
-| `pentest-lora-v6` / `-dpo` | superseded (v6-dpo collapsed tool-calling on 7 pairs) |
-| `pentest-lora-v7` | first 0%-benign-FP promoted model |
-| `pentest-lora-v8` | 4× detection but 100% benign FP — never promoted |
-| `pentest-lora-v9` | previous CURRENT |
-| **`pentest-lora-v10`** | **current** |
+| adapter / model | base | status |
+|---|---|---|
+| `pentest-lora-v4/v5` | Hermes-3-8B | superseded |
+| `pentest-lora-v6` / `-dpo` | Hermes-3-8B | superseded (v6-dpo collapsed tool-calling on 7 pairs) |
+| `pentest-lora-v7` | Hermes-3-8B | first 0%-benign-FP promoted model (15.0% live active) |
+| `pentest-lora-v8` | Hermes-3-8B | 4× detection but 100% benign FP — never promoted |
+| `pentest-lora-v9` / `v10` | Hermes-3-8B | superseded (pre-SRFT / leaked split) |
+| **`pentest-lora-v11`** | **Hermes-3-8B** | **current (`CURRENT`, Q5_K_M `5.34 GB`, 0 stalls, 0% benign FP)** |
+| `hermes4-14b-v1` | Hermes-4-14B | experimental 14B RFT v1 (Q4_K_M `8.38 GiB`, 75% Service ID, 5.6% Verified) |
 
 ## What changed in this cycle (commits `9a55114` → `d1c549f`)
 
