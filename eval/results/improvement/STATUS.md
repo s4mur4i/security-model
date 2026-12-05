@@ -24,7 +24,7 @@ Cost is billed to the OpenRouter key — user authorized this budget on 2026-12-
 | Task | Revision | Status | Verdict | Evidence / next action |
 |---|---|---|---|---|
 | F00 — freeze dev contract, cohort, splits, metric version, scope/budget, stats ownership | v1 → v3 | **PASS (document readiness)** | GPT-6 Astra v3 PASS | `F00/contract-v3.md` + `F00/decision.json`; leakage graph / sealed-final / stats design / F00a still OPEN |
-| F00a — minimum containment before live activity | — | NOT RUN | — | static containment review next; live-target launch remains gated |
+| F00a — minimum containment before live activity | — | DRAFT (NOT RUN) | **FAIL (document readiness)** | `F00a/scope-manifest.md` + `F00a/boundary-tests.md` drafted; critic: manifest too abstract (needs operator-frozen concrete hosts/ports/operations), external-tool fail-closed + evaluator-isolation matrix pending; execution still Docker-gated |
 | F01 — scorer/completion semantics | — | RE-VERIFIED | **CONFIRMED** | `critic-f01-f02`: `scorer.py:142/151/191` identifier-mention shortcut + verdict-blind `finding_reported`; see `FINDINGS-REVERIFICATION.md` |
 | F01a — remove identifier/class-string shortcuts | v2 | **PASS** | PASS (critic v2) | 102 passed; `F01a/decision.json`; F01b (CVE-success grounding + VTS/RVS) deferred |
 | F01b — CVE-success grounding + unsupported-assertion | v2 | **PASS** | PASS (critic v1 scoped) | 103 passed; `F01b/decision.json`; scoring-version change; F01c (VTS/RVS + attribution) pending |
