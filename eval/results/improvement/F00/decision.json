@@ -1,0 +1,30 @@
+{
+  "task_id": "F00",
+  "revision": "v3",
+  "title": "Freeze development contract, cohort, metric version, dataset manifest",
+  "gate_verdict": "PASS (document readiness)",
+  "evidence_review_verdict": "PASS (document readiness)",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL (document readiness) — C01-C05",
+  "critic_v2": "FAIL — abbreviated hashes, broken §2.3, over-stated closures",
+  "critic_v3": "PASS (document readiness) — no blocking defect",
+  "resolved_findings": [
+    "full SHA256 digests for adapters/configs/datasets/suites/scorer",
+    "§2.3 reference repaired to the plan document",
+    "freeze scoped to adapter weights; base/tokenizer/quantized unpinned disclosed",
+    "historical figures excluded from admissible evidence pending provenance",
+    "C01-C03 marked PARTIAL; C04 RESOLVED; C05 ADDRESSED"
+  ],
+  "open_items": [
+    "transitive leakage-group graph + independence check",
+    "sealed final inventory (F14)",
+    "statistical design (leakage_group/task_stratum/inference_cluster)",
+    "F00a containment boundary tests + validation",
+    "budget",
+    "deployment profile (if ever operational)"
+  ],
+  "files_changed": [
+    "eval/results/improvement/F00/contract-v3.md"
+  ],
+  "next_task": "F00a boundary tests (Docker) or F01c/F03c/F06-NEW2 static follow-ups"
+}

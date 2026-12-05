@@ -23,7 +23,7 @@ Cost is billed to the OpenRouter key — user authorized this budget on 2026-12-
 
 | Task | Revision | Status | Verdict | Evidence / next action |
 |---|---|---|---|---|
-| F00 — freeze dev contract, cohort, splits, metric version, scope/budget, stats ownership | v1 → v2 | IN PROGRESS | **v1 FAIL (critic, document readiness)** | GPT-6 Astra review `F00/review-gpt6astra-v1.md`: C01–C05 (pin identities/hashes, denominators, qualify partition/containment claims); v2 amendments in progress |
+| F00 — freeze dev contract, cohort, splits, metric version, scope/budget, stats ownership | v1 → v3 | **PASS (document readiness)** | GPT-6 Astra v3 PASS | `F00/contract-v3.md` + `F00/decision.json`; leakage graph / sealed-final / stats design / F00a still OPEN |
 | F00a — minimum containment before live activity | — | NOT RUN | — | static containment review next; live-target launch remains gated |
 | F01 — scorer/completion semantics | — | RE-VERIFIED | **CONFIRMED** | `critic-f01-f02`: `scorer.py:142/151/191` identifier-mention shortcut + verdict-blind `finding_reported`; see `FINDINGS-REVERIFICATION.md` |
 | F01a — remove identifier/class-string shortcuts | v2 | **PASS** | PASS (critic v2) | 102 passed; `F01a/decision.json`; F01b (CVE-success grounding + VTS/RVS) deferred |
