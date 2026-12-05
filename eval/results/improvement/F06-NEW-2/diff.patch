@@ -1,0 +1,117 @@
+﻿diff --git a/agent/dispatch.py b/agent/dispatch.py
+index 47d52b0..5348bdc 100644
+--- a/agent/dispatch.py
++++ b/agent/dispatch.py
+@@ -431,23 +431,25 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
+     scored = []
+     annotated_metas = []
+     for idx in range(n):
+-        base = (n - idx) / n  # normalized Stage-1 rank in (0, 1]
++        rank = (n - idx) / n  # normalized Stage-1 rank in (0, 1], tiebreaker only
+         m = dict(metas[idx] or {})
+         cpes = _extract_cpe_products(m)
+         doc_head = (docs[idx] or "")[:300].lower()
+-        adj = 0.0
++        tier = 0.4  # default: no signal / partial overlap
++        tag = ""
+ 
+         if cpes:
+             exact = any(cp in wanted_cpes for cp in cpes)
+             if exact:
+-                adj += 0.25
++                tier = 2.0
++                tag = "exact"
+                 ver_status, ver_str = _evaluate_version_applicability(query, docs[idx] or "", wanted_cpes)
+                 if ver_status == "affected":
+-                    adj += 0.40
++                    tier = 3.0
+                     m["_version_status"] = "affected"
+                     m["_queried_version"] = ver_str
+                 elif ver_status == "not_affected":
+-                    adj -= 0.10
++                    tier = 0.2  # exact product, but the queried version is excluded
+                     m["_version_status"] = "not_affected"
+                     m["_queried_version"] = ver_str
+             else:
+@@ -465,20 +467,26 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
+                             if extra_parts:
+                                 sub_mismatch = True
+                 if sub_mismatch:
+-                    adj -= 0.35
++                    tier = 0.5
++                    tag = "sub_mismatch"
+                 elif not any_overlap:
+-                    # Completely unrelated product (e.g. MediaWiki on "nginx 1.31.10")
+-                    adj -= 0.45
++                    tier = 0.0
++                    tag = "unrelated"
+         else:
+             # Lightweight fallback when CPE metadata isn't present on the record
++            tier = 0.4
+             for p in anchor_prods:
+-                # Detect common compound product names in title/lead sentence
+                 for suffix in (" ui", "-ui", "_ui", " controller", " proxy manager", " ingress", " unit"):
+                     if (p + suffix) in doc_head and suffix.strip("-_ ") not in q_parts:
+-                        adj -= 0.30
++                        tier = 0.2
++                        tag = "compound_suffix"
+                         break
++                if tag:
++                    break
++        if tag:
++            m["_disambig"] = tag
+         annotated_metas.append(m)
+-        scored.append((base + adj, -idx, idx))
++        scored.append((tier + rank * 0.05, -idx, idx))
+ 
+     scored.sort(reverse=True)
+     order = [idx for _, _, idx in scored[:k]]
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 2facbf7..36275fb 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -587,6 +587,44 @@ def test_product_disambiguation_nginx_demotes_compounds_and_unrelated():
+     assert dispatch._apply_product_disambiguation("nginx", single, k=1) is single
+ 
+ 
++def test_product_disambiguation_exact_surfaces_above_compounds():
++    # F06 NEW-2: an APPENDED exact-product CVE (rank 3rd, distance 1.0) must surface above
++    # a Stage-1 compound sub-product. Uses exact+UNKNOWN (no Affected CPEs) so the old scorer
++    # (rank + 0.25 = 0.583) would rank it BELOW the compound (1 - 0.35 = 0.65), distinguishing
++    # old from new.
++    res = {
++        "ids": [["CVE-nginx-ui", "CVE-mediawiki", "CVE-nginx-core"]],
++        "documents": [[
++            "nginx-ui default credentials bypass",
++            "mediawiki version 1.31.10 information disclosure",
++            "nginx HTTP server memory disclosure",
++        ]],
++        "metadatas": [[
++            {"cpe_products": ["nginx_ui"]},
++            {"cpe_products": ["mediawiki"]},
++            {"cpe_products": ["nginx"]},
++        ]],
++        "distances": [[0.1, 0.2, 1.0]],  # nginx-core is the appended metadata candidate
++    }
++    out = dispatch._apply_product_disambiguation("nginx 1.31.10", res, k=3)
++    ordered = out["ids"][0]
++    assert ordered[0] == "CVE-nginx-core"  # exact (unknown-version) surfaces to top
++    assert ordered.index("CVE-nginx-core") < ordered.index("CVE-nginx-ui")
++
++    # exact+affected beats exact+unknown regardless of Stage-1 rank
++    res2 = {
++        "ids": [["CVE-nginx-unknown", "CVE-nginx-affected"]],
++        "documents": [[
++            "nginx memory disclosure",  # no Affected CPEs -> unknown applicability
++            "nginx memory disclosure (Affected CPEs: nginx/nginx (>=1.0 <2.0))",
++        ]],
++        "metadatas": [[{"cpe_products": ["nginx"]}, {"cpe_products": ["nginx"]}]],
++        "distances": [[0.1, 1.0]],
++    }
++    out2 = dispatch._apply_product_disambiguation("nginx 1.31.10", res2, k=2)
++    assert out2["ids"][0][0] == "CVE-nginx-affected"
++
++
+ def test_query_anchor_products_alias_expansion():
+     assert dispatch._query_anchor_products("CVE-2021-44228") is None  # explicit CVE id
+     assert dispatch._query_anchor_products("latest web server") is None  # generic words only

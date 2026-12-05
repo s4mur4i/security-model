@@ -431,23 +431,25 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
     scored = []
     annotated_metas = []
     for idx in range(n):
-        base = (n - idx) / n  # normalized Stage-1 rank in (0, 1]
+        rank = (n - idx) / n  # normalized Stage-1 rank in (0, 1], tiebreaker only
         m = dict(metas[idx] or {})
         cpes = _extract_cpe_products(m)
         doc_head = (docs[idx] or "")[:300].lower()
-        adj = 0.0
+        tier = 0.4  # default: no signal / partial overlap
+        tag = ""
 
         if cpes:
             exact = any(cp in wanted_cpes for cp in cpes)
             if exact:
-                adj += 0.25
+                tier = 2.0
+                tag = "exact"
                 ver_status, ver_str = _evaluate_version_applicability(query, docs[idx] or "", wanted_cpes)
                 if ver_status == "affected":
-                    adj += 0.40
+                    tier = 3.0
                     m["_version_status"] = "affected"
                     m["_queried_version"] = ver_str
                 elif ver_status == "not_affected":
-                    adj -= 0.10
+                    tier = 0.2  # exact product, but the queried version is excluded
                     m["_version_status"] = "not_affected"
                     m["_queried_version"] = ver_str
             else:
@@ -465,20 +467,26 @@ def _apply_product_disambiguation(query: str, res: dict, k: int) -> dict:
                             if extra_parts:
                                 sub_mismatch = True
                 if sub_mismatch:
-                    adj -= 0.35
+                    tier = 0.5
+                    tag = "sub_mismatch"
                 elif not any_overlap:
-                    # Completely unrelated product (e.g. MediaWiki on "nginx 1.31.10")
-                    adj -= 0.45
+                    tier = 0.0
+                    tag = "unrelated"
         else:
             # Lightweight fallback when CPE metadata isn't present on the record
+            tier = 0.4
             for p in anchor_prods:
-                # Detect common compound product names in title/lead sentence
                 for suffix in (" ui", "-ui", "_ui", " controller", " proxy manager", " ingress", " unit"):
                     if (p + suffix) in doc_head and suffix.strip("-_ ") not in q_parts:
-                        adj -= 0.30
+                        tier = 0.2
+                        tag = "compound_suffix"
                         break
+                if tag:
+                    break
+        if tag:
+            m["_disambig"] = tag
         annotated_metas.append(m)
-        scored.append((base + adj, -idx, idx))
+        scored.append((tier + rank * 0.05, -idx, idx))
 
     scored.sort(reverse=True)
     order = [idx for _, _, idx in scored[:k]]

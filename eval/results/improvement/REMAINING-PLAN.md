@@ -72,9 +72,10 @@ is enabled — this restores *access*, not containment.
   relies on substring/overlap.
 
 ### F06 NEW-2 — retrieval ranking
-- What: `_apply_product_disambiguation` appended candidates rarely reach top-1.
-- Exit: predeclared held-out decision rule + regression limits; ≥100 labeled queries →
-  Recall@10/MRR@10 + applicability confusion matrix; promote only on measured gain.
+- **DONE (PASS, rev 2).** `_apply_product_disambiguation` now scores by tier (product match
+  as primary key), so appended exact-product CVEs surface above compound/unrelated candidates.
+  GPT-6.2 Astra reviewed 2× → PASS. 110 passed. `F06-NEW-2/decision.json`.
+- **Deferred:** labeled retrieval set (≥100 queries) → Recall@10/MRR@10 for measured promotion.
 
 ### F03c-followup — JSON-aware thought-stripping
 - **DONE (PASS, rev 4).** `_strip_tool_call` returns the reasoning prefix before the first

@@ -587,6 +587,44 @@ def test_product_disambiguation_nginx_demotes_compounds_and_unrelated():
     assert dispatch._apply_product_disambiguation("nginx", single, k=1) is single
 
 
+def test_product_disambiguation_exact_surfaces_above_compounds():
+    # F06 NEW-2: an APPENDED exact-product CVE (rank 3rd, distance 1.0) must surface above
+    # a Stage-1 compound sub-product. Uses exact+UNKNOWN (no Affected CPEs) so the old scorer
+    # (rank + 0.25 = 0.583) would rank it BELOW the compound (1 - 0.35 = 0.65), distinguishing
+    # old from new.
+    res = {
+        "ids": [["CVE-nginx-ui", "CVE-mediawiki", "CVE-nginx-core"]],
+        "documents": [[
+            "nginx-ui default credentials bypass",
+            "mediawiki version 1.31.10 information disclosure",
+            "nginx HTTP server memory disclosure",
+        ]],
+        "metadatas": [[
+            {"cpe_products": ["nginx_ui"]},
+            {"cpe_products": ["mediawiki"]},
+            {"cpe_products": ["nginx"]},
+        ]],
+        "distances": [[0.1, 0.2, 1.0]],  # nginx-core is the appended metadata candidate
+    }
+    out = dispatch._apply_product_disambiguation("nginx 1.31.10", res, k=3)
+    ordered = out["ids"][0]
+    assert ordered[0] == "CVE-nginx-core"  # exact (unknown-version) surfaces to top
+    assert ordered.index("CVE-nginx-core") < ordered.index("CVE-nginx-ui")
+
+    # exact+affected beats exact+unknown regardless of Stage-1 rank
+    res2 = {
+        "ids": [["CVE-nginx-unknown", "CVE-nginx-affected"]],
+        "documents": [[
+            "nginx memory disclosure",  # no Affected CPEs -> unknown applicability
+            "nginx memory disclosure (Affected CPEs: nginx/nginx (>=1.0 <2.0))",
+        ]],
+        "metadatas": [[{"cpe_products": ["nginx"]}, {"cpe_products": ["nginx"]}]],
+        "distances": [[0.1, 1.0]],
+    }
+    out2 = dispatch._apply_product_disambiguation("nginx 1.31.10", res2, k=2)
+    assert out2["ids"][0][0] == "CVE-nginx-affected"
+
+
 def test_query_anchor_products_alias_expansion():
     assert dispatch._query_anchor_products("CVE-2021-44228") is None  # explicit CVE id
     assert dispatch._query_anchor_products("latest web server") is None  # generic words only
