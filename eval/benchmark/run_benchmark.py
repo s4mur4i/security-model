@@ -133,6 +133,10 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
 
 # --- Lab container lifecycle -----------------------------------------------
 BENCH_NETWORK = os.environ.get("AGENT_BENCH_NETWORK", "secbench-net")
+SCOPED_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped")
+EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")
+# Authorized lab host ports (scoped tools may reach ONLY these on host-gateway).
+_LAB_TCP_PORTS = "80,3000,4000,5000,8080,18081:18091,18100,18101"
 
 
 def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
@@ -144,6 +148,73 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
     if chk.returncode == 0:
         return True
     res = subprocess.run(["docker", "network", "create", name], capture_output=True)
+    return res.returncode == 0
+
+
+def _ensure_fail_closed_networks() -> bool:
+    """Create the two egress-restricted tool networks (F00a). Idempotent. The
+    DOCKER-USER iptables rules are applied separately (see _apply_fail_closed_rules)."""
+    if not shutil.which("docker"):
+        return False
+    for net, subnet in ((SCOPED_NETWORK, "172.28.0.0/24"), (EXT_NETWORK, "172.29.0.0/24")):
+        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True)
+        if chk.returncode != 0:
+            res = subprocess.run([
+                "docker", "network", "create", net,
+                "-o", "com.docker.network.bridge.enable_icc=false",
+                "--subnet", subnet,
+            ], capture_output=True)
+            if res.returncode != 0:
+                return False
+    return True
+
+
+def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
+    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped
+    tools reach ONLY host-gateway on authorized lab ports and external tools reach
+    ONLY the allowlist proxy. Runs inside the Docker daemon VM via nsenter (Docker
+    Desktop / Linux dockerd). Gated by AGENT_FAIL_CLOSED=1. Idempotent.
+
+    NOTE: this is a DRAFT, NOT yet deployable. Remaining critical gaps (recorded in
+    F00a-step2 review): DOCKER-USER is a forwarding hook and does not cover host-INPUT
+    paths, the gateway must be derived dynamically (Docker-Desktop-specific 192.168.65.254),
+    IPv6/DNS egress is not covered, and this must be smoke-tested before AGENT_FAIL_CLOSED=1."""
+    import ipaddress
+    from urllib.parse import urlparse
+
+    gw = host_gateway or os.environ.get("AGENT_HOST_GATEWAY", "192.168.65.254")
+    try:
+        ipaddress.ip_address(gw)  # validate literal address (no shell injection)
+    except ValueError:
+        return False
+    proxy = urlparse(os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128"))
+    try:
+        proxy_ip = str(ipaddress.ip_address(proxy.hostname or ""))
+        proxy_port = int(proxy.port or 3128)
+    except ValueError:
+        return False
+    lines = [
+        "set -e",
+        "iptables -N SECBENCH_FILTER 2>/dev/null || true",
+        "iptables -F SECBENCH_FILTER",
+        "iptables -C DOCKER-USER -j SECBENCH_FILTER 2>/dev/null || "
+        "iptables -I DOCKER-USER 1 -j SECBENCH_FILTER",
+        # scoped tools: only host-gateway on the authorized lab ports
+        f"iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -d {gw}/32 -p tcp "
+        f"-m multiport --dports {_LAB_TCP_PORTS} -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
+        # external tools: only the allowlist proxy
+        f"iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -d {proxy_ip}/32 -p tcp --dport {proxy_port} -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP",
+    ]
+    script = "\n".join(lines)
+    res = subprocess.run(
+        ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
+         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "sh", "-c", script],
+        capture_output=True, text=True, timeout=120,
+    )
     return res.returncode == 0
 
 
@@ -276,8 +347,16 @@ class LabSession:
                     pass
             self._prev_net = os.environ.get("AGENT_DOCKER_NETWORK")
             if use_net:
-                # Host tools still hit 127.0.0.1; runner.py rewrites 127.0.0.1 -> host.docker.internal on bridge
-                os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
+                if os.environ.get("AGENT_FAIL_CLOSED", "").strip().lower() == "1":
+                    # F00a fail-closed: scoped tools join the egress-restricted network;
+                    # external tools join the isolated network via the allowlist proxy.
+                    if _ensure_fail_closed_networks() and _apply_fail_closed_rules():
+                        os.environ["AGENT_DOCKER_NETWORK"] = SCOPED_NETWORK
+                    else:
+                        self.error = "fail-closed network could not be applied (F00a not met)"
+                else:
+                    # Legacy: tools reach the lab via host-gateway on the permissive bridge.
+                    os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
             return self
 
         self.error = f"unknown runner_kind: {t.runner_kind}"

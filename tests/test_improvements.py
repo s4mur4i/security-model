@@ -1431,6 +1431,73 @@ def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
         assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
 
 
+def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
+    import runner
+
+    # Fail-closed defaults: scoped tools and external tools do NOT default to `bridge`.
+    assert runner.DOCKER_NETWORK == "secbench-scoped"
+    assert runner.EXT_NETWORK == "secbench-ext"
+    assert "bridge" in runner.SCOPED_NETS and "secbench-scoped" in runner.SCOPED_NETS
+
+    # Loopback rewrite fires on the scoped network, not on a custom network.
+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
+    assert runner._docker_rewrite_loopback("http://127.0.0.1:8080/x") == "http://host.docker.internal:8080/x"
+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "mynet")
+    assert runner._docker_rewrite_loopback("http://127.0.0.1:8080/x") == "http://127.0.0.1:8080/x"
+
+    captured = []
+
+    def _fake_ric(image, argv, timeout=300, network=None, extra=None, platform=None, mount_seclists=False):
+        captured.append((image, argv, network, extra))
+        return "ok"
+
+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
+    monkeypatch.setenv("AGENT_EXT_NETWORK", "secbench-ext")
+    monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
+    with mock.patch.object(runner, "run_in_container", side_effect=_fake_ric):
+        # External tool: isolated network + allowlist proxy env, no --add-host.
+        runner.run_tool("trivy", "docker.io/alpine:latest")
+        _, _, ext_net, ext_extra = captured[-1]
+        assert ext_net == "secbench-ext"
+        assert "HTTP_PROXY=http://172.29.0.2:3128" in ext_extra
+        assert "HTTPS_PROXY=http://172.29.0.2:3128" in ext_extra
+        assert "--add-host" not in ext_extra
+
+        # Scoped tool: scoped network + host-gateway add-host (loopback path).
+        runner.run_tool("nikto", "http://127.0.0.1:8080")
+        _, scoped_argv, scoped_net, scoped_extra = captured[-1]
+        assert scoped_net == "secbench-scoped"
+        assert "http://host.docker.internal:8080" in scoped_argv
+        assert "--add-host" in scoped_extra and "host.docker.internal:host-gateway" in scoped_extra
+        assert "HTTP_PROXY=" not in scoped_extra
+
+
+def test_fail_closed_rules_construction(monkeypatch):
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import run_benchmark
+    import subprocess as _sp
+
+    monkeypatch.setattr(run_benchmark.shutil, "which", lambda _x: "/usr/bin/docker")
+    captured = {}
+
+    def _fake_run(cmd, capture_output=True, text=True, timeout=None):
+        captured["cmd"] = cmd
+        return _sp.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(run_benchmark.subprocess, "run", _fake_run)
+    monkeypatch.setenv("AGENT_HOST_GATEWAY", "192.168.65.254")
+    monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
+
+    assert run_benchmark._apply_fail_closed_rules() is True
+    script = captured["cmd"][-1]  # the `sh -c` script is the last argv element
+    assert "set -e" in script  # any rule failure aborts (no silent partial success)
+    assert "172.28.0.0/24 -d 192.168.65.254/32 -p tcp" in script
+    assert "--dports 80,3000,4000,5000,8080,18081:18091,18100,18101" in script
+    assert "172.29.0.0/24 -d 172.29.0.2/32 -p tcp --dport 3128" in script
+    assert script.count("-j DROP") == 2
+    assert "-I DOCKER-USER 1 -j SECBENCH_FILTER" in script
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog

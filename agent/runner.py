@@ -42,11 +42,18 @@ from platform_env import is_arm  # noqa: E402
 
 MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framework")
 SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
-DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
+# Fail-closed defaults (F00a): scoped tools run on a dedicated, egress-restricted network
+# (only host-gateway on authorized lab ports), NOT the permissive default `bridge`.
+DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped")
 # External tools (OSINT / image / git scanners) must NOT share the lab network —
 # otherwise a scanner could pivot to in-scope hosts or the lab could interfere.
-# They run on this separate, internet-capable network (never set this to the lab net).
-EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "bridge")
+# They run on this separate, isolated network whose only egress is the allowlist proxy.
+EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")
+# Networks that reach the lab via host-gateway loopback rewrite (legacy `bridge` retained
+# for back-compat until the fail-closed network is deployed).
+SCOPED_NETS = frozenset({"bridge", "secbench-scoped"})
+# Allowlist egress proxy for external tools (F00a). Set by the operator; empty disables.
+EXT_PROXY = os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
 
 
 def seclists_dir():
@@ -335,11 +342,11 @@ TOOL_SPECS = {
 
 
 def _docker_rewrite_loopback(arg: str) -> str:
-    """On Docker Desktop (Windows/macOS), a container on the default bridge
-    network cannot reach host-bound 127.0.0.1/localhost without translating to
+    """On Docker Desktop (Windows/macOS), a container on the scoped bridge network
+    cannot reach host-bound 127.0.0.1/localhost without translating to
     host.docker.internal. Preserves custom container networks untouched."""
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
-    if net != "bridge":
+    if net not in SCOPED_NETS:
         return arg
     if arg in ("127.0.0.1", "localhost"):
         return "host.docker.internal"
@@ -357,7 +364,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
         return f"[{name}: no Docker fallback image configured]"
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
     rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else []
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else []
     if name == "nuclei":
         mount = nuclei_templates_mount()
         if mount:
@@ -366,7 +373,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
         image, rewritten, timeout=timeout, network=net, extra=extra or None,
         mount_seclists=(name == "ffuf"),
     )
-    if net == "bridge" and any(a != b for a, b in zip(argv_args, rewritten)):
+    if net in SCOPED_NETS and any(a != b for a, b in zip(argv_args, rewritten)):
         out = out.replace("host.docker.internal", "127.0.0.1")
     return out
 
@@ -386,13 +393,16 @@ def run_tool(name, target, timeout=None, port=None):
     if name == "masscan" and any(a == "host.docker.internal" for a in argv):
         p_spec = f"{port},80,443,8080,8443" if port else "80,443,8000,8080,8443,3000"
         return run_host_fallback("nmap", ["-Pn", "-T4", "-p", p_spec, target], timeout=timeout or spec["timeout"])
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else []
-    if name == "whatweb" and net == "bridge":
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net in SCOPED_NETS) else []
+    if name == "whatweb" and net in SCOPED_NETS:
         extra += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
+    # External (non-scoped) tools reach their destinations ONLY through the allowlist proxy.
+    if not spec["scoped"] and EXT_PROXY:
+        extra += ["-e", f"HTTP_PROXY={EXT_PROXY}", "-e", f"HTTPS_PROXY={EXT_PROXY}", "-e", "NO_PROXY="]
     out = run_in_container(spec["image"], argv, network=net, extra=extra or None,
                            timeout=timeout or spec["timeout"], platform=spec.get("platform"),
                            mount_seclists=bool(spec.get("mount_seclists")))
-    if spec["scoped"] and net == "bridge":
+    if spec["scoped"] and net in SCOPED_NETS:
         out = out.replace("host.docker.internal", "127.0.0.1")
     return out
 
@@ -411,7 +421,7 @@ def sqlmap(url, timeout=600, data=None, cookie=None):
         argv += ["--data", data]
     if cookie and isinstance(cookie, str) and len(cookie) <= 2048 and "\n" not in cookie and "\r" not in cookie:
         argv += ["--cookie", cookie]
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
     return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout, network=net, extra=extra)
 
 
@@ -439,7 +449,7 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
         script.append(f"set {k} {v}")
     script += ["run", "exit"]
     resource = "; ".join(script)
-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
     # msfconsole -q -x "<resource>" — the whole script is a single argv element,
     # and every piece is token-validated above, so no injection into the script.
     return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout, network=net, extra=extra)

@@ -1,0 +1,30 @@
+{
+  "task_id": "F00a-step2",
+  "revision": "v2",
+  "title": "Fail-closed network: static implementation (draft, gated)",
+  "gate_verdict": "FAIL",
+  "evidence_review_verdict": "FAIL",
+  "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL — critical: shell ';' join returns last status only; DOCKER-USER is forwarding-only (host-INPUT/Docker-API path uncovered); hardcoded CIDRs/gateway; IPv6/DNS uncovered; proxy parsing + shell interpolation; gating inconsistency",
+  "addressed_in_v2": [
+    "shell script now uses `set -e` (any rule failure aborts) + newline rules",
+    "proxy parsed via urlparse (hostname/port, validated literal IP, no shell interpolation)",
+    "gateway validated via ipaddress (literal IPv4 only)"
+  ],
+  "remaining_redesign": [
+    "DOCKER-USER (forward) does not cover host-INPUT paths; must enforce on both paths or choose a mechanism that does",
+    "derive host-gateway dynamically (Docker-Desktop-specific 192.168.65.254) and validate network IPAM/driver",
+    "IPv6 + embedded-resolver DNS egress not covered",
+    "ESTABLISHED,RELATED direction for return traffic",
+    "live smoke-test with responding decoys before AGENT_FAIL_CLOSED=1"
+  ],
+  "test_evidence": "118 passed in ~4.1s (117 baseline + fail-closed rules construction + network defaults/proxy tests)",
+  "files_changed": [
+    "agent/runner.py",
+    "eval/benchmark/run_benchmark.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "runner.py: fail-closed network defaults (secbench-scoped/ext), SCOPED_NETS loopback, external-tool proxy env. run_benchmark.py: _ensure_fail_closed_networks + _apply_fail_closed_rules (DRAFT, gated AGENT_FAIL_CLOSED=1). NOT deployed.",
+  "rollback": "git checkout -- agent/runner.py eval/benchmark/run_benchmark.py tests/test_improvements.py",
+  "next_task": "redesign the enforcement to cover host-INPUT + dynamic gateway + IPv6/DNS, then deploy + smoke-test"
+}
