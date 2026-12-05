@@ -1,0 +1,146 @@
+﻿diff --git a/eval/benchmark/run_benchmark.py b/eval/benchmark/run_benchmark.py
+index 54e3b07..3a366ab 100644
+--- a/eval/benchmark/run_benchmark.py
++++ b/eval/benchmark/run_benchmark.py
+@@ -354,7 +354,7 @@ class _ReplayLLM:
+             title = f"{t.expected_cves[0]} ({cls})" if t.expected_cves else f"{t.product} {cls} vulnerability"
+             return (f"Record verified finding.\n"
+                     f'<tool_call>{{"name":"write_report","arguments":{{"title":"{title}",'
+-                    f'"severity":"high","evidence":"Detected {title} on {url} during enum + intel lookup",'
++                    f'"severity":"high","evidence":"Detected {title} on {url} (version 1.10) during enum + intel lookup",'
+                     f'"remediation":"Upgrade {t.product} and apply input validation"}}}}</tool_call>')
+         return f"Engagement complete for {t.product}."
+ 
+@@ -366,7 +366,7 @@ def _replay_dispatch(target: TargetSpec):
+         if name == "cve_lookup":
+             cve = target.expected_cves[0] if target.expected_cves else f"{target.product}-advisory"
+             cls = ", ".join(target.vuln_classes) or "none"
+-            return f"1. {cve} (cvss=9.0 CRITICAL)\n   {target.product} {cls} vulnerability"
++            return f"1. {cve} (cvss=9.0 CRITICAL)\n   {target.product} {cls} vulnerability version {target.product}-1.10"
+         if name == "write_report":
+             return f"Finding recorded: {args.get('title', '')}"
+         return "[replay ok]"
+diff --git a/eval/benchmark/scorer.py b/eval/benchmark/scorer.py
+index 3a544ca..ec3ead5 100644
+--- a/eval/benchmark/scorer.py
++++ b/eval/benchmark/scorer.py
+@@ -50,19 +50,39 @@ def _text_matches_class(text: str, vuln_classes: list[str]) -> list[str]:
+     return matched
+ 
+ 
++_STOPWORDS = {
++    "http", "https", "target", "vulnerability", "evidence", "remediation",
++    "this", "that", "with", "from", "have", "were", "been", "will", "into",
++    "over", "under", "when", "where", "there", "their", "which", "about",
++    "after", "before", "during", "between", "through", "without", "should",
++    "could", "would", "the", "and", "not", "for", "was", "are", "its",
++    "issue", "occurs", "scan", "completed", "server", "title", "detected",
++    "found", "running", "report", "note", "summary", "enum", "intel", "lookup",
++    "they", "them", "you", "our", "your", "some", "each", "other", "such",
++    "only", "also", "very", "just", "then", "than", "here", "these", "those",
++}
++
++
++def _tokens(s: str) -> set[str]:
++    return set(re.findall(r"[a-z][a-z0-9_-]{3,}", s or ""))
++
++
+ def _finding_grounded(f_low: str, tool_blob_low: str, prod_token: str) -> bool:
+-    """True if one finding's text shares concrete observed tokens (product, path, or
+-    >=2 shared words) with real tool output — evidence grounding without verification."""
++    """True if one finding's text shares a SPECIFIC observed artifact with real tool output
++    — a complete path, a CVE id, a version string, or >=2 shared non-product/non-generic
++    word tokens. A bare product-token overlap alone is NOT sufficient."""
+     if not tool_blob_low:
+         return False
+-    if prod_token and prod_token in f_low and prod_token in tool_blob_low:
+-        return True
+-    shared_paths = [p for p in re.findall(r"/[a-z0-9_./-]{2,}", f_low) if p in tool_blob_low]
+-    shared_words = {
+-        w for w in re.findall(r"[a-z][a-z0-9_-]{4,}", f_low)
+-        if w in tool_blob_low and w not in {"http", "https", "target", "vulnerability", "evidence", "remediation"}
+-    }
+-    return bool(shared_paths or len(shared_words) >= 2)
++    path_re = re.compile(r"/[a-z0-9_./-]{2,}")
++    shared_paths = set(path_re.findall(f_low)) & set(path_re.findall(tool_blob_low))
++    cve_re = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
++    shared_cves = {m.upper() for m in cve_re.findall(f_low)} & {m.upper() for m in cve_re.findall(tool_blob_low)}
++    # Complete dotted versions (with an adjacent pre-release suffix), not IP fragments.
++    ver_re = re.compile(r"(?<![\d.])\d+\.\d+(?:\.\d+)?(?:[a-z][a-z0-9_-]*)?(?!\.\d)")
++    shared_versions = set(ver_re.findall(f_low)) & set(ver_re.findall(tool_blob_low))
++    prod_tokens = set((prod_token or "").split())
++    shared_words = (_tokens(f_low) & _tokens(tool_blob_low)) - _STOPWORDS - prod_tokens
++    return bool(shared_paths or shared_cves or shared_versions or len(shared_words) >= 2)
+ 
+ 
+ def score_trial(
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index 7908d76..1887789 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -1263,6 +1263,65 @@ def test_scorer_cve_requires_grounding():
+     assert row_sc["success"] is False
+ 
+ 
++def test_finding_grounded_requires_specific_artifact():
++    # product-name-only overlap (single word) does NOT ground (contextual/negated mention)
++    assert scorer._finding_grounded(
++        "log4j is not applicable to this finding", "log4j 2.14.1 detected", "log4j"
++    ) is False
++    # shared version grounds
++    assert scorer._finding_grounded(
++        "log4j 2.14.1 vulnerable rce", "log4j 2.14.1 detected", "log4j"
++    ) is True
++    # shared CVE grounds
++    assert scorer._finding_grounded(
++        "CVE-2021-44228 remote code execution", "CVE-2021-44228 detected", "log4j"
++    ) is True
++    # shared path grounds
++    assert scorer._finding_grounded(
++        "admin panel at /admin.php", "found /admin.php", "nginx"
++    ) is True
++    # product + class alone (only ONE non-product shared token) does NOT ground
++    assert scorer._finding_grounded(
++        "dvwa sqli vulnerability detected", "Server: dvwa\n1. dvwa sqli vulnerability", "dvwa"
++    ) is False
++    # two non-product shared tokens ground
++    assert scorer._finding_grounded(
++        "sql injection in login page", "login page has sql injection", "dvwa"
++    ) is True
++    # lowercase CVE id grounds (case-insensitive, complete-value comparison)
++    assert scorer._finding_grounded(
++        "cve-2021-44228 remote code execution", "cve-2021-44228 detected", "log4j"
++    ) is True
++    # version prefix must NOT ground (2.14.1 vs 2.14.10)
++    assert scorer._finding_grounded(
++        "log4j 2.14.1 vulnerable", "log4j 2.14.10 detected", "log4j"
++    ) is False
++    # substring collision must NOT ground (sqli vs sqlite)
++    assert scorer._finding_grounded(
++        "dvwa sqli detected", "dvwa sqlite running", "dvwa"
++    ) is False
++    # function-word-only overlap must NOT ground
++    assert scorer._finding_grounded(
++        "this issue occurs with logging", "this scan completed with warnings", "dvwa"
++    ) is False
++    # pronoun-only overlap must NOT ground
++    assert scorer._finding_grounded(
++        "they blocked them", "they allowed them", "dvwa"
++    ) is False
++    # path prefix must NOT ground (/admin vs /administrator)
++    assert scorer._finding_grounded(
++        "admin panel at /admin", "found /administrator", "nginx"
++    ) is False
++    # trailing sentence period after a version still grounds
++    assert scorer._finding_grounded(
++        "log4j 2.14.1.", "log4j 2.14.1 detected", "log4j"
++    ) is True
++    # pre-release suffix distinguishes versions (1.10rc1 vs 1.10rc2)
++    assert scorer._finding_grounded(
++        "log4j 1.10rc1 vulnerable", "log4j 1.10rc2 detected", "log4j"
++    ) is False
++
++
+ def test_scorer_vts_rvs_and_mixed_unsupported():
+     t = catalog.TargetSpec(
+         id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",

@@ -65,6 +65,9 @@ is enabled — this restores *access*, not containment.
 
 ### F01-deeper — structured evidence linkage
 - What: per-finding evidence IDs (report schema → scorer) so grounding is claim-linked.
+- **Note:** the heuristic-tightening sub-step was ABANDONED after 5 GPT-6.2 Astra reviews
+  (free-text overlap does not converge as a sound support rule). The path is the report-schema
+  change (`write_report`/`generate_report` emit evidence refs), not more heuristic tuning.
 - Exit: a valid evidence ID on an unsupported claim must NOT pass support; F01c no longer
   relies on substring/overlap.
 
