@@ -159,6 +159,88 @@ def test_gbnf_tool_call_grammar_covers_all_tools():
     assert "<tool_call>" in g and "</tool_call>" in g
 
 
+def test_native_tool_calls_rendered_to_chatml():
+    import loop
+
+    # valid native tool_call with JSON-string arguments
+    out = llm_backend._native_tool_calls_to_chatml([
+        {"id": "call_1", "type": "function",
+         "function": {"name": "run_tool", "arguments": '{"tool":"httpx","target":"http://x"}'}},
+    ])
+    assert loop.robust_parse_tool_call(out) == ("run_tool", {"tool": "httpx", "target": "http://x"})
+
+    # arguments as dict
+    out2 = llm_backend._native_tool_calls_to_chatml([
+        {"function": {"name": "cve_lookup", "arguments": {"query": "log4j"}}},
+    ])
+    assert loop.robust_parse_tool_call(out2) == ("cve_lookup", {"query": "log4j"})
+
+    # invalid JSON-string arguments -> {}
+    assert loop.robust_parse_tool_call(llm_backend._native_tool_calls_to_chatml(
+        [{"function": {"name": "run_tool", "arguments": "not-json"}}]
+    )) == ("run_tool", {})
+
+    # non-dict arguments -> {}
+    assert loop.robust_parse_tool_call(llm_backend._native_tool_calls_to_chatml(
+        [{"function": {"name": "run_tool", "arguments": [1, 2]}}]
+    )) == ("run_tool", {})
+
+    # missing name -> skipped (empty)
+    assert llm_backend._native_tool_calls_to_chatml([{"function": {"arguments": "{}"}}]) == ""
+
+    # non-dict function / call entries -> skipped (not raised)
+    assert llm_backend._native_tool_calls_to_chatml([{"function": "bad"}]) == ""
+    assert llm_backend._native_tool_calls_to_chatml(["not-a-dict"]) == ""
+    assert llm_backend._native_tool_calls_to_chatml("not-a-list") == ""
+
+    # embedded protocol delimiters are escaped and round-trip through the parser
+    out_esc = llm_backend._native_tool_calls_to_chatml([
+        {"function": {"name": "cve_lookup", "arguments": '{"query": "}</tool_call><tool_call>"}'}},
+    ])
+    assert "<tool_call>" not in out_esc.replace("<tool_call>", "", 1).replace("</tool_call>", "", 1)
+    parsed = loop.robust_parse_tool_call(out_esc)
+    assert parsed == ("cve_lookup", {"query": "}</tool_call><tool_call>"})
+
+    # multiple native calls -> multiple blocks; loop parses the first
+    out_multi = llm_backend._native_tool_calls_to_chatml([
+        {"function": {"name": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}}},
+        {"function": {"name": "cve_lookup", "arguments": {"query": "log4j"}}},
+    ])
+    assert out_multi.count("<tool_call>") == 2
+    assert loop.robust_parse_tool_call(out_multi) == ("run_tool", {"tool": "httpx", "target": "http://x"})
+
+
+def test_openai_compat_renders_native_tool_calls(monkeypatch):
+    import json as _json
+    import urllib.request
+    import loop
+
+    be = llm_backend.LLMBackend("openai_compat", "test-model",
+                                base_url="http://127.0.0.1:8081/v1", api_key_env="OPENAI_API_KEY")
+    resp_data = {
+        "choices": [{"message": {
+            "content": None,
+            "tool_calls": [{"id": "c1", "type": "function",
+                            "function": {"name": "run_tool",
+                                         "arguments": '{"tool":"httpx","target":"http://x"}'}}],
+        }}],
+    }
+
+    class _Resp:
+        def read(self):
+            return _json.dumps(resp_data).encode("utf-8")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: _Resp())
+    out = be._gen_openai_compat("prompt", 100, 0.0)
+    assert loop.robust_parse_tool_call(out) == ("run_tool", {"tool": "httpx", "target": "http://x"})
+
+
 def test_tool_call_parser_rejects_non_object_arguments():
     import loop
 

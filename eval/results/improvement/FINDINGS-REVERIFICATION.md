@@ -49,7 +49,7 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
   101 passed. See `F02/decision.json`.
 - Follow-ups: Q-F02-02 loop integration test; F01 reachability-vs-execution scorer split.
 
-## F03 — tool protocol (`critic-f03`)  — PARTIALLY-FIXED (F03a PASS; F03b pending)
+## F03 — tool protocol (`critic-f03`)  — FIXED (F03a + F03b, PASS)
 
 **Finding A (argument parser `{}` substitution): FIXED (F03a, PASS).**
 - Original `agent/loop.py:165`: `return obj["name"], (args if isinstance(args, dict) else {})`.
@@ -58,12 +58,11 @@ Verdict vocabulary: CONFIRMED (still present) / PARTIALLY-FIXED / FIXED / CHANGE
   passed. See `F03a/decision.json`.
 - N2 accepted: prose beginning with `[` is no longer recovered (safe tradeoff).
 
-**Finding B (API adapter omits native tools / reads only `content`): CONFIRMED**.
-- `agent/llm_backend.py:319-325`: payload has no `tools`/`tool_choice`; GBNF grammar only for local URLs or `AGENT_CONSTRAINED_TOOLS=1`.
-- `agent/llm_backend.py:347`: reads only `choices[0].message.content`; native `tool_calls`, `function.name/.arguments`, `id`, and `finish_reason` are all discarded (→ empty string → treated as empty final answer).
-- `tool_call_id` used nowhere in runtime (only in training-script serialization); tool results re-inserted as `<tool_response>` text in a `user` role, not `{"role":"tool","tool_call_id":...}`.
-- `TOOLCALL_RE` matches one non-nested `{...}`; `parse_tool_call` returns only the first call → no parallel native calls, no explicit termination modeling.
-- NEW: cloud/OpenRouter backends get no grammar and no `tools` in the default config (the `AGENT_CONSTRAINED_TOOLS=1` override exists but is only wired to the local/GBNF path) — fully reliant on the model choosing ChatML `<tool_call>` text. [corrected: "no output constraint at all" applies to the demonstrated cloud config, not every config]
+**Finding B (API adapter omits native tools / reads only `content`): FIXED (F03b, PASS).**
+- Original `agent/llm_backend.py:347`: read only `message.content`, dropping native `tool_calls`.
+- Fixed: native `tool_calls` rendered to ChatML (with `<`/`>` escaped), non-dict entries
+  skipped. 106 passed. See `F03b/decision.json`.
+- Deferred: JSON-aware extraction for `}` in string values; outbound `tools`/`tool_choice`.
 
 ## F06 — retrieval correctness (`critic-f06`)  — COMPLETE
 

@@ -103,6 +103,38 @@ def chatml_to_messages(prompt: str) -> list[dict]:
     return msgs
 
 
+def _native_tool_calls_to_chatml(tool_calls: list | None) -> str:
+    """Render OpenAI-style native `tool_calls` into ChatML <tool_call> text so the loop's
+    parser handles them. `arguments` may be a JSON string or dict; invalid/missing-name or
+    non-dict call/function entries are skipped (never silently dropped as an empty answer).
+    Protocol-significant `<`/`>` are escaped as `\\u003c`/`\\u003e` so an embedded
+    <tool_call>/</tool_call> cannot break the ChatML framing (json.loads decodes them back)."""
+    if not isinstance(tool_calls, list):
+        return ""
+    out = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function")
+        if not isinstance(fn, dict):
+            continue
+        name = fn.get("name")
+        args = fn.get("arguments")
+        if not isinstance(name, str) or not name:
+            continue
+        if isinstance(args, str):
+            try:
+                args = json.loads(args)
+            except Exception:
+                args = {}
+        if not isinstance(args, dict):
+            args = {}
+        body = json.dumps({"name": name, "arguments": args}, ensure_ascii=False)
+        body = body.replace("<", "\\u003c").replace(">", "\\u003e")
+        out.append('<tool_call>' + body + '</tool_call>')
+    return "\n".join(out)
+
+
 def default_model_name(backend: str | None = None) -> str:
     b = backend or detect_inference_backend()
     if os.environ.get("AGENT_MODEL"):
@@ -344,7 +376,13 @@ class LLMBackend:
             try:
                 with urllib.request.urlopen(req, timeout=120) as resp:
                     data = json.loads(resp.read().decode("utf-8"))
-                content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                msg = ((data.get("choices") or [{}])[0].get("message")) or {}
+                content = msg.get("content") or ""
+                # A backend may return native tool_calls (with empty content); render them
+                # as ChatML so the loop parser handles them instead of a silent empty answer.
+                native = _native_tool_calls_to_chatml(msg.get("tool_calls"))
+                if native:
+                    content = (content.strip() + "\n" if content.strip() else "") + native
                 return trim_turn(content)
             except urllib.error.HTTPError as e:
                 last_err = e

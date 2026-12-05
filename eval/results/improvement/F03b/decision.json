@@ -1,0 +1,28 @@
+{
+  "task_id": "F03b",
+  "revision": "v2",
+  "title": "Handle native tool_calls in the API adapter (no silent drop)",
+  "gate_verdict": "PASS",
+  "evidence_review_verdict": "PASS",
+  "critic_route": "openai/gpt-6-astra (OpenRouter, effort high)",
+  "critic_v1": "FAIL — F1 framing injection, F2 non-dict raise, F3 contract conflict, F4 mixed content, F5 finish_reason residual",
+  "critic_v2": "PASS (static) — no actionable defect; documented limitations deferred",
+  "resolved_findings": [
+    "F1 — escaped < > as \\u003c/\\u003e in rendered JSON (embedded tool_call delimiters can't break framing); }-in-string documented as pre-existing text-protocol limitation",
+    "F2 — skip non-dict tool_calls/function/call entries instead of raising",
+    "F3 — contract reconciled (non-dict args -> {}; missing name/non-dict entries -> skipped)",
+    "F5 — finish_reason-only residual documented"
+  ],
+  "follow_ups": [
+    "F03c (optional) — JSON-aware tool-call extraction to handle } in string values (pre-existing regex limitation)",
+    "send native tools/tool_choice (outbound); multi-call execution"
+  ],
+  "test_evidence": "106 passed in ~4.0s (104 baseline + 2 new: unit + mocked-integration)",
+  "files_changed": [
+    "agent/llm_backend.py",
+    "tests/test_improvements.py"
+  ],
+  "change_summary": "native tool_calls responses are rendered to ChatML (escaped) instead of silently dropped as empty content.",
+  "rollback": "git checkout -- agent/llm_backend.py tests/test_improvements.py",
+  "next_task": "F06 (retrieval: Apache sub-project mis-anchor + unordered candidate limiting)"
+}
