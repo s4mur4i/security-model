@@ -1623,6 +1623,8 @@ def test_fail_closed_platform_fixes(monkeypatch):
                         os.path.join(fail_closed.tempfile.gettempdir(), f"fence-dir-test-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "EPOCH_PATH",
                         os.path.join(fail_closed.tempfile.gettempdir(), f"epoch-test-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "EPOCH_INIT_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"epoch-init-test-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
     inputs = []
@@ -1744,6 +1746,7 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "FENCE_PATH", str(tmp_path / "fence"))
     monkeypatch.setattr(fail_closed, "FENCE_DIR", str(tmp_path / "fence-dir"))
     monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
+    monkeypatch.setattr(fail_closed, "EPOCH_INIT_PATH", str(tmp_path / "fence-dir" / "initialized"))
 
     def set_epoch(v):
         os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)

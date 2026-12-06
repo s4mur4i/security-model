@@ -33,6 +33,7 @@ def _err(msg: str) -> None:
 FENCE_PATH = os.path.join(tempfile.gettempdir(), "secbench-failclosed.fence")
 FENCE_DIR = os.path.join(tempfile.gettempdir(), "secbench-failclosed-fence")
 EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
+EPOCH_INIT_PATH = os.path.join(FENCE_DIR, "initialized")
 # The worker checks this token BEFORE mutating; if the epoch no longer matches, it exits without
 # touching the firewall. Reconciliation bumps the epoch, so a not-yet-materialized dispatch (a
 # pending `docker run` that creates its container AFTER the owner died) aborts instead of mutating.
@@ -40,40 +41,50 @@ _GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else
 
 
 def _epoch_read():
-    """Return the current epoch (int), 0 if the file does not exist yet, or None if it cannot be
-    read or is empty/invalid — an UNREADABLE/EMPTY epoch is UNKNOWN, not zero."""
+    """Return the current epoch (int), 0 only during a genuine first bootstrap (no initialized
+    marker), or None if it is absent-after-initialization (epoch-state LOSS), empty, unreadable, or
+    invalid. An absent epoch is NOT zero once the system has been used."""
     try:
         with open(EPOCH_PATH, encoding="utf-8") as f:
             return int(f.read().strip())
     except FileNotFoundError:
-        return 0
+        return 0 if not os.path.exists(EPOCH_INIT_PATH) else None
     except (OSError, ValueError):
         return None
 
 
 def _epoch_ensure():
-    """Return the current epoch (int), or None if it cannot be determined. Creates the fence dir +
-    epoch file (value 0) if absent, so the worker's `cat /fence/epoch` yields a comparable value."""
+    """Return the current epoch (int), or None if it cannot be determined (incl. epoch-state loss).
+    On a genuine first bootstrap, creates the epoch file (0) AND a persistent `initialized` marker;
+    if the epoch file is later lost but the marker survives, this returns None (fail closed) rather
+    than re-issuing token 0."""
     os.makedirs(FENCE_DIR, exist_ok=True)
     if not os.path.exists(EPOCH_PATH):
+        if os.path.exists(EPOCH_INIT_PATH):
+            return None  # epoch state lost after initialization -> UNKNOWN, do not re-issue 0
         tmp = EPOCH_PATH + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write("0")
             os.replace(tmp, EPOCH_PATH)
+            with open(EPOCH_INIT_PATH, "w", encoding="utf-8") as f:
+                f.write("1")
         except OSError:
             try:
                 os.remove(tmp)
             except OSError:
                 pass
+            return None
     return _epoch_read()
 
 
 def _epoch_bump() -> bool:
     """Increment the epoch ATOMICALLY (temp + os.replace) and CONFIRM the new value is durable.
-    Returns False if the current epoch is UNREADABLE or the bump did not persist (the caller must
-    then fail closed rather than clear a fence)."""
+    Returns False if the current epoch is UNKNOWN (incl. loss-after-initialization) or the bump did
+    not persist (the caller must then fail closed rather than clear a fence)."""
     os.makedirs(FENCE_DIR, exist_ok=True)
+    if not os.path.exists(EPOCH_PATH) and os.path.exists(EPOCH_INIT_PATH):
+        return False  # epoch state lost after initialization -> cannot bump monotonically
     cur = _epoch_read()
     if cur is None:
         return False  # cannot determine the current epoch -> do NOT report a false bump
