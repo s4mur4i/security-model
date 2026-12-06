@@ -152,110 +152,29 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
 
 
 def _detect_host_gateway() -> str:
-    """Detect the Docker host-gateway IPv4 (host.docker.internal) dynamically, using the same
-    --add-host mapping the scoped tools use. Docker Desktop → 192.168.65.254; Linux dockerd →
-    the bridge gateway."""
-    if not shutil.which("docker"):
-        return ""
-    try:
-        res = subprocess.run(
-            ["docker", "run", "--rm", "--network", "bridge",
-             "--add-host", "host.docker.internal:host-gateway",
-             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal | awk '{print $1}'"],
-            capture_output=True, text=True, timeout=60,
-        )
-        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
-        import ipaddress
-        return str(ipaddress.IPv4Address(lines[0]))  # canonical IPv4 literal only
-    except Exception:
-        return ""
+    """Detect the Docker host-gateway IPv4 (host.docker.internal). Delegates to the policy
+    manager."""
+    import fail_closed
+    return fail_closed.detect_host_gateway()
 
 
 def _ensure_fail_closed_networks() -> bool:
-    """Create the two egress-restricted tool networks (F00a). Idempotent. Validates that an
-    existing network matches the required driver/subnet/internal/no-IPv6 profile; fails closed
-    on any mismatch. The DOCKER-USER iptables rules are applied separately."""
-    if not shutil.which("docker"):
-        return False
-    for net, subnet in ((SCOPED_NETWORK, "172.28.0.0/24"), (EXT_NETWORK, "172.29.0.0/24")):
-        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
-        if chk.returncode == 0:
-            try:
-                info = json.loads(chk.stdout or "[]")[0]
-            except Exception:
-                return False
-            ipam = (info.get("IPAM", {}).get("Config") or [{}])[0]
-            opts = info.get("Options") or {}
-            if (info.get("Driver") != "bridge"
-                    or info.get("Internal") is not False
-                    or ipam.get("Subnet") != subnet
-                    or info.get("EnableIPv6") is True
-                    or opts.get("com.docker.network.bridge.enable_icc") != "false"):
-                return False
-            continue
-        res = subprocess.run([
-            "docker", "network", "create", net,
-            "-o", "com.docker.network.bridge.enable_icc=false",
-            "--subnet", subnet,
-        ], capture_output=True, text=True)
-        if res.returncode != 0:
-            return False
-    return True
+    """Create the two egress-restricted tool networks. Delegates to the policy manager."""
+    import fail_closed
+    return fail_closed.ensure_networks()
 
 
 def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
-    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped tools reach
-    ONLY host-gateway on authorized lab ports and external tools reach ONLY the allowlist
-    proxy. Runs inside the Docker daemon VM. Gated by AGENT_FAIL_CLOSED=1. Idempotent.
+    """Install the fail-closed iptables policy (transactional, precedence-verified). Delegates
+    to the policy manager."""
+    import fail_closed
+    return fail_closed.install(host_gateway)
 
-    Verified live (agent-1): DOCKER-USER (forward) blocks the Docker API / host services /
-    internet / LAN / metadata; INPUT rules are unnecessary (host-gateway is on-link forward)."""
-    import ipaddress
-    from urllib.parse import urlparse
 
-    gw = (host_gateway
-          or os.environ.get("AGENT_HOST_GATEWAY", "").strip()
-          or _detect_host_gateway())
-    try:
-        gw = str(ipaddress.IPv4Address(gw))  # canonical IPv4 literal only, no shell injection
-    except ValueError:
-        return False
-    proxy = urlparse(os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128"))
-    try:
-        proxy_ip = str(ipaddress.IPv4Address(proxy.hostname or ""))
-        proxy_port = int(proxy.port or 3128)
-    except ValueError:
-        return False
-    lines = [
-        "set -e",
-        "iptables -N SECBENCH_FILTER 2>/dev/null || true",
-        "iptables -F SECBENCH_FILTER",
-        "iptables -C DOCKER-USER -j SECBENCH_FILTER 2>/dev/null || "
-        "iptables -I DOCKER-USER 1 -j SECBENCH_FILTER",
-        # scoped tools: only host-gateway on the authorized lab ports
-        f"iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -d {gw}/32 -p tcp "
-        f"-m multiport --dports {_LAB_TCP_PORTS} -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
-        # external tools: only the allowlist proxy
-        f"iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -d {proxy_ip}/32 -p tcp --dport {proxy_port} -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -d 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP",
-        # daemon-local INPUT: block scoped/external tools from the daemon VM's own interfaces
-        # (bridge gateway etc.) — DOCKER-USER only covers forwarded traffic.
-        "iptables -C INPUT -s 172.28.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.28.0.0/24 -j DROP",
-        "iptables -C INPUT -s 172.29.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.29.0.0/24 -j DROP",
-        # verify the hook and the scoped drop are actually in place before reporting success
-        "iptables -C DOCKER-USER -j SECBENCH_FILTER",
-        "iptables -C SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
-    ]
-    script = "\n".join(lines)
-    res = subprocess.run(
-        ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
-         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "sh", "-c", script],
-        capture_output=True, text=True, timeout=120,
-    )
-    return res.returncode == 0
+def _verify_fail_closed() -> bool:
+    """The unconditional live gate: True only if the effective policy verifies."""
+    import fail_closed
+    return fail_closed.live_gate_open()
 
 
 def _bootstrap_dvwa(base_url: str) -> None:
@@ -387,16 +306,13 @@ class LabSession:
                     pass
             self._prev_net = os.environ.get("AGENT_DOCKER_NETWORK")
             if use_net:
-                if os.environ.get("AGENT_FAIL_CLOSED", "").strip().lower() == "1":
-                    # F00a fail-closed: scoped tools join the egress-restricted network;
-                    # external tools join the isolated network via the allowlist proxy.
-                    if _ensure_fail_closed_networks() and _apply_fail_closed_rules():
-                        os.environ["AGENT_DOCKER_NETWORK"] = SCOPED_NETWORK
-                    else:
-                        self.error = "fail-closed network could not be applied (F00a not met)"
+                # Unconditional live gate: refuse to run unless the fail-closed policy VERIFIES.
+                # There is no legacy-bridge fallback and no env flag that bypasses containment.
+                if not _verify_fail_closed():
+                    self.error = ("containment not verified (F00a not PASS) — live run blocked. "
+                                  "Apply the fail-closed policy (fail_closed.install) first.")
                 else:
-                    # Legacy: tools reach the lab via host-gateway on the permissive bridge.
-                    os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
+                    os.environ["AGENT_DOCKER_NETWORK"] = SCOPED_NETWORK
             return self
 
         self.error = f"unknown runner_kind: {t.runner_kind}"

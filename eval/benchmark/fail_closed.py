@@ -1,0 +1,272 @@
+#!/usr/bin/env python3
+"""Minimal, auditable fail-closed network policy manager (F00a).
+
+Owns the DOCKER-USER/INPUT iptables policy for the single-operator benchmark sandbox.
+
+Invariant (quiescent-start): the policy is installed/replaced only at benchmark startup, under
+an exclusive host-side lock, BEFORE any lab or tool container is launched. No tool can send
+traffic during a replacement, so a flush-then-rebuild of the managed chain (with `set -e`) is
+safe here; the live gate stays CLOSED unless the EFFECTIVE policy verifies afterward.
+
+All iptables operations run inside the Docker daemon VM (privileged, host netns).
+"""
+import ipaddress
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+from urllib.parse import urlparse
+
+SCOPED_SUBNET = "172.28.0.0/24"
+EXT_SUBNET = "172.29.0.0/24"
+LAB_TCP_PORTS = "80,3000,4000,5000,8080,18081:18091,18100,18101"
+CHAIN = "SECBENCH_FILTER"
+
+
+def _vm(cmd: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
+         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd,
+        capture_output=True, text=True, timeout=120,
+    )
+
+
+def _docker_available() -> bool:
+    return shutil.which("docker") is not None
+
+
+class _Lock:
+    """Host-side exclusive lock (atomic mkdir) serializing install/replace/cleanup."""
+
+    def __init__(self):
+        self.path = os.path.join(tempfile.gettempdir(), "secbench-failclosed.lock")
+
+    def __enter__(self):
+        try:
+            os.mkdir(self.path)  # atomic on POSIX and Windows
+        except FileExistsError:
+            raise RuntimeError("another policy mutation is in progress")
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            os.rmdir(self.path)
+        except OSError:
+            pass
+        return False
+
+
+def detect_host_gateway() -> str:
+    """IPv4 host-gateway via the same --add-host mapping the scoped tools use."""
+    if not _docker_available():
+        return ""
+    try:
+        res = subprocess.run(
+            ["docker", "run", "--rm", "--network", "bridge",
+             "--add-host", "host.docker.internal:host-gateway",
+             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal | awk '{print $1}'"],
+            capture_output=True, text=True, timeout=60,
+        )
+        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+        return str(ipaddress.IPv4Address(lines[0]))
+    except Exception:
+        return ""
+
+
+def resolve_endpoints(host_gateway: str = "", proxy: str = "") -> tuple[str, str, int]:
+    """Canonicalize (gateway_ipv4, proxy_ipv4, proxy_port). Raises ValueError on any bad input
+    (fail closed). ALWAYS validates, whether values come from env or explicit arguments."""
+    gw_raw = host_gateway or os.environ.get("AGENT_HOST_GATEWAY", "").strip() or detect_host_gateway()
+    gw = str(ipaddress.IPv4Address(gw_raw))
+    proxy_raw = proxy or os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
+    u = urlparse(proxy_raw)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise ValueError("invalid AGENT_EXT_PROXY")
+    pip = str(ipaddress.IPv4Address(u.hostname))
+    if u.port is None:
+        pport = 3128
+    elif 1 <= u.port <= 65535:
+        pport = u.port
+    else:
+        raise ValueError("invalid proxy port")
+    return gw, pip, pport
+
+
+def build_rules(gateway: str, proxy_ip: str, proxy_port: int) -> list[str]:
+    """Ordered `-A CHAIN …` rule specs (scoped → lab ports only, external → proxy, then DROP)."""
+    return [
+        f"-A {CHAIN} -s {SCOPED_SUBNET} -d {gateway}/32 -p tcp -m multiport --dports {LAB_TCP_PORTS} -j ACCEPT",
+        f"-A {CHAIN} -d {SCOPED_SUBNET} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        f"-A {CHAIN} -s {SCOPED_SUBNET} -j DROP",
+        f"-A {CHAIN} -s {EXT_SUBNET} -d {proxy_ip}/32 -p tcp --dport {proxy_port} -j ACCEPT",
+        f"-A {CHAIN} -d {EXT_SUBNET} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        f"-A {CHAIN} -s {EXT_SUBNET} -j DROP",
+    ]
+
+
+def _parse_chains(save: str) -> dict[str, list[str]]:
+    """Parse `iptables-save` output into {chain_name: [rule_text, ...]} (rules in order).
+    Only the `*filter` table is considered (a later table with the same chain name does not
+    merge in)."""
+    chains: dict[str, list[str]] = {}
+    in_filter = False
+    for ln in save.splitlines():
+        ln = ln.strip()
+        if ln.startswith("*"):
+            in_filter = (ln == "*filter")
+        elif ln == "COMMIT":
+            in_filter = False
+        elif in_filter and ln.startswith("-A "):
+            parts = ln.split(" ", 2)
+            if len(parts) == 3:
+                chains.setdefault(parts[1], []).append(ln)
+    return chains
+
+
+def _verify_resolved(gw: str, pip: str, ppt: int) -> bool:
+    """Effective-policy check for an already-resolved endpoint triple."""
+    expected = build_rules(gw, pip, ppt)
+    res = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
+    if res.returncode != 0:
+        return False
+    chains = _parse_chains(res.stdout or "")
+
+    actual = chains.get(CHAIN) or []
+    if actual != expected:  # exact, ordered (no trailing rules, no reordering)
+        return False
+
+    du = chains.get("DOCKER-USER") or []
+    if not du or du[0] != f"-A DOCKER-USER -j {CHAIN}":  # unconditional first jump only
+        return False
+    fwd = chains.get("FORWARD") or []
+    # FORWARD must exist and hand off to DOCKER-USER first (unconditional), otherwise scoped
+    # traffic is not proven to reach the managed chain.
+    if not fwd or fwd[0] != "-A FORWARD -j DOCKER-USER":
+        return False
+
+    inp = chains.get("INPUT") or []
+    drops = {f"-A INPUT -s {SCOPED_SUBNET} -j DROP", f"-A INPUT -s {EXT_SUBNET} -j DROP"}
+    if set(inp[:2]) != drops:  # both DROPs are the FIRST two (order-agnostic)
+        return False
+    return True
+
+
+def verify(host_gateway: str = "", proxy: str = "") -> bool:
+    """True only if the EFFECTIVE policy matches. Public entry resolves endpoints first."""
+    try:
+        gw, pip, ppt = resolve_endpoints(host_gateway, proxy)
+    except ValueError:
+        return False
+    return _verify_resolved(gw, pip, ppt)
+
+
+def _install_locked(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
+    """Flush-then-rebuild the managed chain (with `set -e`) and ensure the hooks exist. Safe
+    under the quiescent-start invariant (no tool runs during install)."""
+    rule_cmds = [f"iptables {r}" for r in build_rules(gateway, proxy_ip, proxy_port)]
+    lines = [
+        "set -e",
+        f"iptables -N {CHAIN} 2>/dev/null || true",
+        f"iptables -F {CHAIN}",
+    ] + rule_cmds + [
+        f"iptables -C DOCKER-USER -j {CHAIN} 2>/dev/null || iptables -I DOCKER-USER 1 -j {CHAIN}",
+        f"iptables -C INPUT -s {EXT_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {EXT_SUBNET} -j DROP",
+        f"iptables -C INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {SCOPED_SUBNET} -j DROP",
+    ]
+    res = _vm(["sh", "-c", "\n".join(lines)])
+    return res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
+
+
+def fail_closed_ready() -> bool:
+    """True when the two tool networks exist and match the required profile."""
+    if not _docker_available():
+        return False
+    for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
+                        (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
+        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
+        if chk.returncode != 0:
+            return False
+        try:
+            info = json.loads(chk.stdout or "[]")[0]
+        except Exception:
+            return False
+        ipam = (info.get("IPAM", {}).get("Config") or [{}])[0]
+        opts = info.get("Options") or {}
+        if (info.get("Driver") != "bridge"
+                or info.get("Internal") is not False
+                or ipam.get("Subnet") != subnet
+                or info.get("EnableIPv6") is True
+                or opts.get("com.docker.network.bridge.enable_icc") != "false"):
+            return False
+    return True
+
+
+def ensure_networks() -> bool:
+    """Create the two isolated tool networks idempotently (fail closed on profile mismatch)."""
+    if not _docker_available():
+        return False
+    for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
+                        (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
+        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
+        if chk.returncode != 0:
+            res = subprocess.run([
+                "docker", "network", "create", net,
+                "-o", "com.docker.network.bridge.enable_icc=false",
+                "--subnet", subnet,
+            ], capture_output=True, text=True)
+            if res.returncode != 0:
+                return False
+    return fail_closed_ready()
+
+
+def install(host_gateway: str = "", proxy: str = "") -> bool:
+    """Install the policy (idempotent, serialized). Fails closed if networks are missing or the
+    effective policy does not verify afterward."""
+    try:
+        gw, pip, ppt = resolve_endpoints(host_gateway, proxy)
+    except ValueError:
+        return False
+    if not fail_closed_ready():
+        return False
+    try:
+        with _Lock():
+            return _install_locked(gw, pip, ppt)
+    except RuntimeError:
+        return False
+
+
+def replace(host_gateway: str = "", proxy: str = "") -> bool:
+    """Replace the policy (same transactional install path; quiescent-start invariant)."""
+    return install(host_gateway, proxy)
+
+
+def cleanup() -> bool:
+    """Remove the managed hooks, chains, and networks; report success only if no residue."""
+    if not _docker_available():
+        return True
+    try:
+        with _Lock():
+            res = _vm(["sh", "-c", (
+                f"iptables -D DOCKER-USER -j {CHAIN} 2>/dev/null || true; "
+                f"iptables -D INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || true; "
+                f"iptables -D INPUT -s {EXT_SUBNET} -j DROP 2>/dev/null || true; "
+                f"iptables -F {CHAIN} 2>/dev/null || true; "
+                f"iptables -X {CHAIN} 2>/dev/null || true"
+            )])
+            if res.returncode != 0:
+                return False
+            if verify():
+                return False  # still present -> not cleaned
+            for net in (os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"),
+                        os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")):
+                subprocess.run(["docker", "network", "rm", net], capture_output=True, text=True)
+            return not fail_closed_ready()
+    except RuntimeError:
+        return False
+
+
+def live_gate_open() -> bool:
+    """The unconditional live-execution gate: OPEN only when the networks match AND the
+    effective policy verifies. No env flag or fallback bypasses this."""
+    return fail_closed_ready() and verify()

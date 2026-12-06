@@ -1425,7 +1425,7 @@ def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
         assert "http://host.docker.internal:8080/item?id=1" in captured[-1][1]
         assert "--cookie" in captured[-1][1]
         assert "--add-host" in captured[-1][3] and "host.docker.internal:host-gateway" in captured[-1][3]
-        assert "--dns" not in captured[-1][3]  # fail-closed gate off -> no DNS blackhole
+        assert "--dns" in captured[-1][3] and "192.0.2.1" in captured[-1][3]
 
         runner.metasploit("auxiliary/scanner/http/title", "127.0.0.1", rport=8080)
         assert "set RHOSTS host.docker.internal" in captured[-1][1][2]
@@ -1475,33 +1475,75 @@ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
         assert "HTTP_PROXY=" not in scoped_extra
 
 
-def test_fail_closed_rules_construction(monkeypatch):
+def test_fail_closed_policy_manager(monkeypatch):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
-    import run_benchmark
+    import fail_closed
     import subprocess as _sp
 
-    monkeypatch.setattr(run_benchmark.shutil, "which", lambda _x: "/usr/bin/docker")
-    captured = {}
-
-    def _fake_run(cmd, capture_output=True, text=True, timeout=None):
-        captured["cmd"] = cmd
-        return _sp.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(run_benchmark.subprocess, "run", _fake_run)
     monkeypatch.setenv("AGENT_HOST_GATEWAY", "192.168.65.254")
     monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
 
-    assert run_benchmark._apply_fail_closed_rules() is True
-    script = captured["cmd"][-1]  # the `sh -c` script is the last argv element
-    assert "set -e" in script  # any rule failure aborts (no silent partial success)
-    assert "172.28.0.0/24 -d 192.168.65.254/32 -p tcp" in script
-    assert "--dports 80,3000,4000,5000,8080,18081:18091,18100,18101" in script
-    assert "172.29.0.0/24 -d 172.29.0.2/32 -p tcp --dport 3128" in script
-    assert "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP" in script
-    assert "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP" in script
-    assert "-d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED" in script  # return direction
-    assert "-I DOCKER-USER 1 -j SECBENCH_FILTER" in script
-    assert "iptables -C DOCKER-USER -j SECBENCH_FILTER" in script  # verify before reporting success
+    # build_rules: ordered, precedence-critical (scoped DROP before external ACCEPT, etc.)
+    rules = fail_closed.build_rules("192.168.65.254", "172.29.0.2", 3128)
+    assert len(rules) == 6
+    assert "-s 172.28.0.0/24 -d 192.168.65.254/32" in rules[0]
+    assert rules[2].endswith("-s 172.28.0.0/24 -j DROP")
+    assert rules[5].endswith("-s 172.29.0.0/24 -j DROP")
+
+    # _parse_chains: rules associated with their own chain, in order
+    save_lines = (
+        "*filter\n"
+        ":INPUT ACCEPT [0:0]\n"
+        ":FORWARD ACCEPT [0:0]\n"
+        ":DOCKER-USER - [0:0]\n"
+        ":SECBENCH_FILTER - [0:0]\n"
+        "-A INPUT -s 172.28.0.0/24 -j DROP\n"
+        "-A INPUT -s 172.29.0.0/24 -j DROP\n"
+        "-A FORWARD -j DOCKER-USER\n"
+        "-A DOCKER-USER -j SECBENCH_FILTER\n"
+    ) + "".join(ln + "\n" for ln in rules) + "COMMIT\n"
+    chains = fail_closed._parse_chains(save_lines)
+    assert chains["INPUT"][0].endswith("172.28.0.0/24 -j DROP")
+    assert chains["DOCKER-USER"][0].endswith("-j SECBENCH_FILTER")
+    assert chains["SECBENCH_FILTER"] == rules
+
+    # verify: correct policy -> True (mock _vm to serve the correct iptables-save)
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, save_lines, ""))
+    assert fail_closed.verify() is True
+
+    # B2 shadowed rule: an ACCEPT for the tool subnet ABOVE the managed DROP -> False
+    shadowed = save_lines.replace(
+        "-A INPUT -s 172.28.0.0/24 -j DROP\n",
+        "-A INPUT -s 172.28.0.0/24 -j ACCEPT\n-A INPUT -s 172.28.0.0/24 -j DROP\n",
+    )
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, shadowed, ""))
+    assert fail_closed.verify() is False
+
+    # B3 jump not first: a conflicting jump before the managed jump -> False
+    not_first = save_lines.replace(
+        "-A DOCKER-USER -j SECBENCH_FILTER\n",
+        "-A DOCKER-USER -j OTHER\n-A DOCKER-USER -j SECBENCH_FILTER\n",
+    )
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, not_first, ""))
+    assert fail_closed.verify() is False
+
+    # B4 missing rule -> False
+    missing = save_lines.replace(rules[-1] + "\n", "")
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, missing, ""))
+    assert fail_closed.verify() is False
+
+    # FORWARD handoff missing -> False (scoped traffic not proven to reach the chain)
+    no_fwd = save_lines.replace("-A FORWARD -j DOCKER-USER\n", "")
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, no_fwd, ""))
+    assert fail_closed.verify() is False
+
+    # resolve_endpoints: invalid gateway/proxy -> ValueError (fail closed)
+    monkeypatch.setenv("AGENT_HOST_GATEWAY", "not-an-ip")
+    try:
+        fail_closed.resolve_endpoints()
+        assert False, "expected ValueError for invalid gateway"
+    except ValueError:
+        pass
 
 
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):

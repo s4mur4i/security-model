@@ -359,18 +359,15 @@ def _docker_rewrite_loopback(arg: str) -> str:
     return arg
 
 
-def _scoped_network_extra(net: str) -> list[str]:
-    """Docker run extras for scoped-tool containers on a host-gateway network:
-    the host-gateway alias (lab reachability) plus a DNS blackhole (no arbitrary name
-    resolution; the lab is reached by /etc/hosts). The blackhole is only applied when the
-    fail-closed gate is on, so legacy `bridge` runs are unchanged."""
+def _scoped_network_extra(net: str):
+    """Docker run extras for scoped-tool containers on a host-gateway network, OR a refusal
+    string when the fail-closed DNS blackhole is misconfigured (empty). The lab is reached by
+    /etc/hosts, so scoped tools must not be able to resolve arbitrary names."""
     if net not in SCOPED_NETS:
         return []
-    extra = ["--add-host", "host.docker.internal:host-gateway"]
-    if (DNS_BLACKHOLE
-            and os.environ.get("AGENT_FAIL_CLOSED", "").strip().lower() == "1"):
-        extra += ["--dns", DNS_BLACKHOLE]
-    return extra
+    if not DNS_BLACKHOLE:
+        return "[fail-closed: AGENT_DNS_BLACKHOLE is empty — refusing scoped tool launch]"
+    return ["--add-host", "host.docker.internal:host-gateway", "--dns", DNS_BLACKHOLE]
 
 
 def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> str:
@@ -382,6 +379,8 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
     rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
     extra = _scoped_network_extra(net)
+    if isinstance(extra, str):
+        return extra
     if name == "nuclei":
         mount = nuclei_templates_mount()
         if mount:
@@ -411,6 +410,8 @@ def run_tool(name, target, timeout=None, port=None):
         p_spec = f"{port},80,443,8080,8443" if port else "80,443,8000,8080,8443,3000"
         return run_host_fallback("nmap", ["-Pn", "-T4", "-p", p_spec, target], timeout=timeout or spec["timeout"])
     extra = _scoped_network_extra(net) if spec["scoped"] else []
+    if isinstance(extra, str):
+        return extra
     if name == "whatweb" and net in SCOPED_NETS:
         extra += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
     # External (non-scoped) tools reach their destinations ONLY through the allowlist proxy.
@@ -438,8 +439,10 @@ def sqlmap(url, timeout=600, data=None, cookie=None):
         argv += ["--data", data]
     if cookie and isinstance(cookie, str) and len(cookie) <= 2048 and "\n" not in cookie and "\r" not in cookie:
         argv += ["--cookie", cookie]
-    extra = _scoped_network_extra(net) or None
-    return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout, network=net, extra=extra)
+    extra = _scoped_network_extra(net)
+    if isinstance(extra, str):
+        return extra
+    return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout, network=net, extra=extra or None)
 
 
 def metasploit(module, rhost, rport=None, options=None, timeout=600):
@@ -466,10 +469,12 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
         script.append(f"set {k} {v}")
     script += ["run", "exit"]
     resource = "; ".join(script)
-    extra = _scoped_network_extra(net) or None
+    extra = _scoped_network_extra(net)
+    if isinstance(extra, str):
+        return extra
     # msfconsole -q -x "<resource>" — the whole script is a single argv element,
     # and every piece is token-validated above, so no injection into the script.
-    return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout, network=net, extra=extra)
+    return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout, network=net, extra=extra or None)
 
 
 def exec_in_session(container, argv, timeout=120):
