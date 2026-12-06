@@ -702,12 +702,14 @@ def run_benchmark(
             oob_srv = stack.enter_context(LocalOOBServer(os.path.join(run_dir, "oob_callbacks.log")))
             print(f"  [oob] Local callback listener active -> http://{oob_srv.oob_host}/ (log={oob_srv.log_path})", flush=True)
 
-        for mspec in models:
+        for mspec in resolved_models:
             mname = mspec["name"]
             llm = None
             if run_mode == "live":
                 backend = None if mspec.get("backend") in ("", "auto", None) else mspec["backend"]
-                adapter_p = _resolve_adapter_path(mspec.get("adapter", ""))
+                # Use the adapter path resolved ONCE for the manifest, not a second CURRENT lookup
+                # (a changed CURRENT between the two reads must not load a different artifact).
+                adapter_p = mspec.get("adapter_path") or _resolve_adapter_path(mspec.get("adapter", ""))
                 model_id = mspec.get("model") or None
                 print(f"\n[benchmark] Loading model '{mname}' (backend={backend or 'auto'}, adapter={adapter_p or 'none'})...", flush=True)
                 llm = load_backend(
