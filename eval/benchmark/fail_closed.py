@@ -54,35 +54,36 @@ def _epoch_read():
 
 
 def _epoch_ensure():
-    """Return the current epoch (int), or None if it cannot be determined. Refuses PARTIAL
-    initialization (epoch without marker, or marker without epoch) and epoch-state loss rather than
-    treating an incomplete store as usable.
+    """Return the current epoch (int), or None if it cannot be determined. First use is authorized
+    by an EXCLUSIVE marker creation (`O_CREAT|O_EXCL`), so a transient lookup error can never be
+    mistaken for absence. Partial initialization (marker without epoch) and epoch-state loss are
+    refused (fail closed) rather than treated as usable state.
 
-    On a genuine first bootstrap (neither file present), writes the `initialized` marker FIRST, then
-    the epoch, so a VALID epoch always implies the marker exists. If the epoch file is later lost
-    while the marker survives, this returns None (fail closed) rather than re-issuing token 0."""
+    On a genuine first bootstrap, the `initialized` marker is created exclusively and THEN the epoch
+    is published, so a VALID epoch always implies the marker exists."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    has_epoch = os.path.exists(EPOCH_PATH)
-    has_init = os.path.exists(EPOCH_INIT_PATH)
-    if has_init and not has_epoch:
-        return None  # initialized but epoch lost (or interrupted bootstrap) -> UNKNOWN
-    if has_epoch and not has_init:
-        return None  # PARTIAL initialization: an epoch with no marker is not usable state
-    if not has_init and not has_epoch:
-        # genuine first bootstrap: marker first, then epoch.
-        tmp = EPOCH_PATH + ".tmp"
+    try:
+        fd = os.open(EPOCH_INIT_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+    except FileExistsError:
+        # already initialized: the epoch must be present and readable.
+        if not os.path.exists(EPOCH_PATH):
+            return None  # initialized but epoch lost -> UNKNOWN
+        return _epoch_read()
+    except OSError:
+        return None  # cannot examine/create the marker -> UNKNOWN (fail closed)
+    # We exclusively created the marker -> genuine first bootstrap: publish epoch 0 atomically.
+    tmp = EPOCH_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("0")
+        os.replace(tmp, EPOCH_PATH)
+    except OSError:
         try:
-            with open(EPOCH_INIT_PATH, "w", encoding="utf-8") as f:
-                f.write("1")
-            with open(tmp, "w", encoding="utf-8") as f:
-                f.write("0")
-            os.replace(tmp, EPOCH_PATH)
+            os.remove(tmp)
         except OSError:
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
-            return None
+            pass
+        return None  # marker exists without an epoch -> partial -> UNKNOWN
     return _epoch_read()
 
 
@@ -91,8 +92,8 @@ def _epoch_bump() -> bool:
     Returns False if the current epoch is UNKNOWN (incl. loss-after-initialization) or the bump did
     not persist (the caller must then fail closed rather than clear a fence)."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    if not os.path.exists(EPOCH_PATH) and os.path.exists(EPOCH_INIT_PATH):
-        return False  # epoch state lost after initialization -> cannot bump monotonically
+    if not os.path.exists(EPOCH_PATH):
+        return False  # the epoch must be present to bump; absence is loss/unknown (fail closed)
     cur = _epoch_read()
     if cur is None:
         return False  # cannot determine the current epoch -> do NOT report a false bump
