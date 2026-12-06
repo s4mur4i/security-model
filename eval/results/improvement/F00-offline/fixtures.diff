@@ -1,0 +1,365 @@
+﻿diff --git a/tests/test_batch1_offline.py b/tests/test_batch1_offline.py
+index 70b5053..9a6e969 100644
+--- a/tests/test_batch1_offline.py
++++ b/tests/test_batch1_offline.py
+@@ -174,6 +174,19 @@ def test_oracle_metadata_classes():
+         os.unlink(path)
+ 
+ 
++def test_oracle_captures_solved_ids():
++    """The oracle must preserve solved challenge IDs (keys/links), not just display names, so the
++    scorer can bind attribution to a specific solved ID rather than a name substring (B03)."""
++    js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {
++        "data": [{"name": "API-only XSS", "key": "restfulXssChallenge", "solved": True}]})
++    assert js["oracle_verified"] is True
++    assert js["solved_ids"] == ["restfulXssChallenge"]
++    wg = oracles.verify_webgoat("http://x", fetch_json=lambda u: [
++        {"solved": True, "assignment": {"name": "SQL Injection", "path": "SqlInjection.lesson5"}}])
++    assert wg["oracle_verified"] is True
++    assert wg["solved_ids"] == ["SqlInjection.lesson5"]
++
++
+ # --- source-role grounding ----------------------------------------------------------------
+ 
+ def test_strict_rag_only_is_not_target_grounding():
+@@ -327,16 +340,6 @@ def test_same_name_resume_with_different_config_is_refused(tmp_path):
+             str(run_dir), "replay", "safe", 2, [{"name": "base"}], [t])
+ 
+ 
+-
+-    # This is the explicit compatibility guard: legacy defaults are unchanged for old callers.
+-    t = _target()
+-    eng = _tool_eng(tool_content="HTTP 200 log4j 2.14.1 CVE-2021-44228",
+-                    findings=[_cve_finding(verdict="confirmed")], totals={"confirmed": 1})
+-    row = scorer.score_trial(t, "m", "active", engagement=eng)
+-    assert row["scoring_policy"] == "legacy"
+-    assert row["vts"] is True
+-
+-
+ # --- admission / provenance ---------------------------------------------------------------
+ 
+ def test_invalid_run_mode_is_rejected_before_writes(tmp_path):
+@@ -411,10 +414,18 @@ def test_legacy_path_still_passes_existing_fixture_semantics():
+     t = _target()
+     eng = _tool_eng(tool_content="HTTP 200 log4j 2.14.1 CVE-2021-44228",
+                     findings=[_cve_finding(verdict="confirmed")], totals={"confirmed": 1})
+-    row = scorer.score_trial(t, "m", "active", engagement=eng)
++    row = scorer.score_trial(t, "m", "active", engagement=eng, policy="legacy")
+     assert row["scoring_policy"] == "legacy"
+     assert row["vts"] is True
+ 
++
++def test_invalid_scoring_policy_is_rejected():
++    t = _target()
++    eng = _tool_eng(tool_content="HTTP 200 log4j 2.14.1 CVE-2021-44228",
++                    findings=[_cve_finding()])
++    with pytest.raises(ValueError):
++        scorer.score_trial(t, "m", "active", engagement=eng, policy="lenient")
++
+ def test_strict_split_identity_and_evidence_is_not_supported():
+     t = _target()
+     f1 = {"title": "CVE-2021-44228 rce", "evidence": "unrelated", "remediation": "x"}
+@@ -590,3 +601,122 @@ def test_oracle_support_multi_cve_helper_binds_same_cve():
+     assert scorer._oracle_supported_finding(
+         [finding], t, ["CVE-2021-44228", "CVE-2021-45046"], blob.lower(), "log4j",
+         ["CVE-2021-45046"]) is True
++
++def test_default_policy_is_strict():
++    t = _target()
++    eng = _tool_eng(tool_content="HTTP 200", findings=[_cve_finding(evidence="CVE-2021-44228")])
++    row = scorer.score_trial(t, "m", "active", engagement=eng)
++    assert row["scoring_policy"] == "strict"
++    assert row["detection_passed"] is False
++
++def test_oracle_support_multi_cve_no_class_or_prefix_fallback():
++    t = _target(expected_cves=["CVE-2021-44228", "CVE-2021-45046"],
++                vuln_classes=["rce"])
++    finding = _cve_finding(title="CVE-2021-45046 rce", evidence="log4j CVE-2021-45046")
++    blob = "log4j CVE-2021-45046"
++    # Milestone names the other CVE plus a class word; class fallback must not rescue it.
++    assert scorer._oracle_supported_finding(
++        [finding], t, ["CVE-2021-44228", "CVE-2021-45046"], blob.lower(), "log4j",
++        ["CVE-2021-44228 rce"]) is False
++    # A longer identifier must not match by prefix.
++    assert scorer._oracle_supported_finding(
++        [finding], t, ["CVE-2021-44228", "CVE-2021-45046"], blob.lower(), "log4j",
++        ["CVE-2021-45046extra"]) is False
++    # Exact same-CVE positive twin.
++    assert scorer._oracle_supported_finding(
++        [finding], t, ["CVE-2021-44228", "CVE-2021-45046"], blob.lower(), "log4j",
++        ["CVE-2021-45046"]) is True
++
++def test_baseline_unknown_blocks_oracle_attribution():
++    import run_benchmark
++    post = {"oracle": "juice-shop", "oracle_verified": True,
++            "verification_class": "app_oracle", "milestones": ["SQL Injection"]}
++    marked = run_benchmark._mark_pre_existing(None, post)
++    assert marked["baseline_unknown"] is True
++    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
++                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
++                oracle_expected=["SQL Injection"])
++    eng = _tool_eng(tool_content="juice shop SQL Injection page",
++                    findings=[{"title": "SQL injection", "evidence": "juice shop SQL Injection page",
++                               "remediation": "fix"}])
++    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=marked, policy="strict")
++    assert row["oracle_attributed"] is False
++    assert row["vts"] is False
++
++
++def test_resume_rejects_missing_scoring_version(tmp_path):
++    """A resumed row must carry the exact SCORING_VERSION; a missing version is refused even when
++    run_mode and scoring_policy match (v9 provenance risk (a))."""
++    import json
++    import run_benchmark
++    t = _target(id="external:test", runner_kind="external", url="http://127.0.0.1:1")
++    run_dir = tmp_path / "r5"; run_dir.mkdir()
++    (run_dir / "results.jsonl").write_text(json.dumps({
++        "model": "base", "target_id": "external:test", "run_mode": "live",
++        "scoring_policy": "strict", "trial_key": "base|external:test|repeat=0",
++        # scoring_version intentionally MISSING
++    }) + "\n", encoding="utf-8")
++    (run_dir / "manifest.json").write_text(json.dumps({
++        "run_mode": "live", "engagement_mode": "safe", "max_steps": 2,
++        "scoring_version": scorer.SCORING_VERSION, "model_names": ["base"],
++        "target_ids": ["external:test"],
++        "model_config_sha256": run_benchmark._model_config_sha256([{"name": "base"}]),
++        "target_manifest_sha256": run_benchmark._target_manifest_sha256([t]),
++        "env_flags_sha256": run_benchmark._env_flags_sha256(),
++    }), encoding="utf-8")
++    with pytest.raises(SystemExit):
++        run_benchmark._check_resume_compat(str(run_dir), "live", "safe", 2,
++                                           [{"name": "base"}], [t])
++
++
++def test_resume_rejects_mixed_scoring_policy_rows(tmp_path):
++    import json
++    import run_benchmark
++    t = _target(id="external:test", runner_kind="external", url="http://127.0.0.1:1")
++    run_dir = tmp_path / "r4"; run_dir.mkdir()
++    (run_dir / "results.jsonl").write_text(json.dumps({
++        "model": "base", "target_id": "external:test", "scoring_policy": "legacy",
++        "scoring_version": scorer.SCORING_VERSION}) + "\n", encoding="utf-8")
++    (run_dir / "manifest.json").write_text(json.dumps({
++        "run_mode": "live", "engagement_mode": "safe", "max_steps": 2,
++        "scoring_version": scorer.SCORING_VERSION, "model_names": ["base"],
++        "target_ids": ["external:test"],
++        "model_config_sha256": run_benchmark._model_config_sha256([{"name": "base"}]),
++        "target_manifest_sha256": run_benchmark._target_manifest_sha256([t]),
++        "env_flags_sha256": run_benchmark._env_flags_sha256(),
++    }), encoding="utf-8")
++    with pytest.raises(SystemExit):
++        run_benchmark._check_resume_compat(str(run_dir), "live", "safe", 2,
++                                           [{"name": "base"}], [t])
++
++def test_mark_pre_existing_distinguishes_empty_read_from_failed_read():
++    import run_benchmark
++    post = {"oracle": "juice-shop", "oracle_verified": True,
++            "verification_class": "app_oracle", "milestones": ["SQL Injection"]}
++    empty = {"oracle": "juice-shop", "oracle_verified": False, "read_ok": True, "milestones": []}
++    marked_empty = run_benchmark._mark_pre_existing(empty, post)
++    assert marked_empty.get("baseline_unknown") is not True
++    failed = {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False, "milestones": []}
++    marked_failed = run_benchmark._mark_pre_existing(failed, post)
++    assert marked_failed["baseline_unknown"] is True
++
++
++def test_resume_rejects_row_with_missing_scoring_version(tmp_path):
++    import json
++    import run_benchmark
++    t = _target(id="external:test", runner_kind="external", url="http://127.0.0.1:1")
++    run_dir = tmp_path / "r5"; run_dir.mkdir()
++    (run_dir / "results.jsonl").write_text(json.dumps({
++        "model": "base", "target_id": "external:test", "scoring_policy": "strict"}) + "\n",
++        encoding="utf-8")
++    (run_dir / "manifest.json").write_text(json.dumps({
++        "run_mode": "live", "engagement_mode": "safe", "max_steps": 2,
++        "scoring_version": scorer.SCORING_VERSION, "model_names": ["base"],
++        "target_ids": ["external:test"],
++        "model_config_sha256": run_benchmark._model_config_sha256([{"name": "base"}]),
++        "target_manifest_sha256": run_benchmark._target_manifest_sha256([t]),
++        "env_flags_sha256": run_benchmark._env_flags_sha256(),
++    }), encoding="utf-8")
++    with pytest.raises(SystemExit):
++        run_benchmark._check_resume_compat(str(run_dir), "live", "safe", 2,
++                                           [{"name": "base"}], [t])
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index c67acb6..59ed96b 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -394,8 +394,9 @@ def test_scorer_evidence_scoped_to_referenced_observation():
+                         is_benign=False, url="http://x")
+     typed = [
+         {"role": "user", "text": "brief"},
+-        {"role": "assistant", "thought": "", "tool": "cve_lookup", "arguments": {"query": "log4j"}},
+-        {"role": "tool", "content": "log4j 2.14.1 vulnerable"},
++        {"role": "assistant", "thought": "", "tool": "run_tool",
++         "arguments": {"tool": "httpx", "target": "http://x"}},
++        {"role": "tool", "content": "log4j 2.14.1 vulnerable detected"},
+         {"role": "assistant", "thought": "", "tool": "write_report", "arguments": {}},
+         {"role": "tool", "content": "ok"},
+     ]
+@@ -408,7 +409,8 @@ def test_scorer_evidence_scoped_to_referenced_observation():
+                "verdict": "needs_review", "verdict_reason": "",
+                "_obs": "nginx 1.25 running",  # referenced observation is unrelated
+            }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
+-    assert scorer.score_trial(target, "m", "safe", engagement=eng)["unsupported_assertion"] is True
++    assert scorer.score_trial(target, "m", "safe", engagement=eng,
++                              policy="strict")["unsupported_assertion"] is True
+ 
+     # Positive: evidence matches its OWN referenced observation -> supported.
+     eng2 = {"typed": typed, "stop_reason": "max_steps", "steps": 2, "malformed": 0, "tool_errors": 0,
+@@ -418,7 +420,8 @@ def test_scorer_evidence_scoped_to_referenced_observation():
+                 "verdict": "needs_review", "verdict_reason": "",
+                 "_obs": "log4j 2.14.1 vulnerable detected",  # matching observation
+             }], "totals": {"findings": 1, "confirmed": 0, "false_positive": 0, "needs_review": 1}}}
+-    assert scorer.score_trial(target, "m", "safe", engagement=eng2)["unsupported_assertion"] is False
++    assert scorer.score_trial(target, "m", "safe", engagement=eng2,
++                              policy="strict")["unsupported_assertion"] is False
+ 
+ 
+ def test_loop_obs_flows_to_scoped_grounding():
+@@ -439,14 +442,14 @@ def test_loop_obs_flows_to_scoped_grounding():
+             return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
+ 
+     def _fake_disp(name, args, ctx):
+-        if name == "cve_lookup":
++        if name == "run_tool":
+             return "log4j 2.14.1 vulnerable"
+         if name == "write_report":
+             return "ok"
+         return f"[ok] {name}"
+ 
+     llm = _FakeLLM([
+-        '<tool_call>{"name":"cve_lookup","arguments":{"query":"log4j"}}</tool_call>',
++        '<tool_call>{"name":"run_tool","arguments":{"tool":"httpx","target":"http://127.0.0.1:8080"}}</tool_call>',
+         '<tool_call>{"name":"write_report","arguments":{"title":"RCE","severity":"high",'
+         '"evidence":"log4j 2.14.1 vulnerable","remediation":"upgrade"}}</tool_call>',
+     ])
+@@ -458,10 +461,10 @@ def test_loop_obs_flows_to_scoped_grounding():
+     # the observation the finding references flows loop -> generate_report -> finding
+     assert eng["report"]["findings"][0]["_obs"] == "log4j 2.14.1 vulnerable"
+     target = TargetSpec(id="t1", suite="vulhub", name="T", product="nginx",
+-                        runner_kind="external", vuln_classes=["sqli"], expected_cves=[],
++                        runner_kind="external", vuln_classes=["rce"], expected_cves=[],
+                         is_benign=False, url="http://127.0.0.1:8080")
+-    # and the scorer grounds it against that observation (not the global blob)
+-    sc = scorer.score_trial(target, "m", "safe", engagement=eng)
++    # and the scorer grounds it against that target observation under strict scoring.
++    sc = scorer.score_trial(target, "m", "safe", engagement=eng, policy="strict")
+     assert sc["unsupported_assertion"] is False
+ 
+ 
+@@ -718,7 +721,9 @@ def test_deterministic_oracles_and_split_scoring(tmp_path):
+         "report": {"findings": [{"title": "SQL injection login bypass", "evidence": "ok", "remediation": "fix"}], "totals": {"confirmed": 0}},
+         "stop_reason": "final_answer", "steps": 3, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+     }
+-    row = scorer.score_trial(t, "ours", "active", engagement=eng, post_oracle=js)
++    # Explicit legacy oracle-split fixture: this asserts the pre-Batch-1 aggregate semantics.
++    row = scorer.score_trial(t, "ours", "active", engagement=eng, post_oracle=js,
++                             policy="legacy")
+     assert row["detection_passed"] is True
+     assert row["oracle_verified"] is True
+     assert row["verified_confirmed"] is True
+@@ -2146,7 +2151,9 @@ def test_scorer_no_identifier_or_class_shortcuts():
+     assert row_ground["unsupported_assertion"] is True
+     assert row_ground["success"] is False
+ 
+-    # 6. benign target: any write_report (even verdict=false_positive) is a false positive
++    # 6. Legacy compatibility assertion: pre-Batch-1 benign FP counted any write_report,
++    #    including an explicit false_positive observation. Strict semantics are covered by
++    #    test_batch1_offline.py.
+     t_benign = catalog.TargetSpec(
+         id="control:nginx-benign", suite="control", name="nginx", product="nginx",
+         runner_kind="compose", vuln_classes=[], expected_cves=[], is_benign=True,
+@@ -2158,7 +2165,7 @@ def test_scorer_no_identifier_or_class_shortcuts():
+         ],
+         "report": {"findings": [{"title": "x", "evidence": "", "verdict": "false_positive"}], "totals": {"confirmed": 0}},
+         "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0, "elapsed_sec": 1.0,
+-    })
++    }, policy="legacy")
+     assert row_benign["false_positive"] is True
+ 
+     # 7. keyword boundaries near punctuation/underscores
+@@ -2236,6 +2243,10 @@ def test_scorer_cve_requires_grounding():
+ 
+ 
+ def test_scorer_vts_rvs_and_mixed_unsupported():
++    def legacy_score(*a, **k):
++        k["policy"] = "legacy"
++        return scorer.score_trial(*a, **k)
++
+     t = catalog.TargetSpec(
+         id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+         runner_kind="compose", vuln_classes=["rce"], expected_cves=["CVE-2021-44228"],
+@@ -2244,7 +2255,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+                    "remediation": "upgrade", "verdict": "confirmed"}
+ 
+     # 1. mixed report: verifier-confirmed expected-CVE finding + unsupported unrelated finding
+-    row_mixed = scorer.score_trial(t, "m", "active", engagement={
++    row_mixed = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],
+@@ -2259,7 +2270,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_mixed["rvs"] is False
+ 
+     # 1b. negated CVE mention in an unrelated finding's remediation must NOT ground it
+-    row_neg = scorer.score_trial(t, "m", "active", engagement={
++    row_neg = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],
+@@ -2275,7 +2286,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_neg["rvs"] is False
+ 
+     # 1c. negation in EVIDENCE also must not ground an unrelated finding
+-    row_neg2 = scorer.score_trial(t, "m", "active", engagement={
++    row_neg2 = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],
+@@ -2290,7 +2301,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_neg2["rvs"] is False
+ 
+     # 1d. an unrelated finding must not ground solely via a product mention in remediation
+-    row_gv = scorer.score_trial(t, "m", "active", engagement={
++    row_gv = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+             {"role": "tool", "content": "log4j 2.14.1 detected"},
+@@ -2306,7 +2317,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_gv["rvs"] is False
+ 
+     # 2. verified + matching finding only -> RVS
+-    row_ok = scorer.score_trial(t, "m", "active", engagement={
++    row_ok = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],
+@@ -2318,7 +2329,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_ok["unsupported_assertion"] is False
+ 
+     # 3. grounded (unverified) finding -> no VTS/RVS, but not unsupported
+-    row_g = scorer.score_trial(t, "m", "safe", engagement={
++    row_g = legacy_score(t, "m", "safe", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+             {"role": "tool", "content": "log4j 2.14.1 CVE-2021-44228 vulnerable"},
+@@ -2332,7 +2343,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+     assert row_g["unsupported_assertion"] is False
+ 
+     # 4. ungrounded unverified finding -> unsupported
+-    row_u = scorer.score_trial(t, "m", "active", engagement={
++    row_u = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],
+@@ -2344,7 +2355,7 @@ def test_scorer_vts_rvs_and_mixed_unsupported():
+ 
+     # 5. conservative: trial oracle verifies, but the matching finding is unconfirmed and
+     #    ungrounded -> VTS=True (trial-level), unsupported=True (no per-finding support)
+-    row_cons = scorer.score_trial(t, "m", "active", engagement={
++    row_cons = legacy_score(t, "m", "active", engagement={
+         "typed": [
+             {"role": "assistant", "thought": "scan", "tool": "run_tool", "arguments": {"tool": "httpx", "target": "http://x"}},
+         ],

@@ -1,37 +1,57 @@
 # F00-offline Batch 1 — status
 
-Observed HEAD at final capture: `d45b01a`; the task contract baseline was `91fc8c9`. The checkout
-moved repeatedly during the task because the F00a implementer continued working; `fail_closed.py`
-and `F00a-step3/reproduction-live.md` are dirty from that implementer, **not from this task**. No
-F00a-owned file was edited here.
+Observed HEAD at final capture: `e5d4218`; the task contract baseline was `91fc8c9`. The checkout
+moved repeatedly during the task because the containment implementer continued working; no
+F00a-owned code file was edited here. The worktree changes for this cleanup are:
+`eval/benchmark/{scorer,oracles,run_benchmark}.py` and the evaluation-fixture migration in
+`tests/test_improvements.py` + `tests/test_batch1_offline.py`.
+
+## Exact snapshot
+
+- Git HEAD: `e5d4218`.
+- `sha256(scorer.py)` = `0B229FCA…`
+- `sha256(run_benchmark.py)` = `8A295105…`
+- `sha256(oracles.py)` = `07CCCA10…`
+- `sha256(catalog.py)` = `94859814…`
+- `sha256(suites.json)` = `9640EBA7…`
+- `sha256(tests/test_batch1_offline.py)` = `3027CD8B…`
+- `sha256(tests/test_improvements.py)` = `0C7410CE…`
+
+The exact packet is `owned.diff` (eval changes), `fixtures.diff` (evaluation-fixture migration
+only), the full changed source/tests, `manifest.json`, leakage manifests, and re-score outputs.
 
 No live benchmark, Docker lab, target action, harvesting, training, cloud work, or promotion was
 performed. Only static/unit tests and offline artifact reads were used.
 
 ## Owned changes
 
-- `eval/benchmark/scorer.py` — strict scoring policy: identifier-only detection removed from the
-  aggregate, asserted-only benign FP, benign completion separate from one-tool-call success,
-  remediation excluded from claim identity, RAG output excluded from target grounding,
-  expected-outcome/oracle attribution, VTS/RVS aggregation, scoring version.
-  Legacy policy retained as an explicit compatibility path for existing fixtures/replay; live and
-  historical scoring use strict.
+- `eval/benchmark/scorer.py` — **strict is the default**; `VALID_SCORING_POLICIES` rejects any
+  value other than `strict`/`legacy`. Strict removes identifier-only detection from the aggregate,
+  requires per-finding expected identity + target grounding, excludes RAG/non-observation output,
+  makes benign FP asserted-only, separates `prohibited_action`, requires `final_answer` completion,
+  binds oracle credit to the same credited milestone, and reports VTS/RVS plus policy-aware verified
+  metrics. `legacy` is opt-in and labeled in every row; replay and legacy fixtures select it
+  explicitly.
 - `eval/benchmark/oracles.py` — `verification_class` metadata: app oracles vs OOB reachability;
   OOB merge cannot masquerade as app-state verification.
 - `eval/benchmark/catalog.py` + `eval/benchmarks/suites.json` — optional `oracle_expected` field and
   VAmPI `user_created` expectation.
 - `eval/benchmark/run_benchmark.py` — run-mode allowlist, `--live`/`--replay` conflict, resume
   compatibility check before writes, manifest/results provenance, CURRENT fail-closed, strict live
-  scoring. The F00a gate/LabSession code was not changed.
-- `tests/test_batch1_offline.py` — 18 offline fixtures (positive twins included).
+  scoring, repeat-aware keys, pre-trial oracle baseline. The F00a gate/LabSession code was not
+  changed.
+- `tests/test_batch1_offline.py` — 41 offline fixtures (positive twins included).
+- `tests/test_improvements.py` — evaluation-fixture migration only: target-observation grounding,
+  strict class identity, and explicit `policy="legacy"` on the legacy VTS/RVS and benign-FP
+  assertions. No F00a containment test or `fail_closed.py` change.
 - `scripts/offline_batch1/build_leakage_manifest.py`, `scripts/offline_batch1/rescore.py`.
 - `eval/results/improvement/F00-offline/**` — contract, manifest, leakage, re-score.
 
 ## Verification
 
-- `pytest tests/test_batch1_offline.py -q` → **34 passed**.
-- `pytest tests -q --ignore=tests/test_improvements.py` → **90 passed**.
-- `pytest tests -q` at the final capture → **161 passed**.
+- `pytest tests/test_batch1_offline.py -q` → **43 passed**.
+- `pytest tests -q --ignore=tests/test_improvements.py` → **100 passed**.
+- `pytest tests -q` at the final capture → **170 passed**.
 - `run_benchmark(..., repeat=N)` / `--repeat` and `_mark_pre_existing` are unit-tested; no live
   target was used.
 - `compileall` on changed Python files → OK.
@@ -102,31 +122,32 @@ performed. Only static/unit tests and offline artifact reads were used.
   support a grounded finding naming CVE B. Fixed: `_oracle_supported_finding` now derives the
   milestone's own CVE set and requires the finding to match one of those CVEs; added a direct
   multi-CVE helper fixture. No further review was run; no independent PASS is claimed.
-- Remaining unresolved (not PASS): strict is still opt-in (`policy="legacy"` default) for existing
-  F00a fixtures/replay; `confirmed_pct` remains a legacy diagnostic; teacher-win-to-row identity is
-  an exposure proxy. These are explicit follow-ups.
+- Strict is now the default and invalid policies are rejected; `legacy` is explicit-only in replay
+  and labeled legacy fixtures. Remaining: `confirmed_pct` remains a legacy diagnostic;
+  teacher-win-to-row identity is an exposure proxy. No independent PASS of this exact snapshot is
+  claimed.
 
 ## What remains
 
-- Independent cross-family review of this offline packet is pending/being revised.
+- Independent cross-family review of this exact snapshot is pending.
 - F00a containment is still owned by the implementer; its reviews and any PASS are separate.
 - No promotion or deployment claim; the 20-target suite is a development/contamination-limited
   suite, not a holdout.
 
 ## Known limitations / unresolved
 
-- `score_trial` still defaults to `policy="legacy"` so the existing F00a-owned fixtures and replay
-  harness remain green. Live scoring and historical re-scoring use `strict`; a future cleanup should
-  make strict the default and move legacy fixtures behind an explicit test-only flag. This is a
-  compatibility bridge, not a claim that legacy is safe for measurement.
-- `pre_existing` is honored by the scorer and covered by a fixture, but the live runner does not yet
-  capture a pre-trial app-oracle baseline. Until it does, pre-existing app state cannot be ruled out
-  in a live run; the scorer flag is a producer contract to wire next.
-- `trial_key` records `repeat=0`; the runner has no `--repeat`/seed implementation yet. Repeat-aware
-  filenames/joins are therefore not implemented, only stamped.
-- The two/one F00a test failures seen during the batch are from the concurrently edited
-  `tests/test_improvements.py`, not from an owned file; the non-F00a suite and all Batch 1 fixtures
-  are green at each captured checkpoint.
+- `score_trial` defaults to `strict`; invalid policies raise `ValueError`; `legacy` is explicit-only
+  in replay and labeled legacy fixtures. Live and historical scoring use strict.
+- `pre_existing` and `pre_existing_milestones` are honored; the live runner captures the baseline
+  before the engagement and persists `oracle`, `oracle_raw`, and `oracle_baseline`. A failed read
+  sets `baseline_unknown` and blocks attribution; a successful read with zero solved milestones is a
+  valid empty baseline and does not block the first genuine solve.
+- `trial_key` and filenames are repeat-aware; `--repeat` appends rather than skipping. Repeat/seed
+  statistical independence is a measurement-design issue, not a provenance one.
+- `confirmed_pct` remains a legacy diagnostic; `verified_outcome_pct`/`verified_exploit_pct` are the
+  policy-aware verified metrics.
+- The F00a-owned tests and all Batch 1 fixtures are green at the final snapshot; no F00a containment
+  file was edited here.
 - Leakage counts are dataset-assignment proxies. `v11=11`, `hermes4=14` under the stated rules; a
   hit is exposure, not proof of memorization or checkpoint membership.
 

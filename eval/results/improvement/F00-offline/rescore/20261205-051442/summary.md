@@ -1,6 +1,6 @@
 # Strict re-score — 20261205-051442
 
-HEAD `5adea2ac61ff8f9143379b714498ae8dc0b0e3c7`; scorer `2026-12-06.batch1` (strict). 60 preserved trajectories re-scored; 0 not reconstructible. Originals unmodified.
+HEAD `1219fb55a86cc0955f41daebacef7c467a5678e9`; scorer `2026-12-06.batch1` (strict). 60 preserved trajectories re-scored; 0 not reconstructible. Originals unmodified.
 
 ## Per-model flips
 

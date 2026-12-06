@@ -514,7 +514,16 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
     """
     if not isinstance(post_oracle, dict):
         return post_oracle
-    if not isinstance(pre_oracle, dict) or not pre_oracle.get("oracle_verified"):
+    if not isinstance(pre_oracle, dict) or pre_oracle.get("read_ok") is False:
+        out = dict(post_oracle)
+        out["baseline_unknown"] = True
+        return out
+    if pre_oracle.get("read_ok") is None and not pre_oracle.get("oracle_verified"):
+        out = dict(post_oracle)
+        out["baseline_unknown"] = True
+        return out
+    if not pre_oracle.get("oracle_verified"):
+        # A successful read with zero solved milestones is a valid empty baseline.
         return post_oracle
     if not post_oracle.get("oracle_verified"):
         return post_oracle
@@ -569,6 +578,25 @@ def _check_resume_compat(run_dir: str, run_mode: str, mode: str, max_steps: int,
             "resume refused: incompatible manifest fields "
             + ", ".join(f"{k}={actual.get(k)!r} != {expected[k]!r}" for k in diffs)
         )
+    # A resumed summary must not blend scoring policies/versions across rows.
+    rows = []
+    if results_exists:
+        for line in open(results_jsonl, encoding="utf-8"):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except Exception:
+                raise SystemExit(f"resume refused: unparseable ledger row in {results_jsonl}")
+    want = "strict" if run_mode == "live" else "legacy"
+    bad_policy = [r.get("scoring_policy") for r in rows if r.get("scoring_policy") != want]
+    bad_version = [r.get("scoring_version") for r in rows
+                   if r.get("scoring_version") != SCORING_VERSION]
+    if bad_policy:
+        raise SystemExit(f"resume refused: existing rows use scoring_policy {bad_policy}, expected {want!r}")
+    if bad_version:
+        raise SystemExit(f"resume refused: existing rows use scoring_version {bad_version}, expected {SCORING_VERSION!r}")
     # Validate the ledger contents, not just the manifest: a compatible live manifest must not
     # admit a replay (or differently-stamped) row into a live summary.
     if results_exists:
@@ -740,7 +768,7 @@ def run_benchmark(
                         persist_run=False,
                         quiet=True,
                     )
-                    scored = score_trial(t, mname, mode, engagement=eng)
+                    scored = score_trial(t, mname, mode, engagement=eng, policy="legacy")
                     _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                     traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}__r{repeat}.json")
                     with open(traj_file, "w", encoding="utf-8") as fh:

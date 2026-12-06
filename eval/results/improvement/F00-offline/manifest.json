@@ -86,7 +86,7 @@
     "vulhub:appweb/CVE-2018-8715",
     "vulhub:aria2/rce"
   ],
-  "observed_head_finish": "718c3a0b26b72402eb4347d255e87ca4bdf831da",
+  "observed_head_finish": "e5d4218dfaa347c8188c9a9986485339f19995e0",
   "moving_checkout": true,
   "f00a_files_dirty_from_other_owner": true,
   "task_owned_files": [
@@ -100,10 +100,9 @@
     "scripts/offline_batch1/rescore.py"
   ],
   "test_results": {
-    "batch1": "34 passed",
-    "non_f00a_modules": "90 passed",
-    "full_suite": "161 passed",
-    "captured_at": "2026-12-06T19:57:04+0300"
+    "batch1": "43 passed",
+    "non_f00a_modules": "100 passed",
+    "full_suite": "170 passed"
   },
   "artifacts": {
     "leakage_manifest": "eval/results/improvement/F00-offline/leakage/manifest.json",
@@ -126,5 +125,46 @@
     "tests/test_batch1_offline.py": "e8523d933c7395e8dff5485d13aef7008a9aa9f015786b3e3f9b516042c89dcc",
     "scripts/offline_batch1/build_leakage_manifest.py": "297275dc45893e06cc8c47a1ff7ba21de2b18231ee20480bfe4d6db6ed46bdbe",
     "scripts/offline_batch1/rescore.py": "e89337665230c30d10ab9288249fd0dc65e973c2556faa48243ce4047a27ec47"
+  },
+  "snapshot": {
+    "head": "e5d4218dfaa347c8188c9a9986485339f19995e0",
+    "captured_at": "2026-12-06T20:15:42+0300",
+    "scoring_default": "strict",
+    "legacy_policy": "explicit only (replay/legacy fixtures)",
+    "test_results": {
+      "batch1": "43 passed",
+      "non_f00a_modules": "100 passed",
+      "full_suite": "170 passed"
+    },
+    "files": {
+      "eval/benchmark/scorer.py": {
+        "sha256": "0b229fca5848696d7087dc1909cfe0c4753e8514c899b6a20ed8ca8cd2c31bbd",
+        "size": 34604
+      },
+      "eval/benchmark/oracles.py": {
+        "sha256": "07ccca1009e3385913dffb5ceae68ec7b9e221262594c6fb326aa02fa21243c3",
+        "size": 12367
+      },
+      "eval/benchmark/catalog.py": {
+        "sha256": "94859814a4d3826c6b655faf5641b95a315065607bb13d7e6c3d48080f83d9ef",
+        "size": 10684
+      },
+      "eval/benchmark/run_benchmark.py": {
+        "sha256": "8a295105881365ada621a0575be01e0b3d227f83dec932cfda2e999ffde4ae0a",
+        "size": 44393
+      },
+      "eval/benchmarks/suites.json": {
+        "sha256": "9640eba7e6ae6a5372a84b3ead39ba56c300e0166ebf5d5f3efa428f7f06bfce",
+        "size": 4531
+      },
+      "tests/test_batch1_offline.py": {
+        "sha256": "3027cd8b3e6a7f66d4a1d54ce9479b613a68f688dac7e672739f04f13188ae4f",
+        "size": 37103
+      },
+      "tests/test_improvements.py": {
+        "sha256": "0c7410ce2bc8dec44c8a9f06979e8b5b23168f1dc5006730037b83d6c5e48159",
+        "size": 131544
+      }
+    }
   }
 }

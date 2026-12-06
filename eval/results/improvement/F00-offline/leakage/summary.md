@@ -1,6 +1,6 @@
 # Leakage / exposure manifest — 20-target development suite
 
-HEAD: `93f86fd0003e42b344a03025dd8eeb01cff2e14f`. Sources: `mlx` train/valid, `mlx_rft` train, benchmark `teacher_wins.jsonl`. Originals are unmodified; this manifest is derived evidence.
+HEAD: `1219fb55a86cc0955f41daebacef7c467a5678e9`. Sources: `mlx` train/valid, `mlx_rft` train, benchmark `teacher_wins.jsonl`. Originals are unmodified; this manifest is derived evidence.
 
 ## Summary
 
