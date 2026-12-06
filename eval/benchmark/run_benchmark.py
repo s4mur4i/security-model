@@ -242,6 +242,7 @@ class LabSession:
     def __init__(self, target: TargetSpec):
         self.target = target
         self.container_name = ""
+        self.container_id = ""
         self.url = ""
         self.base_url = ""
         self.host = "127.0.0.1"
@@ -302,6 +303,9 @@ class LabSession:
                 cmd += ["--pull", "never"]   # a digest-pinned image must already be local
             cmd.append(t.image)
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+            # `docker run -d` prints the immutable ID of the container THIS call created.
+            self.container_id = p.stdout.strip().splitlines()[-1] if (
+                p.returncode == 0 and p.stdout.strip()) else ""
             if p.returncode != 0:
                 self.error = f"docker run failed ({t.image}): {(p.stdout + p.stderr).strip()[:240]}"
                 return self

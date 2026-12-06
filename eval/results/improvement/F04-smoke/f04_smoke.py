@@ -202,10 +202,13 @@ def _execute(targets, out_dir, aid):
                 try:
                     sess.__enter__()
                 finally:
-                    cid = _container_id(sess.container_name)   # only if actually created
+                    # The ID LabSession recorded from ITS OWN `docker run -d` (never a name lookup).
+                    cid = getattr(sess, "container_id", "")
                     if cid:
                         owned.append(cid)
                 with _Entered(sess):
+                    _require(bool(cid) or bool(sess.error),
+                             "started without a recorded container ID")
                     rec["ready_error"] = sess.error
                     _require(not sess.error, f"not ready: {sess.error}")
                     code = _strict_ready(sess.url)
@@ -216,9 +219,9 @@ def _execute(targets, out_dir, aid):
                                             scorer)
                         first_inv = first_inv if first_inv is not None else inv
                         _require(inv == first_inv, f"inventory changed on cycle {cycle}")
-                if cid:
-                    _require(_gone(cid), f"container {cid[:12]} survived teardown")
-                    owned.remove(cid)                           # retired after verified teardown
+                _require(bool(cid), "no recorded container ID to verify teardown")
+                _require(_gone(cid), f"container {cid[:12]} survived teardown")
+                owned.remove(cid)                               # retired after verified teardown
                 rec["leftover"] = _secbench_containers()
                 _require(not rec["leftover"], f"leftover containers: {rec['leftover']}")
     except BaseException as e:   # SmokeFailure, timeouts, Ctrl-C: fail closed
