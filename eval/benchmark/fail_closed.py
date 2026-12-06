@@ -52,8 +52,9 @@ def _decode(raw) -> str:
     return raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else str(raw or "").strip()
 
 
-def _pid_alive(pid: int) -> bool:
-    """True iff `pid` is a live process.
+def _pid_alive(pid: int):
+    """Tri-state liveness probe: True = alive, False = definitely dead, None = UNKNOWN (a denied
+    probe is NOT proof of death — treating it as dead could reclaim a live lock).
 
     `os.kill(pid, 0)` is the canonical existence probe on POSIX, but on Windows it TERMINATES the
     target (verified: child process died with exit 0xC0000142). Use `OpenProcess` on Windows."""
@@ -61,31 +62,42 @@ def _pid_alive(pid: int) -> bool:
         try:
             import ctypes
             PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-            if not handle:
-                return False
-            kernel32.CloseHandle(handle)
-            return True
+            if handle:
+                kernel32.CloseHandle(handle)
+                return True
+            err = ctypes.get_last_error()
+            # ERROR_INVALID_PARAMETER (87) = no such pid -> definitely dead.
+            # Any other error (e.g. ERROR_ACCESS_DENIED 5) = unknown -> do NOT treat as dead.
+            return False if err == 87 else None
         except Exception:
-            return False  # cannot prove alive -> treat as dead (safe: may reclaim a live lock)
+            return None  # cannot determine liveness -> unknown (do not reclaim)
     try:
         os.kill(pid, 0)
         return True
+    except ProcessLookupError:
+        return False  # no such process
+    except PermissionError:
+        return None  # process exists but we cannot signal it -> unknown
     except (OSError, ValueError):
-        return False
+        return None
 
 
 class _Lock:
     """Host-side exclusive lock (atomic mkdir + lease) serializing mutations, with stale-lease
     recovery so a hard process death does not permanently wedge the policy manager.
 
-    Correctness notes (per critic v6):
+    Correctness notes (per critic v6/v7):
     * a LIVE owner always holds the lock regardless of lease age (we never reclaim an active
-      mutation); only a dead or missing owner is reclaimed, and only after LOCK_TIMEOUT;
+      mutation); a denied liveness probe (UNKNOWN) is also NOT reclaimed;
     * a missing owner file is NOT treated as stale while the lockdir is young — that window is the
       winner's `mkdir`-to-`owner` write, and treating it as stale would admit two concurrent
-      owners (TOCTOU)."""
+      owners (TOCTOU); an OLD missing-owner lockdir (winner crashed before writing) IS reclaimed;
+    * stale reclamation and release both use an atomic `os.rename` to quarantine, so two
+      contenders cannot both delete the same generation or delete a newly acquired lock."""
 
     LOCK_TIMEOUT = 300.0  # seconds a dead/missing owner's lockdir must age before reclaim
 
@@ -101,14 +113,14 @@ class _Lock:
                     f.write(f"{os.getpid()} {time.time()}")
                 return self
             except FileExistsError:
-                if self._stale():
-                    self._force_remove()
-                    continue
+                if self._try_reclaim():
+                    continue  # we (or another contender) reclaimed; retry the atomic mkdir
                 raise RuntimeError("another policy mutation is in progress")
         raise RuntimeError("another policy mutation is in progress")
 
     def _owner_alive(self):
-        """True if a live pid owns the lock; False if dead/unparseable; None if no owner file yet."""
+        """True if a live pid owns the lock; False if dead; None if no owner file yet or liveness
+        cannot be determined (unknown)."""
         try:
             with open(os.path.join(self.path, "owner"), encoding="utf-8") as f:
                 parts = f.read().split()
@@ -126,18 +138,53 @@ class _Lock:
             age = time.time() - os.stat(self.path).st_mtime
         except OSError:
             return True  # lockdir vanished mid-check -> nothing to contend with
-        alive = self._owner_alive()
+        try:
+            with open(os.path.join(self.path, "owner"), encoding="utf-8") as f:
+                parts = f.read().split()
+            pid = int(parts[0]) if parts else None
+        except FileNotFoundError:
+            pid = None
+        except (OSError, ValueError):
+            pid = None
+        if pid is None:
+            # no owner file: a young dir is the winner's mkdir->write window (NOT stale); an old
+            # dir is a winner that crashed before writing owner (stale).
+            return age > self.LOCK_TIMEOUT
+        alive = _pid_alive(pid)
         if alive is True:
-            return False  # a live owner holds the lock, even past LOCK_TIMEOUT
-        # dead or missing owner: reclaim only after the grace period (a missing owner file on a
-        # young lockdir is the winner's mkdir->write window, so it must NOT be reclaimed yet).
-        return age > self.LOCK_TIMEOUT
+            return False  # live owner holds the lock, even past LOCK_TIMEOUT
+        if alive is None:
+            return False  # unknown liveness -> do NOT reclaim a possibly-live owner
+        return age > self.LOCK_TIMEOUT  # definitely dead -> reclaim after grace
 
-    def _force_remove(self):
-        shutil.rmtree(self.path, ignore_errors=True)
+    def _try_reclaim(self) -> bool:
+        """Atomically reclaim a stale lockdir by renaming it to a unique quarantine path. Exactly
+        one contender wins the rename; the loser sees FileNotFoundError and treats the lock as
+        already reclaimed. Returns True if the lock was reclaimed (or vanished), False if it is
+        genuinely held and not stale."""
+        import time
+        if not self._stale():
+            return False
+        quarantine = f"{self.path}.stale-{os.getpid()}-{int(time.time() * 1000)}"
+        try:
+            os.rename(self.path, quarantine)
+        except FileNotFoundError:
+            return True  # another contender already reclaimed, or the owner released it
+        except OSError:
+            return False  # could not atomically reclaim -> give up (fail closed)
+        shutil.rmtree(quarantine, ignore_errors=True)
+        return True
 
     def __exit__(self, *exc):
-        shutil.rmtree(self.path, ignore_errors=True)
+        # Release only the lockdir we still own, via an atomic rename to quarantine: if another
+        # reclaimer already moved it, the rename fails and we leave the new owner's lockdir alone.
+        import time
+        quarantine = f"{self.path}.release-{os.getpid()}-{int(time.time() * 1000)}"
+        try:
+            os.rename(self.path, quarantine)
+            shutil.rmtree(quarantine, ignore_errors=True)
+        except OSError:
+            pass  # already moved/removed by someone else; not our lockdir anymore
         return False
 
 
@@ -340,6 +387,13 @@ def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
             _err(f"snapshot missing :{required} chain declaration; refusing restore")
             return False
     new_table = _rewrite_table(save_text, rules)
+    # Stability check: re-snapshot and compare against the first snapshot. If the table changed
+    # in between (Docker or another writer), abort rather than clobbering an unrelated change with
+    # a restore built from an older snapshot.
+    save2 = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
+    if save2.returncode != 0 or (save2.stdout or "") != save_text:
+        _err("firewall table changed during install (concurrent writer); aborting")
+        return False
     restore_res = _vm_restore(new_table)
     if restore_res.returncode != 0:
         _err(f"iptables-restore failed (rc={restore_res.returncode}): {_decode(restore_res.stderr)}")
@@ -394,15 +448,16 @@ def ensure_networks() -> bool:
 
 def install(host_gateway: str = "", proxy: str = "") -> bool:
     """Install the policy (idempotent, serialized). Fails closed if networks are missing or the
-    effective policy does not verify afterward."""
+    effective policy does not verify afterward. The network-readiness check runs INSIDE the lock
+    so a concurrent cleanup cannot invalidate it between the check and the firewall transaction."""
     try:
         gw, pip, ppt = resolve_endpoints(host_gateway, proxy)
     except ValueError:
         return False
-    if not fail_closed_ready():
-        return False
     try:
         with _Lock():
+            if not fail_closed_ready():
+                return False
             return _install_atomic(gw, pip, ppt)
     except RuntimeError:
         return False
@@ -432,18 +487,39 @@ def _iptables_absent() -> bool:
     return True
 
 
-def _network_present(net: str) -> bool:
+def _network_state(net: str) -> str:
+    """Tri-state Docker network presence: "present" / "absent" / "unknown" (daemon unreachable or
+    inspection error). A nonzero `network inspect` is NOT assumed to mean "absent"."""
     chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
-    return chk.returncode == 0
+    if chk.returncode == 0:
+        return "present"
+    if "no such network" in (chk.stderr or "").lower():
+        return "absent"
+    return "unknown"
 
 
 def cleanup() -> bool:
-    """Remove the managed hooks, chain, and networks; report success only if every managed object
-    is provably gone (not merely "the policy is no longer effective")."""
+    """Remove the managed networks, hooks, and chain; report success only if every managed object
+    is provably gone (not merely "the policy is no longer effective").
+
+    Networks are removed FIRST: if a network cannot be removed (still in use), the firewall stays
+    in place (fail-closed), instead of removing the filter and leaving a live network unprotected."""
     if not _docker_available():
-        return True
+        _err("docker CLI unavailable; cannot prove cleanup")
+        return False
     try:
         with _Lock():
+            nets = (os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"),
+                    os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"))
+            # 1. Remove networks first (fail-closed: keep the firewall if any network remains).
+            for net in nets:
+                subprocess.run(["docker", "network", "rm", net], capture_output=True, text=True)
+            for net in nets:
+                state = _network_state(net)
+                if state != "absent":
+                    _err(f"network {net} not removed ({state}); keeping firewall")
+                    return False
+            # 2. Only now remove the firewall policy.
             res = _vm(["sh", "-c", (
                 f"iptables -D DOCKER-USER -j {CHAIN} 2>/dev/null || true; "
                 f"iptables -D INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || true; "
@@ -457,14 +533,7 @@ def cleanup() -> bool:
             if not _iptables_absent():
                 _err("managed iptables objects still present after cleanup")
                 return False
-            nets_ok = True
-            for net in (os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"),
-                        os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")):
-                subprocess.run(["docker", "network", "rm", net], capture_output=True, text=True)
-                if _network_present(net):
-                    _err(f"network {net} still present after cleanup")
-                    nets_ok = False
-            return nets_ok
+            return True
     except RuntimeError:
         return False
 

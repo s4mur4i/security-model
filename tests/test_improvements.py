@@ -1704,6 +1704,81 @@ def test_fail_closed_lock_race_and_failure_paths(monkeypatch, tmp_path):
     assert fail_closed._iptables_absent() is True
 
 
+def test_fail_closed_lock_reclaim_and_cleanup_states(monkeypatch, tmp_path):
+    """Critic v7 fixes: atomic stale-lock reclamation (exactly one winner), unknown liveness is not
+    reclaimed, tri-state network presence, and cleanup fails closed (networks-first, keeps the
+    firewall if a network cannot be removed, refuses when Docker is unavailable)."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+    import subprocess as _sp
+
+    # (A) _try_reclaim atomically removes a stale lockdir (dead owner + aged mtime).
+    lock = fail_closed._Lock()
+    lock.path = str(tmp_path / "stale")
+    os.mkdir(lock.path)
+    with open(os.path.join(lock.path, "owner"), "w", encoding="utf-8") as f:
+        f.write("999999999 0.0")
+    os.utime(lock.path, (0, 0))
+    assert lock._try_reclaim() is True
+    assert not os.path.exists(lock.path)
+
+    # (B) _Lock.__enter__ recovers from a stale lockdir and grants the lock; a second enter fails.
+    lock2 = fail_closed._Lock()
+    lock2.path = str(tmp_path / "stale2")
+    os.mkdir(lock2.path)
+    with open(os.path.join(lock2.path, "owner"), "w", encoding="utf-8") as f:
+        f.write("999999999 0.0")
+    os.utime(lock2.path, (0, 0))
+    with lock2:  # reclaims + owns
+        assert os.path.isdir(lock2.path)
+        contender = fail_closed._Lock()
+        contender.path = lock2.path  # contend on the SAME lockdir
+        try:
+            with contender:
+                pass
+            assert False, "second lock enter should raise while held"
+        except RuntimeError:
+            pass
+    assert not os.path.exists(lock2.path)  # released by atomic rename
+
+    # (C) unknown liveness is NOT reclaimed (a denied probe must not kill a possibly-live lock).
+    lock3 = fail_closed._Lock()
+    lock3.path = str(tmp_path / "unknown")
+    os.mkdir(lock3.path)
+    with open(os.path.join(lock3.path, "owner"), "w", encoding="utf-8") as f:
+        f.write("12345 0.0")  # arbitrary pid; force unknown liveness
+    monkeypatch.setattr(fail_closed, "_pid_alive", lambda pid: None)
+    os.utime(lock3.path, (0, 0))
+    assert lock3._stale() is False  # unknown -> not stale, even when aged
+
+    # (D) _network_state is tri-state; nonzero inspect is NOT assumed "absent" unless stderr says so.
+    def fake_inspect(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 1, "", "Error: No such network: foo")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect)
+    assert fail_closed._network_state("foo") == "absent"
+    def fake_inspect_down(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 1, "", "Cannot connect to the Docker daemon")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect_down)
+    assert fail_closed._network_state("foo") == "unknown"
+
+    # (E) cleanup() fails closed (returns False) when Docker CLI is unavailable.
+    monkeypatch.setattr(fail_closed, "_docker_available", lambda: False)
+    assert fail_closed.cleanup() is False
+
+    # (F) cleanup() keeps the firewall when a network cannot be removed (networks-first): _vm must
+    # NOT be called (no iptables mutation) if a network is still present.
+    monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
+    monkeypatch.setattr(fail_closed, "_network_state", lambda net: "present")
+    vm_called = {"n": 0}
+    def spy_vm(cmd):
+        vm_called["n"] += 1
+        return _sp.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(fail_closed, "_vm", spy_vm)
+    # ensure cleanup runs under a free lock (no stale lockdir in the way)
+    assert fail_closed.cleanup() is False
+    assert vm_called["n"] == 0  # firewall was not touched because a network remained
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog
