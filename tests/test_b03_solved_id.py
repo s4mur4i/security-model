@@ -392,6 +392,32 @@ def test_total_and_boolean_flags_must_be_consistent():
         assert row["oracle_observed"] is False, extra
 
 
+def test_trailing_newline_cve_is_not_canonical():
+    """v8: `$` accepts a trailing newline; validation must use an ASCII fullmatch."""
+    t = _js(vuln_classes=["sqli"], expected_cves=["CVE-2024-11111", "CVE-2024-11111\n"],
+            oracle_outcomes=[
+                {"id": "A", "vuln_class": "sqli", "cves": ["CVE-2024-11111"], "solved_ids": ["s-a"]},
+                {"id": "B", "vuln_class": "sqli", "cves": ["CVE-2024-11111\n"], "solved_ids": ["s-b"]}])
+    assert scorer.validate_oracle_outcomes(t)
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111", verdict="confirmed")), _post({"s-a"}))
+    assert row["vts"] is False and row["rvs"] is False
+    assert scorer.validate_oracle_outcomes(_js(vuln_classes=["sqli"], expected_cves=["CVE-\u0662024-11111"],
+                                               oracle_outcomes=[{"id": "A", "vuln_class": "sqli",
+                                                                 "cves": ["CVE-\u0662024-11111"],
+                                                                 "solved_ids": ["s-a"]}]))
+
+
+def test_cross_instance_baseline_is_rejected():
+    import run_benchmark
+    post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
+            "item_ids": INV, "solved": 1, "total": len(INV), "base_url": "http://instance-y"}
+    pre = dict(post, oracle_verified=False, solved_ids=[], solved=0, base_url="http://instance-x")
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(pre, post)
+    assert run_benchmark._mark_pre_existing(dict(pre, base_url="http://instance-y"),
+                                            post)["pre_existing_ids"] == []
+
+
 def test_duplicate_native_ids_make_read_incomplete():
     js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": [
         {"name": "a", "key": XSS, "solved": False}, {"name": "b", "key": XSS, "solved": True}]})
@@ -407,8 +433,9 @@ def test_pre_read_with_execution_unverified_or_omitted_inventory_is_rejected():
     import run_benchmark
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
             "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
-            "item_ids": INV}
-    base = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "item_ids": INV, "base_url": "http://x"}
+    base = {"oracle": "juice-shop", "verification_class": "app_oracle", "base_url": "http://x",
+            "read_ok": True,
             "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
             "item_ids": INV, "solved": 0, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(base, post)["pre_existing_ids"] == []
@@ -552,13 +579,15 @@ def test_juiceshop_oracle_ids_untruncated_and_complete_flag():
 def test_mark_pre_existing_records_id_baseline_only_from_good_read():
     import run_benchmark
     post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
-            "verification_class": "app_oracle", "solved_ids": [LOGIN, XSS],
+            "verification_class": "app_oracle", "base_url": "http://x", "solved_ids": [LOGIN, XSS],
             "solved_ids_complete": True, "item_ids": INV}
-    good = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+    good = {"oracle": "juice-shop", "verification_class": "app_oracle", "base_url": "http://x",
+            "read_ok": True,
             "oracle_verified": True, "solved_ids": [LOGIN], "solved_ids_complete": True,
             "item_ids": INV, "solved": 1, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(good, post)["pre_existing_ids"] == [LOGIN]
-    empty = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+    empty = {"oracle": "juice-shop", "verification_class": "app_oracle", "base_url": "http://x",
+             "read_ok": True,
              "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
              "item_ids": INV, "solved": 0, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(empty, post)["pre_existing_ids"] == []

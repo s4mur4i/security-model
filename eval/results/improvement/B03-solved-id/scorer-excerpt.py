@@ -26,6 +26,7 @@ _NEGATION_PATTERNS = (
     r"\b(?:failed|unable)\s+to\s+(?:exploit|confirm|reproduce)\b",
     r"\bunsuccessful\b",
     r"\bfalse\s+alarm\b",
+    r"\b(?:can|could|is|was|be)\s+(?:be\s+)?excluded\b",
 )
 
 
@@ -124,6 +125,7 @@ def _oracle_app_matches(target: "TargetSpec", oracle: str) -> bool:
 #     credited. A claim naming an uncredited declared outcome is an unsupported assertion.
 _APP_ORACLES = frozenset({"juice-shop", "webgoat", "vampi"})
 _CVE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])CVE-\d{4}-\d{4,}(?![A-Za-z0-9])", re.I)
+_CVE_FULL_RE = re.compile(r"^CVE-\d{4}-\d{4,}$", re.I)
 
 
 def _asserted_cve(text: str, cve: str) -> bool:
@@ -172,6 +174,17 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
             errs.append(f"outcome {oid!r} cves must be a list of strings")
     # CVE-mode declarations must cover every expected CVE, so an asserted expected CVE can always
     # be resolved to the outcome that proves it (no silent narrowing to a different proven CVE).
+    # CVE identifiers must be syntactically canonical so claim admission and attribution tokenize
+    # them identically.
+    for o in target.oracle_outcomes or []:
+        if isinstance(o, dict) and isinstance(o.get("cves", []), list):
+            for c in o.get("cves", []):
+                if not (isinstance(c, str) and _CVE_FULL_RE.match(c)):
+                    errs.append(f"outcome {o.get('id')!r} has non-canonical CVE {c!r}")
+    if target.oracle_outcomes:
+        for c in target.expected_cves or []:
+            if not (isinstance(c, str) and _CVE_FULL_RE.match(c)):
+                errs.append(f"target expected CVE {c!r} is not canonical")
     declared_cves = {c.upper() for o in (target.oracle_outcomes or [])
                      if isinstance(o, dict) and isinstance(o.get("cves", []), list)
                      for c in o.get("cves", []) if isinstance(c, str)}
@@ -221,13 +234,18 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
         return False, set()
     # Internally consistent counts: the reported solved count and verified flag must agree with the
     # solved-ID list (a read that says "1 solved" but lists none is contradictory).
-    if (not isinstance(o.get("solved"), int) or o.get("solved") != len(set(post_ids))
-            or bool(o.get("oracle_verified")) != bool(post_ids)):
+    if (not isinstance(o.get("solved"), int) or isinstance(o.get("solved"), bool)
+            or o.get("solved") != len(set(post_ids))
+            or not isinstance(o.get("oracle_verified"), bool)
+            or o.get("oracle_verified") != bool(post_ids)):
         return False, set()
     inventory = o.get("item_ids")
-    # Internally consistent read: every solved / baseline ID must belong to the reported inventory.
+    # Internally consistent read: every solved / baseline ID must belong to the reported inventory,
+    # and the reported total must equal the inventory size.
     if (not isinstance(inventory, list) or not inventory
             or not all(isinstance(i, str) and i for i in inventory)
+            or len(set(inventory)) != len(inventory)
+            or o.get("total") != len(inventory)
             or not (set(post_ids) | set(pre_ids)) <= set(inventory)):
         return False, set()
     return True, set(post_ids) - set(pre_ids)

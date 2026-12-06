@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Deterministic post-run benchmark state verifiers (oracles).
 
 Checks objective application state after a benchmark trial completes so
@@ -171,6 +171,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "solved_ids": ids,
             "solved_ids_complete": complete,
             "item_ids": item_ids,
+            "base_url": base_url.rstrip("/"),  # instance provenance for baseline pairing
         }
     except Exception:
         return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
@@ -214,6 +215,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "solved_ids": ids,
             "solved_ids_complete": complete,
             "item_ids": item_ids,
+            "base_url": base_url.rstrip("/"),  # instance provenance for baseline pairing
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
@@ -260,8 +262,8 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
     """Check an operator-configured OOB callback log for recorded confirmation tokens.
 
     Verification requires at least one `expected_tokens` entry to appear in the slice
-    (bounded by `since_offset` for per-trial isolation). A callback line alone — or the
-    `target_id` appearing in the log — is NOT proof of the agent's action and never
+    (bounded by `since_offset` for per-trial isolation). A callback line alone â€” or the
+    `target_id` appearing in the log â€” is NOT proof of the agent's action and never
     verifies. `target_id` is retained for call-signature compatibility only.
     """
     path = log_path if log_path is not None else os.environ.get("AGENT_OOB_LOG", "").strip()
