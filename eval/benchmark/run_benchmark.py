@@ -289,6 +289,10 @@ class LabSession:
         if t.runner_kind == "docker_image":
             self.container_name = f"secbench-{secrets.token_hex(4)}"
             use_net = _ensure_docker_network(BENCH_NETWORK)
+            if not use_net:
+                # Never fall back to Docker's default bridge (fail-open) for a lab container.
+                self.error = f"benchmark network {BENCH_NETWORK!r} unavailable — lab start refused"
+                return self
             cmd = [
                 "docker", "run", "-d", "--rm",
                 "--name", self.container_name,
@@ -366,8 +370,9 @@ class LabSession:
         if t.runner_kind == "compose" and os.path.isdir(t.compose_dir):
             subprocess.run(["docker", "compose", "down", "-v"], cwd=t.compose_dir,
                            capture_output=True, text=True, timeout=120)
-        elif t.runner_kind == "docker_image" and self.container_name:
-            subprocess.run(["docker", "rm", "-f", self.container_name],
+        elif t.runner_kind == "docker_image" and (self.container_id or self.container_name):
+            # Prefer the immutable ID this session created; a name can be reused by someone else.
+            subprocess.run(["docker", "rm", "-f", self.container_id or self.container_name],
                            capture_output=True, text=True, timeout=60)
 
 

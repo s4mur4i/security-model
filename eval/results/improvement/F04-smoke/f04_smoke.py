@@ -139,7 +139,14 @@ def _strict_ready(url: str) -> int:
         return -1
 
 
+def _residual_accepted() -> bool:
+    text = (HERE / "APPROVAL-REQUEST.md").read_text(encoding="utf-8")
+    return re.search(r"^Residual egress:\s*ACCEPTED\s*$", text, re.M) is not None
+
+
 def _preflight(targets):
+    for t in targets:
+        _require(t.runner_kind == "docker_image", f"{t.id} is not a docker_image target")
     _require(os.environ.get("AGENT_BENCH_NETWORK") in (None, "secbench-net"),
              "AGENT_BENCH_NETWORK override present")
     p = subprocess.run(["docker", "network", "inspect", "secbench-net"], capture_output=True,
@@ -186,7 +193,7 @@ def _execute(targets, out_dir, aid):
     import scorer
     from run_benchmark import LabSession
     from oracles import evaluate_target_oracle
-    results, status, owned = [], "PASS", []
+    results, status, owned, unresolved = [], "PASS", [], []
     try:
         _require(fail_closed.live_gate_open(), "F00a live gate closed")
         _preflight(targets)
@@ -206,6 +213,8 @@ def _execute(targets, out_dir, aid):
                     cid = getattr(sess, "container_id", "")
                     if cid:
                         owned.append(cid)
+                    elif sess.container_name and not sess.error:
+                        unresolved.append(sess.container_name)   # started but no ID recorded
                 with _Entered(sess):
                     _require(bool(cid) or bool(sess.error),
                              "started without a recorded container ID")
@@ -227,7 +236,8 @@ def _execute(targets, out_dir, aid):
     except BaseException as e:   # SmokeFailure, timeouts, Ctrl-C: fail closed
         status = f"FAIL: {type(e).__name__}: {e}"
         try:
-            results.append({"cleanup": _cleanup_owned(owned)})
+            results.append({"cleanup": _cleanup_owned(owned),
+                            "cleanup_unresolved_names": unresolved})
         except BaseException as ce:
             results.append({"cleanup": f"cleanup raised {type(ce).__name__}"})
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -252,6 +262,8 @@ def main():
         return
     recorded = _recorded_approval_id()
     given = os.environ.get("F04_SMOKE_APPROVED", "")
+    if not _residual_accepted():
+        raise SystemExit("refused: residual egress risk not accepted in APPROVAL-REQUEST.md")
     if not recorded or given != recorded:
         raise SystemExit("refused: F04_SMOKE_APPROVED does not match the approval id recorded in "
                          "APPROVAL-REQUEST.md")

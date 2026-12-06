@@ -29,8 +29,11 @@ $env:DOCKER_HOST="tcp://127.0.0.1:2375"; $env:F04_SMOKE_APPROVED="<the approval 
 1. Each target becomes ready within its `startup_timeout` and its readiness URL returns HTTP 200
    without redirect, on all 3 cycles.
 2. No `secbench-*` container exists before each start or after each teardown (a `docker ps`
-   failure counts as failure), and the container LabSession created (immutable ID recorded from
-   its own `docker run -d`) is verified gone after teardown.
+   failure counts as failure); LabSession creates and removes the container by the immutable ID
+   recorded from its own `docker run -d`, and the driver verifies that ID is gone. If an interrupt
+   lands between container creation and ID capture, the report lists it as an UNRESOLVED cleanup
+   (not a verified rollback). Both targets must be `docker_image` targets on the existing
+   `secbench-net` (LabSession now refuses instead of falling back to the default bridge).
 3. Juice Shop: oracle read `read_ok=True`, `solved_ids_complete=True`, `solved_ids == []` and
    `solved == 0` on each fresh instance; non-empty unique inventory consistent with `total`; the
    inventory of cycles 2 and 3 equals cycle 1.
@@ -78,6 +81,8 @@ results; the approval marker is intentionally retained so the id cannot be reuse
 ## Approval needed
 
 - [ ] Operator approves this exact scope (targets, digests, cycles, traffic), accepts or rejects the
-      residual egress risk above, and replaces the placeholder below with an approval id.
+      residual egress risk above (the driver refuses unless the line below reads exactly
+      `Residual egress: ACCEPTED`), and replaces the approval-id placeholder.
 
+Residual egress: <ACCEPTED or REJECTED - pending-operator>
 Approval id: <pending-operator>
