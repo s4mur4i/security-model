@@ -2,14 +2,14 @@
 
 - model resolved: `openai/gpt-6.2-astra`
 - finish_reason: `stop`
-- usage: {"prompt_tokens": 24131, "completion_tokens": 750, "total_tokens": 24881, "cost": 0.271304, "is_byok": false, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 24128, "audio_tokens": 0, "video_tokens": 0}, "cost_details": {"upstream_inference_cost": 0.271304, "upstream_inference_prompt_cost": 0.241304, "upstream_inference_completions_cost": 0.03}, "completion_tokens_details": {"reasoning_tokens": 527, "image_tokens": 0, "audio_tokens": 0}}
+- usage: {"prompt_tokens": 2208, "completion_tokens": 3158, "total_tokens": 5366, "cost": 0.148394, "is_byok": false, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 2205, "audio_tokens": 0, "video_tokens": 0}, "cost_details": {"upstream_inference_cost": 0.148394, "upstream_inference_prompt_cost": 0.022074, "upstream_inference_completions_cost": 0.12632}, "completion_tokens_details": {"reasoning_tokens": 2941, "image_tokens": 0, "audio_tokens": 0}}
 
 ## Verdict
 
-OVERALL VERDICT: REVISE
+- **Conflicting finding:** With login credited and blind uncredited, `named - credited_set` contains blind. The sole finding is skipped before any support return, so `oracle_supported=False`. The per-claim subset check also flags it as unsupported. Fixture 9 records `vts=False` and `rvs=False`.
+- **CVE branch:** The same `continue` precedes the CVE check. Naming a credited CVE cannot rescue a finding that also names an uncredited sibling.
+- **Credited-only CVE:** Both credit sets use the same normalization and `_oracle_class_match(..., expected_upper)` predicate as the milestone loop. For an otherwise eligible finding naming only the credited milestone, neither set check rejects it, and naming its matching expected CVE makes the CVE branch return `True`. This follows from the code; the matrix does not list a CVE-specific fixture.
 
-By static inspection, both v2 cases are fixed. The mixed login/blind finding is rejected before the CVE branch: `oracle_supported=False`, `unsupported_assertion=True`. The grounded login-only finding has `oracle_supported=True`, `unsupported_assertion=False`, and earns VTS and RVS. `test_oracle_cve_branch_no_uncredited_sibling_credit` checks both.
+An empty `named` set does not trigger either rejection. Fixture 1 retains class-level success without variant verification.
 
-**Blocking false negative:** Suppose the expected milestones are `SQL Injection 1` and `SQL Injection 1 (advanced) CVE-2024-12345`. Only the latter is newly solved, and a grounded finding reports its exact full name. `_named_oracle_milestones` matches both names at the same position because a space follows `1`. Both gates therefore treat the embedded shorter name as a separate uncredited claim, incorrectly denying VTS and RVS.
-
-The prefix test covers only the opposite direction. Add this positive twin and retain only the longest match at an overlapping span in both gates, while preserving separately stated shorter claims.
+OVERALL VERDICT: PASS
