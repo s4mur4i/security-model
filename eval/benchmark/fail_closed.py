@@ -258,11 +258,15 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     completion fence AND wraps the command with an epoch guard (the worker aborts if the epoch
     changed, so a late materialization cannot mutate). Never raises."""
     argv = ["--privileged", "--pid=host", "--network=host"]
-    inner = list(cmd)
+    nsenter = ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"]
     if mutate:
+        # Run the epoch guard in the CONTAINER mount namespace (where /fence is mounted), then
+        # exec nsenter only after the epoch check passes.
         argv += ["-v", f"{FENCE_DIR}:/fence:ro"]
-        inner = ["sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh"] + list(cmd)
-    argv += ["alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + inner
+        inner = ["sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh"] + nsenter + list(cmd)
+    else:
+        inner = nsenter + list(cmd)
+    argv += ["alpine:latest"] + inner
     return _docker_run(argv, timeout=120, mutate=mutate)
 
 
@@ -465,8 +469,9 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
     a late commit cannot outlive this call. Never raises."""
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
             "-v", f"{FENCE_DIR}:/fence:ro",
-            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
-            "sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh", "iptables-restore"]
+            "alpine:latest",
+            "sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh",
+            "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
     return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True)
 
 
