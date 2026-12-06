@@ -13,6 +13,7 @@ All iptables operations run inside the Docker daemon VM (privileged, host netns)
 import ipaddress
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -85,18 +86,29 @@ class _Lock:
 
 
 def detect_host_gateway() -> str:
-    """IPv4 host-gateway via the same --add-host mapping the scoped tools use."""
+    """IPv4 host-gateway via the same --add-host mapping the scoped tools use.
+
+    `--add-host …:host-gateway` can resolve to both an IPv6 link-local and the IPv4
+    host-gateway (e.g. `fdc4:…::254` and `192.168.65.254`); getent may list the IPv6 first.
+    Iterate every address and return the FIRST IPv4, rather than assuming position 0."""
     if not _docker_available():
         return ""
     try:
         res = subprocess.run(
             ["docker", "run", "--rm", "--network", "bridge",
              "--add-host", "host.docker.internal:host-gateway",
-             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal | awk '{print $1}'"],
+             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal"],
             capture_output=True, text=True, timeout=60,
         )
-        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
-        return str(ipaddress.IPv4Address(lines[0]))
+        for ln in (res.stdout or "").splitlines():
+            fields = ln.split()
+            if not fields:
+                continue
+            try:
+                return str(ipaddress.IPv4Address(fields[0]))
+            except ValueError:
+                continue  # IPv6 (or junk) -> skip to the next address
+        return ""
     except Exception:
         return ""
 
@@ -152,9 +164,14 @@ def _parse_chains(save: str) -> dict[str, list[str]]:
 
 
 def _canonical_rule(rule: str) -> str:
-    """Best-effort normalization: a backend may serialize the implicit `-m tcp` module (auto-
-    loaded by `-p tcp` + port match), which the constructed rule omits."""
-    return rule.replace(" -m tcp ", " ")
+    """Best-effort normalization of backend-specific serialization differences:
+
+    * the implicit `-m tcp` module (auto-loaded by `-p tcp` + port match), which the
+      constructed rule omits;
+    * `--ctstate` token ORDER — nf_tables serializes `ESTABLISHED,RELATED` as
+      `RELATED,ESTABLISHED`, so compare the set via a sorted canonical form."""
+    rule = rule.replace(" -m tcp ", " ")
+    return re.sub(r"--ctstate ([A-Z,]+)", lambda m: "--ctstate " + ",".join(sorted(m.group(1).split(","))), rule)
 
 
 def _verify_resolved(gw: str, pip: str, ppt: int) -> bool:
@@ -198,11 +215,15 @@ def verify(host_gateway: str = "", proxy: str = "") -> bool:
 
 
 def _vm_restore(table: str) -> subprocess.CompletedProcess:
-    """Atomically load a full filter table via `iptables-restore` (stdin)."""
+    """Atomically load a full filter table via `iptables-restore` (stdin).
+
+    stdin is written in BINARY mode: on a Windows host, `text=True` applies universal-newline
+    translation and turns `\\n` into `\\r\\n`, which makes `iptables-restore` reject the table
+    (``table name 'filter\n' invalid``)."""
     return subprocess.run(
         ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
          "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
-        input=table, capture_output=True, text=True, timeout=120,
+        input=table.encode("utf-8"), capture_output=True, timeout=120,
     )
 
 

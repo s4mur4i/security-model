@@ -1579,6 +1579,51 @@ def test_fail_closed_rewrite_table_atomic():
         assert r in out
 
 
+def test_fail_closed_platform_fixes(monkeypatch):
+    """Regression tests for three Windows/live bugs found by the reproduction agent:
+    (1) IPv6 host-gateway listed first, (2) ctstate token reorder by nf_tables, and
+    (3) binary stdin to iptables-restore (no CRLF translation)."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+    import subprocess as _sp
+
+    # (1) detect_host_gateway must return the FIRST IPv4 even when getent lists IPv6 first.
+    def fake_run(cmd, *a, **k):
+        return _sp.CompletedProcess(
+            cmd, 0,
+            "fdc4:f303:9324::254  host.docker.internal  host.docker.internal\n"
+            "192.168.65.254       host.docker.internal  host.docker.internal\n",
+            "",
+        )
+    monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_run)
+    assert fail_closed.detect_host_gateway() == "192.168.65.254"
+
+    # (2) ctstate token order normalization (nf_tables emits RELATED,ESTABLISHED).
+    assert fail_closed._canonical_rule(
+        "-A SECBENCH_FILTER -d 172.28.0.0/24 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT"
+    ) == fail_closed._canonical_rule(
+        "-A SECBENCH_FILTER -d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+    )
+    # implicit -m tcp still stripped
+    assert " -m tcp " not in fail_closed._canonical_rule(
+        "-A SECBENCH_FILTER -s 172.28.0.0/24 -p tcp -m tcp -m multiport --dports 80 -j ACCEPT"
+    )
+
+    # (3) _vm_restore must pass bytes (binary) stdin, never str+text (CRLF corruption).
+    captured = {}
+    def fake_restore(cmd, *a, **k):
+        captured["cmd"] = cmd
+        captured["input"] = k.get("input")
+        captured["text"] = k.get("text", False)
+        return _sp.CompletedProcess(cmd, 0, b"", b"")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_restore)
+    fail_closed._vm_restore("*filter\nCOMMIT\n")
+    assert isinstance(captured["input"], bytes)
+    assert captured["input"] == b"*filter\nCOMMIT\n"
+    assert captured["text"] is False
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog
