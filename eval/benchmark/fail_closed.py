@@ -186,11 +186,17 @@ def _reconcile_fence() -> bool:
         # (leave the fence so the gate stays shut).
         _epoch_bump()
         return False
+    # Epoch-state loss: a dispatch was issued (fence set), so the epoch file MUST exist. If it is
+    # absent, monotonicity is broken and any bump from a fresh 0 could later re-issue a past token.
+    if not os.path.exists(EPOCH_PATH):
+        _err("epoch state lost while a mutation fence is set; refusing recovery")
+        return False
     if not _epoch_bump():
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
-    # PROVE the issued generation was actually revoked: if the (possibly lost-and-recreated) epoch
-    # file yields the SAME value the worker holds, the token was re-issued, not revoked.
-    if _epoch_read() == issued:
+    # PROVE the issued generation was actually and PERMANENTLY revoked: the new token must differ
+    # from the issued one AND be determinable (not None).
+    new = _epoch_read()
+    if new is None or new == issued:
         return False
     _container_cleanup(name)
     import time
@@ -206,18 +212,20 @@ def _reconcile_fence() -> bool:
         time.sleep(0.2)
 
 
-def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: bool = False) -> subprocess.CompletedProcess:
+def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: bool = False,
+                issued=None) -> subprocess.CompletedProcess:
     """Run a `docker run` command with a unique name, cleaning up the container afterward.
 
     MUTATING operations (`mutate=True`) manage a PERSISTENT completion fence with WRITE-AHEAD
-    intent recording: the fence (container name) is written BEFORE dispatch (fail closed if it
-    cannot be recorded), the worker runs under an epoch guard, and the fence is cleared only when
-    the worker is provably finished (normal exit) or its epoch has been revoked and it is provably
-    gone (timeout). If the worker cannot be confirmed stopped, the fence REMAINS so later mutations
-    and the live gate stay closed until `_reconcile_fence` bumps the epoch and removes the worker —
-    even if this process dies. Read-only operations (`mutate=False`, e.g. `iptables-save`) never
-    touch the fence, so a
-    concurrent verify() cannot clear a mutation's fence. Never raises."""
+    intent recording: the fence (container name + the issued epoch it was dispatched with) is
+    written BEFORE dispatch (fail closed if it cannot be recorded), the worker runs under an epoch
+    guard bound to that SAME token, and the fence is cleared only when the worker is provably
+    finished (normal exit) or its issued generation has been revoked and it is provably gone
+    (timeout/nonzero). If the worker cannot be confirmed stopped, the fence REMAINS so later
+    mutations and the live gate stay closed until `_reconcile_fence` bumps the epoch and removes
+    the worker — even if this process dies. Read-only operations (`mutate=False`, e.g.
+    `iptables-save`) never touch the fence, so a concurrent verify() cannot clear a mutation's
+    fence. Never raises."""
     import time
     name = f"secbench-{os.getpid()}-{time.time_ns()}"
     full = ["docker", "run", "--rm", "--name", name] + argv
@@ -233,9 +241,10 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         return subprocess.CompletedProcess(argv, rc, out, err)
 
     if mutate:
-        issued = _epoch_ensure()
+        # The guard and the fence MUST bind the SAME token: the caller computed `issued` once and
+        # passes it here, so a state change between reads cannot make them diverge.
         if issued is None:
-            return _result(127, None, "cannot read fence epoch (write-ahead failed)")
+            return _result(127, None, "cannot determine fence epoch (write-ahead failed)")
         if not _fence_write(name, issued):
             return _result(127, None, "cannot record mutation fence (write-ahead failed)")
     try:
@@ -286,6 +295,7 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     changed, so a late materialization cannot mutate). Never raises."""
     argv = ["--privileged", "--pid=host", "--network=host"]
     nsenter = ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"]
+    e = None
     if mutate:
         e = _epoch_ensure()
         if e is None:
@@ -297,7 +307,7 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     else:
         inner = nsenter + list(cmd)
     argv += ["alpine:latest"] + inner
-    return _docker_run(argv, timeout=120, mutate=mutate)
+    return _docker_run(argv, timeout=120, mutate=mutate, issued=e)
 
 
 def _docker_available() -> bool:
@@ -505,7 +515,7 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
             "alpine:latest",
             "sh", "-c", _GUARD.format(e=e), "sh",
             "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
-    return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True)
+    return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True, issued=e)
 
 
 def _rewrite_table(table: str, rules: list[str]) -> str:
