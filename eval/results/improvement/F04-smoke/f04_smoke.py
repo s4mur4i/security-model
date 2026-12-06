@@ -95,18 +95,31 @@ def _secbench_containers() -> list[str]:
     return [n for n in p.stdout.split() if n.startswith("secbench-")]
 
 
+def _container_id(name: str) -> str:
+    """Immutable ID of a container this invocation just created ('' if it does not exist)."""
+    if not name:
+        return ""
+    p = subprocess.run(["docker", "inspect", "--format", "{{.Id}}", name],
+                       capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 else ""
+
+
+def _gone(cid: str) -> bool:
+    p = subprocess.run(["docker", "inspect", cid], capture_output=True, text=True, timeout=60)
+    return p.returncode != 0 and "No such" in (p.stderr + p.stdout)
+
+
 def _cleanup_owned(owned: list[str]) -> dict:
-    """Remove ONLY containers this invocation started, then verify each is gone."""
-    report = {"owned": list(owned), "failed": []}
-    for n in owned:
+    """Remove ONLY containers this invocation created, by immutable ID, then verify each is gone.
+    Names are never used for cleanup (a reused name can belong to someone else)."""
+    report = {"owned_ids": list(owned), "failed": []}
+    for cid in owned:
         try:
-            subprocess.run(["docker", "rm", "-f", n], capture_output=True, text=True, timeout=60)
-            left = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{n}$", "-q"],
-                                  capture_output=True, text=True, timeout=60)
-            if left.returncode != 0 or left.stdout.strip():
-                report["failed"].append(n)
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, text=True, timeout=60)
+            if not _gone(cid):
+                report["failed"].append(cid)
         except Exception as e:
-            report["failed"].append(f"{n}: {type(e).__name__}")
+            report["failed"].append(f"{cid}: {type(e).__name__}")
     return report
 
 
@@ -189,8 +202,9 @@ def _execute(targets, out_dir, aid):
                 try:
                     sess.__enter__()
                 finally:
-                    if sess.container_name:
-                        owned.append(sess.container_name)
+                    cid = _container_id(sess.container_name)   # only if actually created
+                    if cid:
+                        owned.append(cid)
                 with _Entered(sess):
                     rec["ready_error"] = sess.error
                     _require(not sess.error, f"not ready: {sess.error}")
@@ -202,13 +216,16 @@ def _execute(targets, out_dir, aid):
                                             scorer)
                         first_inv = first_inv if first_inv is not None else inv
                         _require(inv == first_inv, f"inventory changed on cycle {cycle}")
+                if cid:
+                    _require(_gone(cid), f"container {cid[:12]} survived teardown")
+                    owned.remove(cid)                           # retired after verified teardown
                 rec["leftover"] = _secbench_containers()
                 _require(not rec["leftover"], f"leftover containers: {rec['leftover']}")
-    except Exception as e:   # SmokeFailure, docker timeouts, anything: fail closed
+    except BaseException as e:   # SmokeFailure, timeouts, Ctrl-C: fail closed
         status = f"FAIL: {type(e).__name__}: {e}"
         try:
             results.append({"cleanup": _cleanup_owned(owned)})
-        except Exception as ce:
+        except BaseException as ce:
             results.append({"cleanup": f"cleanup raised {type(ce).__name__}"})
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.json").write_text(json.dumps(
