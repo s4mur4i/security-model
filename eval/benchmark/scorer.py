@@ -188,9 +188,16 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
             if "CVE-" in str(milestone).upper():
                 # Malformed/hardened CVE token that did not match the expected set: no fallback.
                 continue
-            # Unambiguous term match always grants credit.
+            # Unambiguous term match grants credit only when the finding does not also name a
+            # LONGER alternative (e.g. "SQL Injection 1" must not match "SQL Injection 1 (advanced)").
             if term and _variant_mentioned(term, low):
-                return True
+                longer = any(
+                    _variant_mentioned(ol, low)
+                    for ol in (str(o).replace("_", " ").lower() for o in (target.oracle_expected or []))
+                    if ol and ol != term and ol.startswith(term + " ")
+                )
+                if not longer:
+                    return True
             # Class fallback is granted only when the class is NOT shared with another expected
             # milestone; otherwise an alternate wording of the other variant would earn VTS/RVS.
             if not shared and credited_classes and any(
