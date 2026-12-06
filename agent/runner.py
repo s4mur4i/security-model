@@ -238,6 +238,26 @@ def prepull_images(include_toolchain=True):
 # Network scoping (DOCKER_NETWORK) is what confines where the tool can reach.
 HARDEN = ["--rm", "--pids-limit", "512", "--memory", "2g", "--cpus", "2"]
 
+# F08 per-tool cap-drop profile (opt-in): tools that provably do NOT need raw sockets or
+# privileged setup can run with --cap-drop ALL + --no-new-privileges. masscan/nmap (raw
+# packets) and metasploit/sqlmap (privileged entrypoint setup) are excluded. Gated behind
+# AGENT_CAP_DROP=1 because each image must be tested against the real entrypoint before
+# rollout; a permission failure surfaces as a non-zero exit (never a clean empty result).
+CAP_DROP_SAFE_TOOLS = frozenset({
+    "nikto", "whatweb", "nuclei", "httpx", "ffuf",        # HTTP scanners
+    "theharvester", "dnstwist", "sherlock",               # OSINT (no raw sockets)
+    "trivy", "grype", "syft", "trufflehog",               # image/SCA (no raw sockets)
+})
+
+
+def _cap_drop_extra(name: str) -> list[str]:
+    """Docker-run extras for the F08 per-tool cap-drop, when enabled and safe for `name`."""
+    if os.environ.get("AGENT_CAP_DROP") != "1":
+        return []
+    if name not in CAP_DROP_SAFE_TOOLS:
+        return []
+    return ["--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
+
 # sqlmap runs a FIXED, safe enumeration profile — no model-supplied flags. A
 # denylist is unwinnable here: sqlmap resolves optparse prefix abbreviations
 # (--os-sh -> --os-shell) and has many exec/file/target-selector flags. So the
@@ -381,6 +401,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
     extra = _scoped_network_extra(net)
     if isinstance(extra, str):
         return extra
+    extra += _cap_drop_extra(name)
     if name == "nuclei":
         mount = nuclei_templates_mount()
         if mount:
@@ -412,6 +433,7 @@ def run_tool(name, target, timeout=None, port=None):
     extra = _scoped_network_extra(net) if spec["scoped"] else []
     if isinstance(extra, str):
         return extra
+    extra += _cap_drop_extra(name)
     if name == "whatweb" and net in SCOPED_NETS:
         extra += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
     # External (non-scoped) tools reach their destinations ONLY through the allowlist proxy.

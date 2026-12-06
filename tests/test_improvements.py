@@ -846,6 +846,25 @@ def test_gen_trajectories_skips_docker_compose_setup_payload(tmp_path):
     assert "docker compose" not in parsed["payload"]
 
 
+def test_cap_drop_per_tool_profile():
+    """F08: cap-drop/no-new-privileges is per-tool, opt-in, and excludes raw-socket tools."""
+    # opt-in only: no env -> no cap-drop for any tool
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("AGENT_CAP_DROP", None)
+        assert runner._cap_drop_extra("whatweb") == []
+        assert runner._cap_drop_extra("masscan") == []
+    with mock.patch.dict(os.environ, {"AGENT_CAP_DROP": "1"}):
+        # non-raw-socket scanners get cap-drop
+        assert runner._cap_drop_extra("whatweb") == ["--cap-drop", "ALL",
+                                                     "--security-opt", "no-new-privileges"]
+        assert runner._cap_drop_extra("nuclei") == ["--cap-drop", "ALL",
+                                                    "--security-opt", "no-new-privileges"]
+        # raw-socket / privileged tools are excluded
+        assert runner._cap_drop_extra("masscan") == []
+        assert runner._cap_drop_extra("nmap") == []
+        assert runner._cap_drop_extra("metasploit") == []
+
+
 def test_nuclei_volume_mount_preference_and_fallback():
     # AGENT_NUCLEI_USE_VOLUME=0 -> clean fallback to host bind-mount (no volume probe)
     with mock.patch.dict(os.environ, {"AGENT_NUCLEI_USE_VOLUME": "0"}):
