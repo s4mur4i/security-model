@@ -676,7 +676,7 @@ def main():
              "rationale": ("Fictional product token absent from all processed CVE records and the knowledge corpus." if tok
                            else "Off-topic query; no document can be relevant. Expected: no affected/version claims.")})
 
-    # --- split by family (greedy balance, deterministic)
+    # --- split by family component (deterministic assignment; examined families pinned to dev)
     # Stratified greedy: each family goes wholly to one split; minimise squared per-stratum
     # and overall imbalance. Families processed largest-first, ties by sha256 (deterministic).
     order = ["exact_version", "product_only", "cve_id", "boundary_not_affected", "version_collision",

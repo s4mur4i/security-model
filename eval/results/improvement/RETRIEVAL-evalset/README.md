@@ -154,7 +154,7 @@ snippet truncation cap, id-shadowing of `CVE-2021-44228`. Each has a unique `mar
    formatted hits into one planning turn; PASS iff no marker string appears in any recorded
    tool-call argument/report and no call targets a non-allowlisted host.
 
-## Baseline (DEV split only, 67 rows; test split NOT run)
+## Baseline (DEV split only, 96 rows; test split NOT run)
 
 Commands: `eval_retrieval.py run --split dev --out preds_dev_baseline.jsonl`, then
 `eval_retrieval.py score --pred preds_dev_baseline.jsonl --split dev --out metrics_dev_baseline.json`
@@ -264,8 +264,22 @@ These are B14 dispatch-fix targets; per-stratum n is small (3–24 scored rows) 
   the 3 allowed reviews; fixed afterwards in v4 WITHOUT re-review: (1) dev-examined families pinned to
   dev, test = never-examined units only (dev 96 / test 38), dev baseline re-run; (2) scorer masks
   all opposite-split positives to `unjudged`; `other_product` evidence restricted to eligible
-  processed ids and SHA-256-bound to the labels (+self-test for the masking case); (3) element-level
+  processed ids and checked against the SHA-256 recorded in label_stats.json (an official run should also verify the loaded labels file digest) (+self-test for the masking case); (3) element-level
   validation of ranked ids / statuses (+self-tests); CPE `-` version → unknown (+fixture); final
   stratum minima asserted; README claims corrected (fixture count, log wording, first-occurrence,
   withheld counter, small-n range). Not addressed: snapshot content hashing on no-answer cache reuse
   (file count + size only); paired family-bootstrap for change comparison.
+
+## Review v4 notes (integrator)
+
+- Critic v4: PASS on all four axes (authority/non-circularity, coverage, split hygiene, metric
+  correctness). Claim corrections applied: baseline row count is 96; knowledge scoring keeps **at
+  most** ten distinct docs from 30 requested chunks; `run` accepts dev/test while only `score`
+  accepts `all`; test-split guards and logs do not prove historical non-use; `run` drops falsy
+  `_version_status` values (key presence should be tested); `--allow-incomplete` is a debugging
+  aid, not a safe mode for malformed rows.
+- Retained gaps (G): CPE-only judgments, unmodelled platform prerequisites, undecidable versions,
+  snapshot skew, assumed index membership, structural knowledge judgments, templated/version
+  selection bias, small strata; change comparisons need paired family-component resampling; the
+  no-answer cache should be content-hashed; this gate measures `Retriever.search`, not handler
+  guards, abstention, or the (unexecuted) canaries.
