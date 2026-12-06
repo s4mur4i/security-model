@@ -720,3 +720,22 @@ def test_resume_rejects_row_with_missing_scoring_version(tmp_path):
     with pytest.raises(SystemExit):
         run_benchmark._check_resume_compat(str(run_dir), "live", "safe", 2,
                                            [{"name": "base"}], [t])
+
+def test_oracle_read_ok_requires_valid_payload_structure():
+    assert oracles.verify_juiceshop("http://x", fetch_json=lambda u: {})["read_ok"] is False
+    empty_js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": []})
+    assert empty_js["read_ok"] is True and empty_js["oracle_verified"] is False
+    assert oracles.verify_webgoat("http://x", fetch_json=lambda u: {})["read_ok"] is False
+    empty_wg = oracles.verify_webgoat("http://x", fetch_json=lambda u: [])
+    assert empty_wg["read_ok"] is True and empty_wg["oracle_verified"] is False
+    assert oracles.verify_vampi("http://x", fetch_json=lambda u: {})["read_ok"] is False
+    empty_v = oracles.verify_vampi("http://x", fetch_json=lambda u: {"users": []})
+    assert empty_v["read_ok"] is True and empty_v["oracle_verified"] is False
+
+def test_oracle_read_ok_rejects_null_payloads_and_null_items():
+    assert oracles.verify_juiceshop("http://x", fetch_json=lambda u: None)["read_ok"] is False
+    assert oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": [None]})["read_ok"] is False
+    assert oracles.verify_webgoat("http://x", fetch_json=lambda u: None)["read_ok"] is False
+    assert oracles.verify_webgoat("http://x", fetch_json=lambda u: [None])["read_ok"] is False
+    assert oracles.verify_vampi("http://x", fetch_json=lambda u: {"users": None})["read_ok"] is False
+    assert oracles.verify_vampi("http://x", fetch_json=lambda u: {"users": [None]})["read_ok"] is False

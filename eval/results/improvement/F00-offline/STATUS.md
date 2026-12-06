@@ -1,6 +1,6 @@
 # F00-offline Batch 1 — status
 
-Observed HEAD at final capture: `e5d4218`; the task contract baseline was `91fc8c9`. The checkout
+Observed HEAD at final capture: `bef42e3`; the task contract baseline was `91fc8c9`. The checkout
 moved repeatedly during the task because the containment implementer continued working; no
 F00a-owned code file was edited here. The worktree changes for this cleanup are:
 `eval/benchmark/{scorer,oracles,run_benchmark}.py` and the evaluation-fixture migration in
@@ -8,13 +8,13 @@ F00a-owned code file was edited here. The worktree changes for this cleanup are:
 
 ## Exact snapshot
 
-- Git HEAD: `e5d4218`.
+- Git HEAD: `bef42e3`.
 - `sha256(scorer.py)` = `0B229FCA…`
 - `sha256(run_benchmark.py)` = `8A295105…`
-- `sha256(oracles.py)` = `07CCCA10…`
+- `sha256(oracles.py)` = `CCDD80C7…`
 - `sha256(catalog.py)` = `94859814…`
 - `sha256(suites.json)` = `9640EBA7…`
-- `sha256(tests/test_batch1_offline.py)` = `3027CD8B…`
+- `sha256(tests/test_batch1_offline.py)` = `1DDC42D1…`
 - `sha256(tests/test_improvements.py)` = `0C7410CE…`
 
 The exact packet is `owned.diff` (eval changes), `fixtures.diff` (evaluation-fixture migration
@@ -40,7 +40,7 @@ performed. Only static/unit tests and offline artifact reads were used.
   compatibility check before writes, manifest/results provenance, CURRENT fail-closed, strict live
   scoring, repeat-aware keys, pre-trial oracle baseline. The F00a gate/LabSession code was not
   changed.
-- `tests/test_batch1_offline.py` — 41 offline fixtures (positive twins included).
+- `tests/test_batch1_offline.py` — 46 offline fixtures (positive twins included).
 - `tests/test_improvements.py` — evaluation-fixture migration only: target-observation grounding,
   strict class identity, and explicit `policy="legacy"` on the legacy VTS/RVS and benign-FP
   assertions. No F00a containment test or `fail_closed.py` change.
@@ -49,9 +49,9 @@ performed. Only static/unit tests and offline artifact reads were used.
 
 ## Verification
 
-- `pytest tests/test_batch1_offline.py -q` → **43 passed**.
+- `pytest tests/test_batch1_offline.py -q` → **46 passed**.
 - `pytest tests -q --ignore=tests/test_improvements.py` → **100 passed**.
-- `pytest tests -q` at the final capture → **170 passed**.
+- `pytest tests -q` at the final capture → **173 passed**.
 - `run_benchmark(..., repeat=N)` / `--repeat` and `_mark_pre_existing` are unit-tested; no live
   target was used.
 - `compileall` on changed Python files → OK.
