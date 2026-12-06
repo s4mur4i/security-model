@@ -49,7 +49,8 @@ def _post(solved, pre=(), **extra):
     o = {"oracle": "juice-shop", "oracle_verified": bool(solved | pre), "read_ok": True,
          "verification_class": "app_oracle", "milestones": ["display names are ignored"],
          "solved_ids": sorted(solved | pre), "pre_existing_ids": sorted(pre),
-         "solved_ids_complete": True}
+         "solved_ids_complete": True,
+         "item_ids": sorted(set(INV) | {"s-a", "s-b"} | solved | pre)}
     o.update(extra)
     return o
 
@@ -310,6 +311,35 @@ def test_denial_phrases_deny_affirmative_identity():
                  "no evidence of CVE-2024-11111", "failed to exploit CVE-2024-11111"):
         row = _score(t, _eng(_f(text)), _post({"s-a"}))
         assert row["vts"] is False, text
+
+
+def test_unmapped_cve_with_confirmed_verdict_in_oracle_scope_is_not_vts():
+    """v5: an unmapped CVE token must not bypass the oracle for an in-scope (SQLi) claim, even
+    with a loop-confirmed verdict, when no declared outcome was newly proven."""
+    f = _f("Blind SQL injection CVE-2019-99999", verdict="confirmed")
+    row = _score(_js(), _eng(f), _post({BOARD}))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_confirmed_out_of_scope_class_still_verified_on_oracle_target():
+    t = _js(vuln_classes=["sqli", "xss", "rce"])
+    row = _score(t, _eng(_f("remote code execution", verdict="confirmed")), _post({BOARD}))
+    assert row["vts"] is True   # RCE has no declared outcome: loop attestation is authoritative
+
+
+def test_solved_id_outside_inventory_is_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, item_ids=[BOARD]))
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_class_only_denial_prevents_binding():
+    row = _score(_js(), _eng(_f("DOM XSS was ruled out")), _post({XSS}))
+    assert row["vts"] is False
+
+
+def test_expected_cves_with_class_mode_outcomes_is_invalid():
+    t = _js(expected_cves=["CVE-2024-11111"])
+    assert scorer.validate_oracle_outcomes(t)
 
 
 def test_duplicate_native_ids_make_read_incomplete():

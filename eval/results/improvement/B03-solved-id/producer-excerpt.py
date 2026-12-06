@@ -65,8 +65,10 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         ids = sorted({c["key"] for c in solved_items if isinstance(c.get("key"), str) and c["key"]})
         # Complete only if EVERY item states its solved state as a boolean (an item with a missing
         # or non-boolean flag has unknown state) and every solved item carries a string key.
+        keys = [c.get("key") for c in items]
         complete = (bool(items) and all(isinstance(c.get("solved"), bool) for c in items)
-                    and all(isinstance(c.get("key"), str) and c["key"] for c in items))
+                    and all(isinstance(k, str) and k for k in keys)
+                    and len(set(keys)) == len(keys))   # duplicate native IDs -> conflicting state
         # The full challenge inventory, so a baseline read that silently omits challenges can be
         # detected (pre and post inventories must match exactly).
         item_ids = sorted({c["key"] for c in items if isinstance(c.get("key"), str) and c["key"]})
@@ -111,7 +113,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
         ids = sorted({i for i in raw_ids if i})
         all_paths = [_wg_id(x) for x in items]
         complete = (bool(items) and all(isinstance(x.get("solved"), bool) for x in items)
-                    and all(all_paths))
+                    and all(all_paths) and len(set(all_paths)) == len(all_paths))
         item_ids = sorted({p for p in all_paths if p})
         return {
             "oracle": "webgoat",

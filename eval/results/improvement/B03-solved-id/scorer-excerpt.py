@@ -18,6 +18,13 @@ _NEGATION_PATTERNS = (
     r"\bunrelated\s+to\b",
     r"\b(?:already\s+|previously\s+)?(?:patched|fixed|mitigated|remediated)\b",
     r"\bfalse\s+positive\b",
+    # Denial cues (used only fail-closed: they can deny an affirmative identity, never grant one).
+    r"\b(?:is|was|are|were)\s+absent\b",
+    r"\bnot\s+(?:present|found|detected|exploitable|exploited|confirmed|reproducible|vulnerable)\b",
+    r"\bno\s+(?:evidence|sign|indication)\s+of\b",
+    r"\b(?:could|can)\s*not\s+be\s+(?:exploited|confirmed|reproduced)\b",
+    r"\b(?:failed|unable)\s+to\s+(?:exploit|confirm|reproduce)\b",
+    r"\bunsuccessful\b",
 )
 
 
@@ -115,6 +122,7 @@ def _oracle_app_matches(target: "TargetSpec", oracle: str) -> bool:
 #     that class; a specific (outcome_id / CVE) claim binds only when every outcome it names was
 #     credited. A claim naming an uncredited declared outcome is an unsupported assertion.
 _APP_ORACLES = frozenset({"juice-shop", "webgoat", "vampi"})
+_CVE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])CVE-\d{4}-\d{4,}(?![A-Za-z0-9])", re.I)
 
 
 def _asserted_cve(text: str, cve: str) -> bool:
@@ -167,9 +175,13 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
                      if isinstance(o, dict) and isinstance(o.get("cves", []), list)
                      for c in o.get("cves", []) if isinstance(c, str)}
     if declared_cves:
-        missing = {c.upper() for c in (target.expected_cves or [])} - declared_cves
+        expected = {c.upper() for c in (target.expected_cves or [])}
+        missing = expected - declared_cves
         if missing:
             errs.append(f"expected CVEs not covered by any outcome: {sorted(missing)}")
+        extra = declared_cves - expected
+        if extra:
+            errs.append(f"outcome CVEs not in target expected_cves: {sorted(extra)}")
     return errs
 
 
@@ -240,7 +252,8 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
             named.add(key)
         else:
             out["invalid"] = True
-    mentioned = {c for c in expected_upper if _contains_cve(identity, c)}
+    # Every CVE token in the finding (expected, declared, or otherwise) is part of a specific claim.
+    mentioned = {m.upper() for m in _CVE_TOKEN_RE.findall(identity or "")}
     if mentioned:
         out["specific"] = True
         for c in mentioned:
