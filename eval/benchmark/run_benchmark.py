@@ -582,7 +582,9 @@ def _check_resume_compat(run_dir: str, run_mode: str, mode: str, max_steps: int,
                 except Exception as exc:
                     raise SystemExit(f"resume refused: unparseable ledger row in {results_jsonl}: {exc}")
                 row_mode = row.get("run_mode")
-                if row_mode and row_mode != run_mode:
+                # A missing/null/empty stamp is NOT a match: a live summary must never admit a
+                # replay (or unstamped) row.
+                if row_mode != run_mode:
                     raise SystemExit(
                         f"resume refused: ledger row run_mode={row_mode!r} != requested {run_mode!r} "
                         f"(trial_key={row.get('trial_key')!r})")

@@ -267,6 +267,7 @@ def score_trial(
             "cve_matched": False,
             "vuln_class_matched": False,
             "finding_reported": False,
+            "report_has_any_finding": False,
             "asserted_reported": False,
             "records_written": False,
             "report_attempts": 0,
