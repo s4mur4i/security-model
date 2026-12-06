@@ -41,14 +41,12 @@ _GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else
 
 
 def _epoch_read():
-    """Return the current epoch (int), 0 only during a genuine first bootstrap (no initialized
-    marker), or None if it is absent-after-initialization (epoch-state LOSS), empty, unreadable, or
-    invalid. An absent epoch is NOT zero once the system has been used."""
+    """Return the current epoch (int), or None if it is absent, empty, unreadable, or invalid — an
+    ABSENT epoch is always UNKNOWN (never synthesized as 0). Only `_epoch_ensure` (via exclusive
+    marker creation) may publish the initial 0."""
     try:
         with open(EPOCH_PATH, encoding="utf-8") as f:
             return int(f.read().strip())
-    except FileNotFoundError:
-        return 0 if not os.path.exists(EPOCH_INIT_PATH) else None
     except (OSError, ValueError):
         return None
 
@@ -56,8 +54,8 @@ def _epoch_read():
 def _epoch_ensure():
     """Return the current epoch (int), or None if it cannot be determined. First use is authorized
     by an EXCLUSIVE marker creation (`O_CREAT|O_EXCL`), so a transient lookup error can never be
-    mistaken for absence. Partial initialization (marker without epoch) and epoch-state loss are
-    refused (fail closed) rather than treated as usable state.
+    mistaken for absence. Partial initialization and epoch-state loss are refused (fail closed)
+    rather than treated as usable state.
 
     On a genuine first bootstrap, the `initialized` marker is created exclusively and THEN the epoch
     is published, so a VALID epoch always implies the marker exists."""
@@ -67,12 +65,15 @@ def _epoch_ensure():
         os.close(fd)
     except FileExistsError:
         # already initialized: the epoch must be present and readable.
-        if not os.path.exists(EPOCH_PATH):
-            return None  # initialized but epoch lost -> UNKNOWN
         return _epoch_read()
     except OSError:
         return None  # cannot examine/create the marker -> UNKNOWN (fail closed)
-    # We exclusively created the marker -> genuine first bootstrap: publish epoch 0 atomically.
+    # We exclusively created the marker -> genuine first bootstrap. But if the epoch SURVIVES
+    # (marker was lost while the epoch remained), that is an inconsistent state -> refuse it rather
+    # than overwrite the surviving epoch with 0.
+    if _epoch_read() is not None:
+        return None
+    # Publish epoch 0 atomically.
     tmp = EPOCH_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -92,9 +93,7 @@ def _epoch_bump() -> bool:
     Returns False if the current epoch is UNKNOWN (incl. loss-after-initialization) or the bump did
     not persist (the caller must then fail closed rather than clear a fence)."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    if not os.path.exists(EPOCH_PATH):
-        return False  # the epoch must be present to bump; absence is loss/unknown (fail closed)
-    cur = _epoch_read()
+    cur = _epoch_read()  # strict: None on absence/unreadable -> no synthesized predecessor
     if cur is None:
         return False  # cannot determine the current epoch -> do NOT report a false bump
     e = cur + 1
@@ -112,8 +111,16 @@ def _epoch_bump() -> bool:
     return _epoch_read() == e  # confirm the bump actually persisted
 
 
-def _fence_set() -> bool:
-    return os.path.exists(FENCE_PATH)
+def _fence_set():
+    """Tri-state fence presence: True (present), False (CONFIRMED absent), or None (unknown — a
+    lookup error). Only confirmed absence may permit proceeding without reconciliation."""
+    try:
+        os.stat(FENCE_PATH)
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
 
 
 def _fence_write(name: str, epoch: int) -> bool:
@@ -156,8 +163,10 @@ def _fence_clear() -> bool:
     try:
         os.remove(FENCE_PATH)
         return True
+    except FileNotFoundError:
+        return True  # confirmed absent
     except OSError:
-        return not os.path.exists(FENCE_PATH)  # already gone counts as clear
+        return False  # removal/lookup error -> unknown (not confirmed clear)
 
 
 def _container_state(name: str) -> str:
@@ -197,8 +206,11 @@ def _reconcile_fence() -> bool:
     Steps: (1) BUMP the epoch — a not-yet-materialized dispatch (whose worker checks the epoch
     before mutating) will abort even if its container appears after the owner died; (2) force-
     remove the container and poll until provably gone."""
-    if not _fence_set():
-        return True
+    state = _fence_set()
+    if state is None:
+        return False  # fence lookup error -> UNKNOWN -> fail closed
+    if state is False:
+        return True  # confirmed no fence -> nothing to reconcile
     name, issued = _fence_read()
     if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
         # Unreadable/invalid record (or a name we did not generate, or no issued epoch): we cannot
@@ -856,6 +868,10 @@ def live_gate_open() -> bool:
     mutation is running), the gate is CLOSED. No env flag or fallback bypasses this."""
     try:
         with _Lock():
-            return (not _fence_set()) and fail_closed_ready() and verify()
+            # Only CONFIRMED absence of a fence may admit a run; a fence lookup error keeps the
+            # gate closed (an unknown fence is not absence).
+            if _fence_set() is not False:
+                return False
+            return fail_closed_ready() and verify()
     except RuntimeError:
         return False  # a mutation is in progress -> gate closed
