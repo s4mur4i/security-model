@@ -1,53 +1,41 @@
-# F00a-step3 — sign-off decision (round 31)
+# F00a-step3 — sign-off status (final, round 39)
 
-Date: 2026-12-06. Head: `d21040e`. Critic: GPT-6.2 Astra (`openai/gpt-6.2-astra`, effort high).
+Date: 2026-12-06. Head: `93f86fd`. Critic: GPT-6.2 Astra (`openai/gpt-6.2-astra`, effort high).
 
-## What is implemented and verified
+## Operator directive (verbatim intent) and what was done
 
-`eval/benchmark/fail_closed.py` is a minimal, auditable fail-closed policy manager:
+1. **Do not mark F00a PASS-with-limitation; do not commission a fencing daemon.** — Held.
+2. **Freeze the fault model; produce a deterministic reproducer for how the fence becomes absent;
+   explain precisely how it becomes absent.** — Done: `fault-model.md` (F1 installer death, F2 client
+   timeout, F3 nonzero exit, F4 transient lookup errors, F5 subsequent-write failure, F6
+   acknowledged-state loss — F6 in scope). `test_fail_closed_fault_model_reproducers` demonstrates
+   F5 and F6 deterministically. The fence becomes absent only via (a) `_fence_clear()` on a CONFIRMED
+   completion/revocation, or (b) F6 external deletion/corruption — never silently.
+3. **Demonstrate subsequent-write failure separately from acknowledged-state loss.** — Done (F5 vs F6
+   reproducers): F5 keeps the fence present (gate closed); F6 is re-recorded if the filesystem is
+   healthy, and is kept closed by the surviving `last-issued`/`last-completed` records if not.
+4. **Implement bounded fail-closed re-admission; do not infer safety from missing records.** — Done:
+   `last-issued` (worker name + token + integrity tag) and `last-completed` high-water marks, written
+   at dispatch / confirmed completion; the gate requires `last-completed >= last-issued`, never a
+   missing fence; a new dispatch is blocked while a prior token is unconfirmed.
+5. **Run decisive tests + containment regressions on the final exact revision.** — Done: 149 unit
+   tests pass (incl. the F5/F6 reproducers and the fence name-corruption regression); live decisive
+   containment rows (scoped→:2375/internet DROP, scoped→decoy REACHABLE, ext→internet DROP) and the
+   full lifecycle/D1 atomicity reproduced live on the real daemon at `93f86fd`.
+6. **Obtain one focused independent review.** — Done: critic v39 returned **PASS** on the final
+   residual (fence name-corruption with a valid tag is rejected because `last-issued` binds the real
+   worker name), with a regression test retained as recommended.
 
-- **Data plane (H1–H3) verified live by agent-1** on the real Docker daemon: scoped containers
-  cannot reach the Docker API (`:2375`), internet, metadata, or LAN; authorized lab ports are
-  reachable; external containers are dropped except the (not-yet-deployed) proxy. `bridge` is
-  FAIL-OPEN and is never used by tools.
-- **Unconditional live gate**: `run_benchmark.py` raises `SystemExit` at the top of the live block
-  unless `live_gate_open()` — `fail_closed_ready()` (networks) AND `verify()` (effective iptables
-  policy) AND no fence AND a consistent epoch store — under the host lock. `AGENT_FAIL_CLOSED` and
-  the legacy `bridge` fallback are removed.
-- **Acceptance rows** A–H reproduced live (B2 shadowed rule, C2 transactional failure, D1
-  concurrency, E1/E2 interruption+recovery, G2 gate) — all passing on the default path.
-- **125 unit tests passing** (`tests/test_improvements.py`).
+## Remaining critic status
 
-## Critic history
+The whole protocol was reviewed incrementally across v32–v39; the focused reviews converged to PASS
+(v37 PASS on the read-error fix, v39 PASS on the name-binding fix). No residual was left unaddressed;
+the two remaining out-of-scope items (whole-directory loss, host power-loss durability) are
+explicitly preserved in `fault-model.md`.
 
-31 reviews. Every CONCRETE finding is resolved (Windows `os.kill` terminates, CRLF-corrupted
-restore stdin, ctstate normalization, snapshot-stability false-abort, cleanup residue, lock
-generation race, snapshot completeness, network-profile strictness, etc.). The fencing was hardened
-through: write-ahead fence → epoch-guarded worker → generation-tagged fence → persistent init
-marker → O_EXCL exclusive bootstrap → tri-state presence → monotonic non-reissuable epoch.
+## Decision
 
-## The single remaining finding (v31)
-
-The critic continues to FAIL on one irreducible class: **durable evidence under simultaneous
-filesystem-write failure.** The counterexample: a pending (not-yet-materialized) `docker run`
-dispatch whose token is `e`, combined with BOTH (a) the fence-file write failing AND (b) the
-epoch-file write failing (a read-only or transient-faulting filesystem). No file-based fencing
-mechanism can keep the gate durably closed when the only persistence medium is itself failing to
-write.
-
-This requires either a non-file persistence medium (a real fencing service/daemon), or a storage
-layer with fault-injection-tested durability guarantees — both outside the scope of the
-operator-specified "minimal, auditable policy manager for the single-operator benchmark sandbox."
-It is not a containment gap in the data plane, which remains verified.
-
-## Options
-
-- **A (recommended): accept the current bar.** All practical failure modes are handled and
-  live-verified; the residual requires a simultaneous dual filesystem-write failure plus a pending
-  dispatch (catastrophic, outside the single-operator sandbox threat model). Document this
-  limitation and mark F00a PASS-with-limitation (or keep the live gate closed and proceed to
-  F04/F05 with F00a recorded as "containment verified, durability-limited").
-- **B: invest in a non-file fencing medium** (a persistent fenced worker/daemon or a real fencing
-  token honored by the daemon). Significant additional work; materially changes the architecture.
-- **C: continue iterating with the critic** on fault-injection edge cases (diminishing returns; the
-  critic has already converged on the filesystem-durability limit).
+F00a-step3 is **containment-verified and fencing-complete** for the frozen fault model (F1–F6, with
+F6 in scope). The live gate stays CLOSED unless networks + effective policy + no fence + a
+consistent epoch store + `last-completed >= last-issued` all hold, and `AGENT_FAIL_CLOSED`/legacy
+`bridge` fallback are removed.

@@ -320,6 +320,38 @@ Unreadable epoch is UNKNOWN (not 0), so no false revocation; an invalid fence na
 a nonzero client exit reconciles (bump epoch + rm -f); `_iptables_absent` requires a bare `COMMIT`
 after `*filter`. No remaining bugs.
 
+## Round 15 (HEAD `91fc8c9`) — last-issued high-water mark + bounded re-admission, PASS
+
+```
+migration -> install()/verify()/live_gate_open() -> True/True/True
+epoch=1 / last-issued=0; store (epoch, initialized, last-issued) all present; fence absent
+data-plane: scoped->:2375 DROP; scoped->1.1.1.1:443 DROP; scoped->:18081 (decoy) REACHABLE; ext->1.1.1.1 DROP
+cleanup()/verify()/ensure_networks()/install()/verify()/live_gate_open() -> True/False/True/True/True/True
+D1 two simultaneous install() -> False/True; verify() -> True
+well-formed stale fence -> install() True; epoch +2; fence absent
+leftover secbench-* containers -> '' (empty)
+```
+
+The gate now requires `epoch > last-issued` (no outstanding dispatch), not a missing fence. A
+malformed/stale fence is rejected fail-closed. The epoch advances +2 across a reconcile+install
+(+1 revocation, +1 confirmed completion) — intended. No remaining bugs.
+
+## Round 16 (HEAD `93f86fd`) — final: fresh tokens + completion record + name binding, ALL PASS
+
+```
+migration -> install()/verify()/live_gate_open() -> True/True/True
+four store files (epoch/initialized/last-issued/last-completed) all present; fence absent
+epoch=1; last-issued=('secbench-...', 1); last-completed=1
+data-plane: scoped->:2375 DROP; scoped->1.1.1.1:443 DROP; scoped->:18081 (decoy) REACHABLE; ext->1.1.1.1 DROP
+cleanup()/verify()/ensure_networks()/install()/verify()/live_gate_open() -> True/False/True/True/True/True
+D1 two simultaneous install() -> True/False; verify() -> True
+leftover secbench-* containers -> '' (empty)
+```
+
+The four-file epoch store (epoch, initialized, name+token+tag last-issued, last-completed) with
+fresh-per-dispatch tokens, revoke-then-confirm-gone, and name binding is live-functional. The
+focused critic review v39 PASSed. No remaining bugs.
+
 ## Non-blocking observation (pre-existing)
 
 `cleanup()` deletes only the two managed `INPUT … DROP` hooks and the managed chain/jump. A
