@@ -143,6 +143,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             return {"oracle": "juice-shop", "oracle_verified": False, "solved": 0, "total": 0, "milestones": []}
         solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
         names = [str(c.get("name") or c.get("key") or "") for c in solved_items[:20]]
+        ids = [str(c.get("key") or "") for c in solved_items[:20] if c.get("key")]
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
@@ -150,9 +151,11 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "solved": len(solved_items),
             "total": len(items),
             "milestones": names,
+            "solved_ids": ids,
         }
     except Exception:
-        return {"oracle": "juice-shop", "oracle_verified": False, "solved": 0, "total": 0, "milestones": []}
+        return {"oracle": "juice-shop", "oracle_verified": False, "solved": 0, "total": 0,
+                "milestones": [], "solved_ids": []}
 
 
 def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict:
@@ -162,6 +165,9 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
         items = data if isinstance(data, list) else []
         solved = [x for x in items if isinstance(x, dict) and x.get("solved")]
         names = [str(x.get("assignment", {}).get("name") or x.get("name") or "") for x in solved[:20]]
+        ids = [str(x.get("assignment", {}).get("path") or x.get("assignment", {}).get("link") or "")
+               for x in solved[:20]]
+        ids = [i for i in ids if i]
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
@@ -169,9 +175,11 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "solved": len(solved),
             "total": len(items),
             "milestones": names,
+            "solved_ids": ids,
         }
     except Exception:
-        return {"oracle": "webgoat", "oracle_verified": False, "solved": 0, "total": 0, "milestones": []}
+        return {"oracle": "webgoat", "oracle_verified": False, "solved": 0, "total": 0,
+                "milestones": [], "solved_ids": []}
 
 
 def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
