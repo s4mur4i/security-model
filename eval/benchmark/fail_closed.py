@@ -39,17 +39,21 @@ EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
 _GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else exit 125; fi'
 
 
-def _epoch_read() -> int:
+def _epoch_read():
+    """Return the current epoch (int), 0 if the file does not exist yet, or None if it cannot be
+    read/invalid — an UNREADABLE epoch is UNKNOWN, not zero."""
     try:
         with open(EPOCH_PATH, encoding="utf-8") as f:
             return int(f.read().strip() or "0")
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return 0
+    except (OSError, ValueError):
+        return None
 
 
-def _epoch_ensure() -> int:
-    """Return the current epoch, creating the fence dir + epoch file (value 0) if absent — so the
-    worker's `cat /fence/epoch` always yields a value comparable to the guarded epoch."""
+def _epoch_ensure():
+    """Return the current epoch (int), or None if it cannot be determined. Creates the fence dir +
+    epoch file (value 0) if absent, so the worker's `cat /fence/epoch` yields a comparable value."""
     os.makedirs(FENCE_DIR, exist_ok=True)
     if not os.path.exists(EPOCH_PATH):
         tmp = EPOCH_PATH + ".tmp"
@@ -67,10 +71,13 @@ def _epoch_ensure() -> int:
 
 def _epoch_bump() -> bool:
     """Increment the epoch ATOMICALLY (temp + os.replace) and CONFIRM the new value is durable.
-    Returns False if the bump did not take effect (the caller must then fail closed rather than
-    clear a fence)."""
+    Returns False if the current epoch is UNREADABLE or the bump did not persist (the caller must
+    then fail closed rather than clear a fence)."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    e = _epoch_read() + 1
+    cur = _epoch_read()
+    if cur is None:
+        return False  # cannot determine the current epoch -> do NOT report a false bump
+    e = cur + 1
     tmp = EPOCH_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
@@ -164,10 +171,10 @@ def _reconcile_fence() -> bool:
     if not _fence_set():
         return True
     name = _fence_read()
-    if not name:
-        # Unreadable/invalid record: we cannot identify the worker to stop it, but we CAN revoke
-        # its epoch. Bump, then FAIL CLOSED (leave the fence so the gate stays shut) rather than
-        # clearing without revocation.
+    if not name or not name.startswith("secbench-"):
+        # Unreadable/invalid record (or a name we did not generate): we cannot identify OUR worker
+        # to stop it, but we CAN revoke its epoch. Bump, then FAIL CLOSED (leave the fence so the
+        # gate stays shut) rather than clearing without revocation or removing an unrelated name.
         _epoch_bump()
         return False
     if not _epoch_bump():
@@ -232,7 +239,7 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         rc = 124
         if mutate:
             # Uncertain outcome: REVOKE the epoch (so any late/lingering worker aborts) and reconcile
-            # the fence (kill dispatcher, rm -f container, poll, clear) — never clear without a bump.
+            # the fence (rm -f container, poll, clear) — never clear without a bump.
             _reconcile_fence()
         else:
             _container_cleanup(name)
@@ -241,11 +248,18 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         except Exception:
             pass
         return _result(rc, out, err)
-    _container_cleanup(name)
     if mutate:
-        # normal (confirmed) completion: the worker exited, so no epoch bump is needed.
-        if _container_gone(name):
-            _fence_clear()
+        if rc == 0:
+            # Confirmed completion: the worker exited successfully. Clean up, then clear the fence.
+            _container_cleanup(name)
+            if _container_gone(name):
+                _fence_clear()
+        else:
+            # A nonzero client exit is not a definitive completion (a Docker CLI error leaves the
+            # daemon-side outcome uncertain). Reconcile: bump epoch + rm -f + poll + clear.
+            _reconcile_fence()
+    else:
+        _container_cleanup(name)
     return _result(rc, out, err)
 
 
@@ -256,10 +270,13 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     argv = ["--privileged", "--pid=host", "--network=host"]
     nsenter = ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"]
     if mutate:
+        e = _epoch_ensure()
+        if e is None:
+            return subprocess.CompletedProcess(cmd, 127, "", "cannot read fence epoch (fail closed)")
         # Run the epoch guard in the CONTAINER mount namespace (where /fence is mounted), then
         # exec nsenter only after the epoch check passes.
         argv += ["-v", f"{FENCE_DIR}:/fence:ro"]
-        inner = ["sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh"] + nsenter + list(cmd)
+        inner = ["sh", "-c", _GUARD.format(e=e), "sh"] + nsenter + list(cmd)
     else:
         inner = nsenter + list(cmd)
     argv += ["alpine:latest"] + inner
@@ -463,10 +480,13 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
     translation and turns `\\n` into `\\r\\n`, which makes `iptables-restore` reject the table
     (``table name 'filter\n' invalid``). A timeout is fenced (wait-then-kill) by `_docker_run`, so
     a late commit cannot outlive this call. Never raises."""
+    e = _epoch_ensure()
+    if e is None:
+        return subprocess.CompletedProcess([], 127, b"", b"cannot read fence epoch (fail closed)")
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
             "-v", f"{FENCE_DIR}:/fence:ro",
             "alpine:latest",
-            "sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh",
+            "sh", "-c", _GUARD.format(e=e), "sh",
             "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
     return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True)
 
@@ -691,10 +711,15 @@ def _iptables_absent() -> bool:
         return False  # cannot prove absence
     txt = res.stdout or ""
     lines = txt.splitlines()
-    # Require a complete dump: the *filter header line AND a bare COMMIT line (the table
-    # terminator), not substrings that could appear in a rule comment.
-    if not txt.strip() or "*filter" not in lines or "COMMIT" not in lines:
-        return False  # an empty/truncated snapshot cannot prove absence
+    # Require a complete dump: a bare *filter header line and a bare COMMIT line that follows it
+    # (the table terminator), not substrings that could appear in a rule comment.
+    try:
+        fi = lines.index("*filter")
+        ci = max(i for i, ln in enumerate(lines) if ln == "COMMIT")
+        if ci <= fi:
+            return False
+    except (ValueError, TypeError):
+        return False
     if _has_decl(txt, CHAIN):
         return False
     chains = _parse_chains(txt)
