@@ -1,0 +1,4 @@
+{
+  "owasp:juice-shop": "bkimminich/juice-shop@sha256:bf5cb00387fe6dee800d8171cd99ede78a9096d59aa88875d39ad48e9558148f",
+  "control:nginx-benign": "nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae"
+}

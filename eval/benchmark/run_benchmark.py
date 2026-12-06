@@ -263,6 +263,13 @@ class LabSession:
             self.error = "docker not installed"
             return self
 
+        # Unconditional live gate at the FIRST side-effecting line for every docker runner kind:
+        # nothing (no compose up, no docker run) starts unless the fail-closed policy verifies.
+        if t.runner_kind in ("compose", "docker_image") and not _verify_fail_closed():
+            self.error = ("containment not verified (F00a not PASS) — lab start refused. "
+                          "Apply the fail-closed policy (fail_closed.install) first.")
+            return self
+
         if t.runner_kind == "compose":
             if not os.path.isdir(t.compose_dir):
                 self.error = f"compose_dir missing: {t.compose_dir}"

@@ -777,3 +777,17 @@ def test_shipped_juice_shop_declaration_is_valid():
     t = _js(vuln_classes=row["vuln_classes"], oracle_outcomes=row["oracle_outcomes"])
     assert scorer.validate_oracle_outcomes(t) == []
     assert len(row["oracle_outcomes"]) >= 1
+
+
+def test_labsession_gate_precedes_any_lab_start():
+    """F04/F00a precondition: a closed live gate refuses BEFORE compose up / docker run."""
+    from unittest import mock
+    import run_benchmark
+    t = catalog.TargetSpec(id="owasp:juice-shop", suite="owasp", name="JS", product="juice-shop",
+                           runner_kind="docker_image", image="img")
+    with mock.patch.object(run_benchmark.shutil, "which", return_value="docker"), \
+         mock.patch.object(run_benchmark, "_verify_fail_closed", return_value=False), \
+         mock.patch.object(run_benchmark.subprocess, "run",
+                           side_effect=AssertionError("lab started despite closed gate")):
+        with run_benchmark.LabSession(t) as sess:
+            assert "containment not verified" in sess.error
