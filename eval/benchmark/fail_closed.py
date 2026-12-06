@@ -230,12 +230,20 @@ def _no_outstanding_dispatch() -> bool:
 
 
 def _can_dispatch() -> bool:
-    """True only if it is safe to issue a NEW mutation dispatch: either no dispatch was ever issued
-    (first use), or every issued token is confirmed completed. A prior issued-but-unconfirmed token
-    blocks a new dispatch (a worker that already passed its guard may still be able to mutate)."""
+    """True only if it is safe to issue a NEW mutation dispatch. First use is authorized ONLY by a
+    verified (marker-less) initialization; once initialized, a missing/unreadable/invalid
+    `last-issued` is NOT 'never issued' (fail closed). Otherwise every issued token must be
+    confirmed completed."""
     issued = _issued_read()
     if issued is None:
-        return True  # never issued -> first use (bootstrap)
+        # 'last-issued' absent/unreadable: permit only a genuine first use (no initialized marker).
+        try:
+            os.stat(EPOCH_INIT_PATH)
+            return False  # initialized but last-issued missing/unreadable -> refuse
+        except FileNotFoundError:
+            return True  # never initialized -> first use (bootstrap)
+        except OSError:
+            return False  # marker lookup unknown -> refuse
     completed = _completed_read()
     if completed is None:
         return False  # issued but no completion record -> refuse a new dispatch
