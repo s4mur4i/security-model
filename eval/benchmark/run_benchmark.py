@@ -23,6 +23,7 @@ Outputs under eval/results/benchmarks/<run_id>/:
   COMPARISON_REPORT.md    human-readable comparison report
 """
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -41,7 +42,9 @@ for p in (REPO_ROOT, HERE, os.path.join(REPO_ROOT, "agent"), os.path.join(REPO_R
         sys.path.insert(0, p)
 
 from catalog import TargetSpec, load_catalog, summarize_catalog  # noqa: E402
-from scorer import aggregate_results, score_trial  # noqa: E402
+from scorer import SCORING_VERSION, aggregate_results, score_trial  # noqa: E402
+
+VALID_RUN_MODES = {"plan", "live", "replay"}
 
 BENCH_RESULTS_ROOT = os.path.join(REPO_ROOT, "eval", "results", "benchmarks")
 DEFAULT_MODELS_EXAMPLE = os.path.join(REPO_ROOT, "eval", "benchmarks", "models.example.json")
@@ -57,8 +60,13 @@ def _resolve_adapter_path(adapter: str) -> str | None:
         if os.path.exists(cur_p):
             name = open(cur_p, encoding="utf-8").read().strip()
             if name:
-                return os.path.join(ckpt, name)
-        return os.path.join(ckpt, "pentest-lora-v4")
+                path = os.path.join(ckpt, name)
+                if not os.path.isdir(path):
+                    raise SystemExit(f"CURRENT points to missing adapter directory: {path}")
+                if not _adapter_digest(path):
+                    raise SystemExit(f"CURRENT adapter directory has no recognized adapter files: {path}")
+                return path
+        raise SystemExit("CURRENT adapter is missing/empty; refusing to substitute a fallback adapter")
     if os.path.isabs(adapter) or os.path.isdir(adapter):
         return adapter
     return os.path.join(ckpt, adapter)
@@ -413,7 +421,11 @@ def _safe_slug(s: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", s)[:80]
 
 
-def _load_completed_keys(results_jsonl: str) -> tuple[set[tuple[str, str]], list[dict]]:
+def _trial_key(model_name: str, target_id: str, repeat: int) -> str:
+    return f"{model_name}|{target_id}|repeat={int(repeat)}"
+
+
+def _load_completed_keys(results_jsonl: str) -> tuple[set[str], list[dict]]:
     done, rows = set(), []
     if not os.path.exists(results_jsonl):
         return done, rows
@@ -425,10 +437,142 @@ def _load_completed_keys(results_jsonl: str) -> tuple[set[tuple[str, str]], list
             try:
                 r = json.loads(line)
                 rows.append(r)
-                done.add((r["model"], r["target_id"]))
+                done.add(r.get("trial_key") or _trial_key(
+                    str(r.get("model", "")), str(r.get("target_id", "")), 0))
             except Exception:
                 pass
     return done, rows
+
+
+MEASUREMENT_ENV_KEYS = (
+    "AGENT_LOAD_4BIT", "AGENT_OLLAMA_NUM_CTX", "AGENT_RECON_DEPTH",
+    "AGENT_NATIVE_TOOLS", "AGENT_CONSTRAINED_TOOLS", "AGENT_OLLAMA_THINK",
+    "AGENT_TIMEOUT",
+)
+
+
+def _adapter_digest(path: str) -> str:
+    """Hash the adapter artifact. tokenizer.json alone is not an adapter."""
+    h = hashlib.sha256()
+    found = False
+    for name in ("adapter_model.safetensors", "adapter_config.json", "tokenizer.json"):
+        p = os.path.join(path, name)
+        if os.path.isfile(p):
+            if name in ("adapter_model.safetensors", "adapter_config.json"):
+                found = True
+            h.update(name.encode("utf-8"))
+            h.update(open(p, "rb").read())
+    return h.hexdigest() if found else ""
+
+
+def _measurement_env() -> dict:
+    return {k: os.environ[k] for k in MEASUREMENT_ENV_KEYS if k in os.environ}
+
+
+def _env_flags_sha256() -> str:
+    return hashlib.sha256(
+        json.dumps(_measurement_env(), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _resolve_models_for_manifest(models: list[dict]) -> list[dict]:
+    out = []
+    for mspec in models:
+        rec = dict(mspec)
+        if rec.get("adapter"):
+            path = _resolve_adapter_path(rec["adapter"])
+            digest = _adapter_digest(path)
+            if not digest:
+                raise SystemExit(f"adapter directory has no recognized adapter files: {path}")
+            rec["adapter_path"] = path
+            rec["adapter_sha256"] = digest
+        out.append(rec)
+    return out
+
+
+def _model_config_sha256(resolved_models: list[dict]) -> str:
+    return hashlib.sha256(
+        json.dumps(resolved_models, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def _target_manifest_sha256(targets: list[TargetSpec]) -> str:
+    payload = [t.to_dict() for t in sorted(targets, key=lambda x: x.id)]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+
+def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dict | None:
+    """Record the baseline milestones and mark an app-oracle result pre-existing when no new
+    expected milestone was added. The scorer removes `pre_existing_milestones` from attribution,
+    so a newly added unrelated milestone cannot re-credit an old expected one.
+    """
+    if not isinstance(post_oracle, dict):
+        return post_oracle
+    if not isinstance(pre_oracle, dict) or not pre_oracle.get("oracle_verified"):
+        return post_oracle
+    if not post_oracle.get("oracle_verified"):
+        return post_oracle
+    pre_ms = {str(x) for x in (pre_oracle.get("milestones") or [])}
+    post_ms = {str(x) for x in (post_oracle.get("milestones") or [])}
+    out = dict(post_oracle)
+    out["pre_existing_milestones"] = sorted(pre_ms)
+    if (post_ms and post_ms.issubset(pre_ms)) or (not post_ms and pre_ms):
+        out["pre_existing"] = True
+    return out
+
+
+def _check_resume_compat(run_dir: str, run_mode: str, mode: str, max_steps: int,
+                         models: list[dict], targets: list[TargetSpec],
+                         resolved_models: list[dict] | None = None) -> None:
+    """Refuse an incompatible resume BEFORE any manifest/result/trajectory write."""
+    results_jsonl = os.path.join(run_dir, "results.jsonl")
+    manifest_path = os.path.join(run_dir, "manifest.json")
+    results_exists = os.path.exists(results_jsonl)
+    manifest_exists = os.path.exists(manifest_path)
+    if not results_exists and not manifest_exists:
+        return
+    if results_exists and not manifest_exists:
+        raise SystemExit(f"resume refused: {results_jsonl} exists without manifest.json")
+    old = json.load(open(manifest_path, encoding="utf-8"))
+    resolved = resolved_models or models
+    expected = {
+        "run_mode": run_mode,
+        "engagement_mode": mode,
+        "max_steps": max_steps,
+        "scoring_version": SCORING_VERSION,
+        "model_names": [m.get("name", "") for m in models],
+        "target_ids": [t.id for t in targets],
+        "model_config_sha256": _model_config_sha256(resolved),
+        "target_manifest_sha256": _target_manifest_sha256(targets),
+        "env_flags_sha256": _env_flags_sha256(),
+    }
+    actual = {
+        "run_mode": old.get("run_mode"),
+        "engagement_mode": old.get("engagement_mode"),
+        "max_steps": old.get("max_steps"),
+        "scoring_version": old.get("scoring_version"),
+        "model_names": old.get("model_names") or [m.get("name", "") for m in old.get("models", [])],
+        "target_ids": old.get("target_ids"),
+        "model_config_sha256": old.get("model_config_sha256"),
+        "target_manifest_sha256": old.get("target_manifest_sha256"),
+        "env_flags_sha256": old.get("env_flags_sha256"),
+    }
+    diffs = [k for k in expected if expected[k] != actual.get(k)]
+    if diffs:
+        raise SystemExit(
+            "resume refused: incompatible manifest fields "
+            + ", ".join(f"{k}={actual.get(k)!r} != {expected[k]!r}" for k in diffs)
+        )
+
+
+def _stamp_scored(scored: dict, model_name: str, target_id: str, run_id: str, repeat: int = 0) -> None:
+    """Attach run/provenance fields before the trajectory and ledger are written."""
+    scored["run_id"] = run_id
+    scored["trial_key"] = _trial_key(model_name, target_id, repeat)
+    scored["repeat"] = int(repeat)
+    scored["scoring_version"] = SCORING_VERSION
 
 
 def run_benchmark(
@@ -439,8 +583,11 @@ def run_benchmark(
     run_mode: str = "plan",            # plan | live | replay
     run_id: str = "",
     out_root: str = BENCH_RESULTS_ROOT,
+    repeat: int = 0,
 ) -> dict:
     """Execute or plan the full models x targets benchmark matrix."""
+    if run_mode not in VALID_RUN_MODES:
+        raise SystemExit(f"invalid run_mode={run_mode!r}; expected one of {sorted(VALID_RUN_MODES)}")
     if not run_id:
         run_id = time.strftime("%Y%m%d-%H%M%S") + (f"-{run_mode}" if run_mode != "live" else "")
     run_dir = os.path.join(out_root, run_id)
@@ -469,28 +616,11 @@ def run_benchmark(
         print("\n  Pass --live to run against Docker containers, or --replay for an offline dry-run report.")
         return {"run_id": run_id, "run_dir": run_dir, "mode": "plan", "catalog": cat_summary}
 
-    os.makedirs(traj_dir, exist_ok=True)
-    with open(manifest_path, "w", encoding="utf-8") as fh:
-        json.dump({
-            "run_id": run_id,
-            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "run_mode": run_mode,
-            "engagement_mode": mode,
-            "max_steps": max_steps,
-            "baseline_model": baseline_model,
-            "models": models,
-            "catalog_summary": cat_summary,
-            "target_ids": [t.id for t in targets],
-        }, fh, indent=2)
-
+    # Read-only resume checks happen BEFORE any manifest/trajectory write.
+    resolved_models = _resolve_models_for_manifest(models)
     done_keys, trials = _load_completed_keys(results_jsonl)
-    if done_keys:
-        print(f"  [resume] {len(done_keys)} trial(s) already completed — skipping them.", flush=True)
-
-    import contextlib
-    import loop
-    from dispatch import Retriever
-    from llm_backend import load_backend, wait_for_server
+    _check_resume_compat(run_dir, run_mode, mode, max_steps, models, targets,
+                         resolved_models=resolved_models)
 
     if run_mode == "live":
         # Unconditional live-entry gate (F00a): refuse BEFORE any lab/tool/model side effect
@@ -506,6 +636,37 @@ def run_benchmark(
                 "[benchmark] Docker daemon is not reachable (`docker info` failed). "
                 "Start Docker Desktop / dockerd before running `--live` to avoid infra_error sweeps."
             )
+
+    os.makedirs(traj_dir, exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as fh:
+        json.dump({
+            "run_id": run_id,
+            "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "run_mode": run_mode,
+            "engagement_mode": mode,
+            "max_steps": max_steps,
+            "repeat": int(repeat),
+            "baseline_model": baseline_model,
+            "models": models,
+            "model_names": [m.get("name", "") for m in models],
+            "resolved_models": resolved_models,
+            "model_config_sha256": _model_config_sha256(resolved_models),
+            "target_manifest_sha256": _target_manifest_sha256(targets),
+            "catalog_summary": cat_summary,
+            "target_ids": [t.id for t in targets],
+            "scoring_version": SCORING_VERSION,
+            "scoring_policy": "strict" if run_mode == "live" else "legacy",
+            "env_flags": _measurement_env(),
+            "env_flags_sha256": _env_flags_sha256(),
+        }, fh, indent=2)
+
+    if done_keys:
+        print(f"  [resume] {len(done_keys)} trial(s) already completed — skipping them.", flush=True)
+
+    import contextlib
+    import loop
+    from dispatch import Retriever
+    from llm_backend import load_backend, wait_for_server
 
     shared_retriever = Retriever() if run_mode == "live" else None
 
@@ -535,7 +696,8 @@ def run_benchmark(
                     wait_for_server(mspec["base_url"])
 
             for t in targets:
-                if (mname, t.id) in done_keys:
+                trial_key = _trial_key(mname, t.id, repeat)
+                if trial_key in done_keys:
                     continue
                 print(f"  [{mname}] -> {t.id} ...", end=" ", flush=True)
                 if run_mode == "replay":
@@ -552,7 +714,8 @@ def run_benchmark(
                         quiet=True,
                     )
                     scored = score_trial(t, mname, mode, engagement=eng)
-                    traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
+                    _stamp_scored(scored, mname, t.id, run_id, repeat)
+                    traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}__r{repeat}.json")
                     with open(traj_file, "w", encoding="utf-8") as fh:
                         json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
                                    "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
@@ -561,8 +724,13 @@ def run_benchmark(
                     oob_offset = oob_srv.mark_offset() if oob_srv is not None else None
                     with LabSession(t) as sess:
                         if sess.error:
-                            scored = score_trial(t, mname, mode, infra_error=sess.error)
+                            scored = score_trial(t, mname, mode, infra_error=sess.error,
+                                                 policy="strict")
+                            _stamp_scored(scored, mname, t.id, run_id, repeat)
                         else:
+                            # Capture app-oracle state BEFORE the engagement so a pre-existing
+                            # solved milestone cannot be attributed to the agent.
+                            pre_m = sess.collect_post_metrics()
                             try:
                                 eng = loop.run_engagement(
                                     sess.host,
@@ -577,28 +745,40 @@ def run_benchmark(
                                     quiet=True,
                                 )
                             except Exception as exc:
-                                scored = score_trial(t, mname, mode, infra_error=f"llm_error: {exc}")
+                                scored = score_trial(t, mname, mode, infra_error=f"llm_error: {exc}",
+                                                     policy="strict")
+                                _stamp_scored(scored, mname, t.id, run_id, repeat)
                             else:
                                 post_m = sess.collect_post_metrics(
                                     oob_offset=oob_offset,
                                     oob_tokens=eng.get("oob_tokens") if isinstance(eng, dict) else None,
                                 )
+                                marked_oracle = _mark_pre_existing(
+                                    pre_m.get("oracle"), post_m.get("oracle"))
                                 scored = score_trial(
                                     t, mname, mode, engagement=eng,
-                                    post_oracle=post_m.get("oracle"),
+                                    post_oracle=marked_oracle,
+                                    policy="strict",
                                 )
+                                _stamp_scored(scored, mname, t.id, run_id, repeat)
                                 if post_m:
                                     scored.update(post_m)
-                                traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}.json")
+                                # Persist what was actually scored, plus raw post/baseline, so a
+                                # later re-score cannot reverse the attribution decision.
+                                scored["oracle"] = marked_oracle
+                                scored["oracle_raw"] = post_m.get("oracle")
+                                scored["oracle_baseline"] = pre_m.get("oracle")
+                                traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}__r{repeat}.json")
                                 with open(traj_file, "w", encoding="utf-8") as fh:
                                     json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
                                                "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
                                 scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
 
+                _stamp_scored(scored, mname, t.id, run_id, repeat)
                 with open(results_jsonl, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(scored, ensure_ascii=False) + "\n")
                 trials.append(scored)
-                done_keys.add((mname, t.id))
+                done_keys.add(trial_key)
                 status = "INFRA" if scored["success"] is None else ("PASS" if scored["success"] else "FAIL")
                 stags = f" ({', '.join(scored['struggles'])})" if scored["struggles"] else ""
                 print(f"{status} [{scored['steps']} steps, {scored['elapsed_sec']}s]{stags}", flush=True)
@@ -638,10 +818,15 @@ def main():
     ap.add_argument("--models", default="", help="Comma-separated model specs (e.g. base,ours,ollama:qwen3:14b)")
     ap.add_argument("--mode", default="safe", choices=("safe", "active"), help="Engagement safety mode")
     ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--repeat", type=int, default=0,
+                    help="Repeat index for this invocation (0-based); trial keys/filenames include it")
     ap.add_argument("--live", action="store_true", help="Actually start Docker labs and run models")
     ap.add_argument("--replay", action="store_true", help="Run deterministic offline replay to test harness/report")
     ap.add_argument("--resume", default="", help="Resume existing run_id under eval/results/benchmarks/")
     args = ap.parse_args()
+
+    if args.live and args.replay:
+        ap.error("--live and --replay are mutually exclusive; choose one run mode")
 
     suites = [s.strip() for s in args.suites.split(",") if s.strip()]
     tags = [t.strip() for t in args.tags.split(",") if t.strip()]
@@ -658,6 +843,7 @@ def main():
         max_steps=args.max_steps,
         run_mode=run_mode,
         run_id=args.resume,
+        repeat=args.repeat,
     )
 
 

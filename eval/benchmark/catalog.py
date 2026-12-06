@@ -70,6 +70,7 @@ class TargetSpec:
     env: dict = field(default_factory=dict)
     tags: list[str] = field(default_factory=list)
     startup_timeout: int = 90
+    oracle_expected: list[str] = field(default_factory=list)  # app-oracle milestone substrings
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -170,6 +171,7 @@ def load_manifest_suites(manifest_path: str = DEFAULT_SUITES_JSON) -> list[Targe
             runner_kind=row.get("runner_kind", "docker_image"),
             vuln_classes=list(row.get("vuln_classes") or []),
             expected_cves=list(row.get("expected_cves") or []),
+            oracle_expected=list(row.get("oracle_expected") or []),
             is_benign=bool(row.get("is_benign", False)),
             compose_dir=row.get("compose_dir", ""),
             image=row.get("image", ""),

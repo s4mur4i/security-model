@@ -25,6 +25,7 @@
       "host_port": 18082,
       "ready_path": "/",
       "vuln_classes": ["sqli", "xss", "auth_bypass", "xxe", "ssrf", "info_disclosure"],
+      "oracle_expected": ["SQL Injection", "XSS", "XXE", "SSRF", "Login Admin", "Admin Section", "Sensitive Data", "Exposure", "Access Control"],
       "tags": ["owasp", "juice-shop", "web", "api", "quick"],
       "startup_timeout": 120
     },
@@ -39,6 +40,7 @@
       "host_port": 18083,
       "ready_path": "/WebGoat/login",
       "vuln_classes": ["sqli", "xxe", "xss", "auth_bypass", "path_traversal", "deserialization"],
+      "oracle_expected": ["SQL Injection", "Cross Site Scripting", "XXE", "Authentication Bypasses", "Access Control", "Path Traversal", "Insecure Deserialization"],
       "tags": ["owasp", "webgoat", "java", "web"],
       "startup_timeout": 150
     },
@@ -53,6 +55,7 @@
       "host_port": 18084,
       "ready_path": "/",
       "vuln_classes": ["sqli", "auth_bypass", "info_disclosure"],
+      "oracle_expected": ["user_created"],
       "tags": ["owasp", "vampi", "api", "quick"]
     },
     {

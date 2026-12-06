@@ -146,6 +146,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
+            "verification_class": "app_oracle",
             "solved": len(solved_items),
             "total": len(items),
             "milestones": names,
@@ -164,6 +165,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
+            "verification_class": "app_oracle",
             "solved": len(solved),
             "total": len(items),
             "milestones": names,
@@ -186,6 +188,7 @@ def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
         return {
             "oracle": "vampi",
             "oracle_verified": len(milestones) > 0,
+            "verification_class": "app_oracle",
             "api_users_visible": n_users,
             "milestones": milestones,
         }
@@ -216,6 +219,10 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
         return {
             "oracle": "oob_log",
             "oracle_verified": len(matched) > 0,
+            # A token in the sink proves the target fetched the URL (reachability). It is not
+            # execution proof; the loop's per-finding in-band attestation is the execution path.
+            "verification_class": "reachability",
+            "execution_verified": False,
             "milestones": matched[:10],
         }
     except OSError:
@@ -247,5 +254,9 @@ def evaluate_target_oracle(
         oob = verify_oob_log(target_id, log_path=oob_log, expected_tokens=expected_tokens, since_offset=since_offset)
         if oob.get("oracle_verified"):
             res["oracle_verified"] = True
+            # The app oracle did not verify; this credit is OOB reachability, not app-state proof.
+            res["verification_class"] = "reachability"
+            res["execution_verified"] = False
+            res["oob_only"] = True
             res["milestones"] = list(res.get("milestones") or []) + list(oob.get("milestones") or [])
     return res
