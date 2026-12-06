@@ -190,11 +190,13 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
     """Run a `docker run` command with a unique name, cleaning up the container afterward.
 
     MUTATING operations (`mutate=True`) manage a PERSISTENT completion fence with WRITE-AHEAD
-    intent recording: the fence is written BEFORE dispatch (fail closed if it cannot be recorded),
-    updated with the dispatcher PID, and cleared only when the worker is provably finished. If the
-    worker cannot be confirmed stopped, the fence REMAINS so later mutations and the live gate stay
-    closed until `_reconcile_fence` stops the orphaned dispatcher + worker — even if this process
-    dies. Read-only operations (`mutate=False`, e.g. `iptables-save`) never touch the fence, so a
+    intent recording: the fence (container name) is written BEFORE dispatch (fail closed if it
+    cannot be recorded), the worker runs under an epoch guard, and the fence is cleared only when
+    the worker is provably finished (normal exit) or its epoch has been revoked and it is provably
+    gone (timeout). If the worker cannot be confirmed stopped, the fence REMAINS so later mutations
+    and the live gate stay closed until `_reconcile_fence` bumps the epoch and removes the worker —
+    even if this process dies. Read-only operations (`mutate=False`, e.g. `iptables-save`) never
+    touch the fence, so a
     concurrent verify() cannot clear a mutation's fence. Never raises."""
     import time
     name = f"secbench-{os.getpid()}-{time.time_ns()}"
