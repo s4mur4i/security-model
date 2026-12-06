@@ -41,6 +41,7 @@ FENCE_PATH = os.path.join(tempfile.gettempdir(), "secbench-failclosed.fence")
 FENCE_DIR = os.path.join(tempfile.gettempdir(), "secbench-failclosed-fence")
 EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
 EPOCH_INIT_PATH = os.path.join(FENCE_DIR, "initialized")
+ISSUED_PATH = os.path.join(FENCE_DIR, "last-issued")
 # The worker checks this token BEFORE mutating; if the epoch no longer matches, it exits without
 # touching the firewall. Reconciliation bumps the epoch, so a not-yet-materialized dispatch (a
 # pending `docker run` that creates its container AFTER the owner died) aborts instead of mutating.
@@ -147,6 +148,45 @@ def _epoch_store_ready() -> bool:
     except OSError:
         return False
     return _epoch_read() is not None
+
+
+def _issued_write(token: int) -> bool:
+    """Record the highest issued token (a monotonic high-water mark, never cleared) ATOMICALLY. This
+    is durable evidence that a dispatch was issued, so a missing fence cannot be inferred as 'no
+    dispatch'."""
+    os.makedirs(FENCE_DIR, exist_ok=True)
+    tmp = ISSUED_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(str(token))
+        os.replace(tmp, ISSUED_PATH)
+        return True
+    except OSError:
+        _remove_path(tmp)
+        return False
+
+
+def _issued_read():
+    """Return the highest issued token (int), or None if absent/unreadable/invalid/negative. An
+    absent `last-issued` is UNKNOWN, not 'never issued' (a lost record is not inferred safe)."""
+    try:
+        with open(ISSUED_PATH, encoding="utf-8") as f:
+            v = int(f.read().strip())
+        return v if v >= 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _no_outstanding_dispatch() -> bool:
+    """True only if every issued token has been CONFIRMED completed: `epoch > last-issued`. A
+    missing/unreadable `last-issued` is NOT 'no dispatch' (fail closed)."""
+    issued = _issued_read()
+    if issued is None:
+        return False  # unknown -> do not infer safety
+    cur = _epoch_read()
+    if cur is None:
+        return False
+    return cur > issued
 
 
 def _fence_set():
@@ -337,6 +377,10 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
             return _result(127, None, "cannot determine fence epoch (write-ahead failed)")
         if not _fence_write(name, issued):
             return _result(127, None, "cannot record mutation fence (write-ahead failed)")
+        # Record the issued high-water mark (durable, never cleared) so a later fence loss cannot be
+        # mistaken for 'no dispatch'. Best effort: if it fails, the fence is still present and keeps
+        # the gate closed; the epoch-store consistency check also fails closed on an absent mark.
+        _issued_write(issued)
     try:
         proc = subprocess.Popen(
             full,
@@ -367,11 +411,13 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         return _result(rc, out, err)
     if mutate:
         if rc == 0:
-            # Confirmed completion: the worker exited successfully. Clean up and clear the fence;
-            # if the container is not provably gone or the fence cannot be cleared, do NOT report
-            # success (install() must fail even though the gate stays closed).
+            # Confirmed completion: the worker exited successfully. Clean up, advance the epoch past
+            # the issued token (so `epoch > last-issued` = no outstanding dispatch), then clear the
+            # fence. If any step is not provable, do NOT report success.
             _container_cleanup(name)
-            if not (_container_gone(name) and _fence_clear()):
+            if _container_gone(name) and _epoch_bump() and _fence_clear():
+                pass  # success
+            else:
                 rc = 1  # completion unconfirmed -> report failure
         else:
             # A nonzero client exit is not a definitive completion (a Docker CLI error leaves the
@@ -929,11 +975,14 @@ def live_gate_open() -> bool:
     mutation is running), the gate is CLOSED. No env flag or fallback bypasses this."""
     try:
         with _Lock():
-            # Only CONFIRMED absence of a fence AND a consistent epoch store may admit a run; a
-            # fence lookup error or an inconsistent/lost epoch keeps the gate closed.
+            # Only CONFIRMED absence of a fence, a consistent epoch store, AND no outstanding
+            # dispatch (epoch > last-issued) may admit a run. A missing fence is NOT inferred as
+            # "no dispatch" — the epoch must have advanced past the last issued token.
             if _fence_set() is not False:
                 return False
             if not _epoch_store_ready():
+                return False
+            if not _no_outstanding_dispatch():
                 return False
             return fail_closed_ready() and verify()
     except RuntimeError:
