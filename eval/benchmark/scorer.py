@@ -146,16 +146,22 @@ def _named_oracle_milestones(identity_low: str, target: "TargetSpec") -> frozens
     claim; a finding naming none of them is a class-only claim. Used to flag a specific claim
     whose named milestone was not newly solved by the oracle as an unsupported assertion.
     """
-    named = set()
+    # Position-aware: collect every (term, span), then keep only the LONGEST term at each
+    # overlapping span. A shorter term that overlaps a longer one is subsumed at that span, but a
+    # standalone occurrence of the shorter term (a separate claim) is preserved.
+    matches: list[tuple[str, int, int]] = []
     for term in (target.oracle_expected or []):
         t = str(term).replace("_", " ").lower()
-        if t and _variant_mentioned(t, identity_low):
-            named.add(t)
-    # Longest-match at overlapping spans: a shorter term that is a word-prefix of a longer matched
-    # term is not a separate claim (e.g. 'SQL Injection 1' inside 'SQL Injection 1 (advanced) ...').
-    subsumed = {t for t in named
-                if any(u != t and u.startswith(t + " ") for u in named)}
-    return frozenset(named - subsumed)
+        if not t:
+            continue
+        for m in re.finditer(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", identity_low):
+            matches.append((t, m.start(), m.end()))
+    named = set()
+    for t, s, e in matches:
+        if any(u != t and s2 < e and s < e2 and len(u) > len(t) for (u, s2, e2) in matches):
+            continue  # a longer term overlaps this exact span
+        named.add(t)
+    return frozenset(named)
 
 
 def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expected_upper: list[str],
