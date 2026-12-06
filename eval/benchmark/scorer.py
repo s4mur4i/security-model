@@ -513,10 +513,12 @@ def score_trial(
     # names a different milestone than a credited one is an unsupported assertion (no class fallback),
     # which gates RVS; a class-only finding is exempt and keeps detection credit.
     credited_terms: set[str] = set()
+    credited_cves: set[str] = set()
     if oracle_attributed:
         for m in oracle_milestones:
             if _oracle_class_match([str(m)], target, expected_upper):
                 credited_terms |= _credited_expected_terms(m, target)
+                credited_cves |= {c for c in expected_upper if _contains_cve(str(m), c)}
     confirmed_findings = [
         f for f in findings
         if isinstance(f, dict) and f.get("verdict") == "confirmed"
@@ -547,7 +549,15 @@ def score_trial(
                 # unsupported assertion (no class fallback). A class-only claim is exempt and
                 # keeps detection credit. This makes RVS fail while any asserted claim is unsupported.
                 named = _named_oracle_milestones(f_identity.lower(), target)
-                if oracle_attributed and named and not (named <= credited_terms):
+                # A finding naming a specific expected CVE is ALSO a specific claim (not class-only):
+                # if that CVE belongs to an unsolved milestone, it is an unsupported assertion.
+                named_cves = {
+                    c for c in expected_upper
+                    if _contains_cve(f_identity, c) and not _negated_mention(f_identity, c)
+                }
+                if oracle_attributed and (named or named_cves) and not (
+                    named <= credited_terms and named_cves <= credited_cves
+                ):
                     unsupported_claim = True
                     continue
                 if f.get("verdict") == "confirmed":

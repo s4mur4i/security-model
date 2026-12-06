@@ -974,6 +974,26 @@ def test_oracle_full_label_matches_expected_short_term():
     assert row["vts"] is True
 
 
+def test_oracle_unsolved_cve_claim_is_unsupported():
+    """A finding naming an UNSOLVED milestone's expected CVE is a specific unsupported assertion,
+    not a class-only claim (v7 #2): the solved milestone's CVE must not rescue the unsolved one."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"],
+                expected_cves=["CVE-2024-12345", "CVE-2024-67890"],
+                oracle_expected=["SQL Injection (login) CVE-2024-12345",
+                                 "SQL Injection (blind) CVE-2024-67890"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["SQL Injection (login) CVE-2024-12345"]}
+    eng = _tool_eng(tool_content="juice shop /login CVE-2024-12345 completed",
+                    findings=[
+                        {"title": "CVE-2024-12345", "evidence": "completed at /login", "remediation": "fix"},
+                        {"title": "CVE-2024-67890", "evidence": "completed at /search", "remediation": "fix"},
+                    ])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["unsupported_assertion"] is True
+    assert row["rvs"] is False
+
+
 def test_oracle_cve_branch_no_uncredited_sibling_credit():
     """A CVE-naming milestone must not bypass the specific-milestone check: a finding naming both a
     credited CVE milestone and an uncredited specific milestone gets no oracle support, and a
