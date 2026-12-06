@@ -3,13 +3,103 @@
 data/processed/trajectories/benchmark_*/ to run manifests and to exact rows (by
 canonical message hash) of data/processed/{mlx,mlx_rft}/{train,valid}.jsonl.
 
-Writes ONLY the --out JSON (default: inventory.json next to this script).
-Never opens any repo file for writing.
+Evidence immutability (inventory v3 generator):
+  * The existing inventory.json and checkpoint-labels.proposed.json in the proposal root are
+    PRESERVED READ-ONLY evidence (digests in DIGESTS.md). This script never writes them.
+  * It writes ONLY into a FRESH versioned evidence directory (--out-dir, default evidence-v2/
+    next to this script). The directory must be inside this folder and must NOT already
+    exist; it is reserved with an exclusive os.mkdir, and both files are created with 'x'.
+  * Never opens any repo file for writing.
 """
 import argparse, collections, glob, hashlib, json, os, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.abspath(os.path.join(HERE, "..", "..", "..", ".."))
+
+# Proposed label fields (kept separate so an UNCLEAR row or an unverified descendant can never
+# silently read as "cleared"): label, rights_status, escalation_reason, lineage_confidence.
+HERMES4 = {
+    "label": "trained on restricted/unclear-rights teacher data (all 65 teacher rows UNCLEAR or conditionally RESTRICTED)",
+    "rights_status": {
+        "summary": "all 65 rows: UNCLEAR or conditionally RESTRICTED; none cleared",
+        "hosted_or_llama_question_rows_30": {
+            "openrouter-openai_gpt-4.1-mini": {"rows": 10, "a_research": "UNCLEAR", "b_distributed": "UNCLEAR, potential restriction"},
+            "openrouter-qwen_qwen3-coder": {"rows": 15, "a_research": "UNCLEAR", "b_distributed": "UNCLEAR"},
+            "ollama-pentest-v7": {"rows": 5, "a_research": "UNCLEAR (AUP not reviewed)",
+                                  "b_distributed": "RESTRICTED-conditional (Llama 3.1 §1.b.i output-training trigger flagged for legal review)"}},
+        "local_qwen_rows_35": {
+            "ollama-qwen3_14b": {"rows": 25, "a_research": "UNCLEAR", "b_distributed": "UNCLEAR"},
+            "ollama-qwen2.5-coder_14b": {"rows": 10, "a_research": "UNCLEAR", "b_distributed": "UNCLEAR"},
+            "finding": "no output-use restriction identified in the reviewed weight license (Apache-2.0); "
+                       "not an affirmative grant for outputs; run-time weight identity unverified"}},
+    "escalation_reason": "hosted-contract questions (OpenAI terms via OpenRouter unresolved; qwen3-coder serving "
+                         "provider not logged) and the Llama 3.1 output-training clause; do not distribute "
+                         "before legal sign-off",
+}
+PRE_HOSTED = {
+    "label": "no evidence of exposure to the identified hosted-API runs; local-teacher exposure unknown",
+    "rights_status": "UNRESOLVED (training inputs not preserved; not cleared)",
+    "escalation_reason": "historical mlx build not preserved, so local-teacher exposure is unknown; the 8B line is a "
+                         "Llama 3.1 derivative (derivative terms are a separate review item)",
+    "lineage_confidence": "checkpoint mtime precedes the identified hosted runs; training inputs unknown",
+}
+DPO = {
+    "label": "teacher exposure unknown (DPO inputs not recorded)",
+    "rights_status": "UNRESOLVED (not cleared)",
+    "escalation_reason": "DPO pair inputs and their teachers are unknown; the recorded mtimes predate the "
+                         "identified hosted runs; Llama 3.1 derivative (separate review item)",
+    "lineage_confidence": "mtime only; actual pair inputs and teachers unknown",
+}
+V11 = {
+    "label": "0 matching benchmark-win hashes in the inspected mlx snapshot",
+    "rights_status": "UNRESOLVED for distribution (Llama 3.1 derivative terms; template-content provenance unverified); not cleared",
+    "escalation_reason": "Llama 3.1 derivative-distribution terms are a separate review item",
+    "lineage_confidence": "training split per docs + mtime ordering; not cryptographically bound to the adapter",
+}
+TAG_UNVERIFIED = {
+    "label": "parentage/exposure unverified",
+    "rights_status": "UNRESOLVED (not cleared)",
+    "escalation_reason": "tag digest identifies an artifact, not its training parent; mapping to a checkpoint is per docs only",
+    "lineage_confidence": "unverified",
+}
+
+
+def build_labels(checkpoints):
+    """checkpoints: {dir: {"adapter_model_sha256", "mtime_utc"}} -> proposed sidecar (never applied)."""
+    def entry(c, v, tmpl, lineage=None):
+        e = {"adapter_model_sha256": v["adapter_model_sha256"], "mtime_utc": v["mtime_utc"]}
+        e.update(json.loads(json.dumps(tmpl)))
+        if lineage:
+            e["lineage_confidence"] = lineage
+        return e
+    rules = {
+        "hermes4-14b-v1": (HERMES4, "training split per docs (mlx_rft) + mtime ordering; adapter digest recorded; "
+                                    "training input not cryptographically bound"),
+        "merged-hermes4-14b-v1": (HERMES4, "descendant of hermes4-14b-v1 per docs only; parentage not digest-verified"),
+        "pentest-lora-v5-dpo": (DPO, None), "pentest-lora-v6-dpo": (DPO, None),
+        "pentest-lora-v11": (V11, None),
+        "merged-v11": (V11, "descendant of pentest-lora-v11 per docs only; parentage not digest-verified"),
+    }
+    labels = {}
+    for c, v in checkpoints.items():
+        tmpl, lineage = rules.get(c, (PRE_HOSTED, None))
+        if c.startswith("merged-") and c not in rules:
+            lineage = "merge of the same-numbered adapter per docs only; parentage not digest-verified; " \
+                      "that adapter's mtime precedes the identified hosted runs"
+        labels[c] = entry(c, v, tmpl, lineage)
+    tags = {
+        "pentest-hermes4-14b@f0fed0ea332a": dict(json.loads(json.dumps(HERMES4)),
+                                                  lineage_confidence="tag mapping to hermes4-14b-v1 per docs only; not digest-verified"),
+        "pentest-v11@3f1fa5775133": dict(V11, lineage_confidence="tag mapping to pentest-lora-v11 per docs only; not digest-verified"),
+    }
+    for t, ck in (("pentest-v6@7b3063ea99a6", "pentest-lora-v6"), ("pentest-v7@66e9dea66c1a", "pentest-lora-v7"),
+                  ("pentest-v8@882a5cc9c572", "pentest-lora-v8")):
+        tags[t] = dict(TAG_UNVERIFIED, checkpoint_comparison=(
+            f"separate, conditional: IF this tag derives from {ck} (per docs only), that checkpoint's mtime precedes "
+            "the identified hosted-API runs; this does not establish the tag's parentage or exposure"))
+    return {"_note": "PROPOSED labels only, never applied; key = checkpoint dir; apply by adapter_model_sha256 / "
+                     "verified parentage, not by mutable tag. A missing entry does NOT mean cleared.",
+            "labels": labels, "ollama_tags": tags}
 
 
 def sha256_file(p):
@@ -35,11 +125,15 @@ def rel(p):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=os.path.join(HERE, "inventory.json"))
+    ap.add_argument("--out-dir", default=os.path.join(HERE, "evidence-v2"),
+                    help="fresh versioned evidence dir inside this folder; must NOT already exist")
     a = ap.parse_args()
-    out_abs = os.path.abspath(a.out)
-    if not out_abs.startswith(HERE + os.sep):
-        sys.exit("refusing: --out must be inside " + HERE)
+    out_dir = os.path.abspath(a.out_dir)
+    if os.path.dirname(out_dir) != HERE:
+        sys.exit("refusing: --out-dir must be a direct child of " + HERE)
+    if os.path.lexists(out_dir):
+        sys.exit("refusing: " + out_dir + " already exists; evidence versions are immutable")
+    out_abs = os.path.join(out_dir, "inventory.json")
 
     splits, all_contents, pair_records = {}, [], []
     for ds in ("mlx", "mlx_rft"):
@@ -172,7 +266,7 @@ def main():
         per_teacher_rows[w["teacher_model"]] += rft_train.get(w["msg_sha256"], 0)
 
     inv = {
-        "inventory_version": "v2",
+        "inventory_version": "v3",
         "generated_by": rel(os.path.abspath(__file__)),
         "generator_sha256": sha256_file(os.path.abspath(__file__)),
         "observed_ollama_tags_2026-12-06": {
@@ -209,31 +303,13 @@ def main():
         "artifacts": artifacts,
         "teacher_wins": wins,
     }
-    # Proposed labels sidecar, keyed by adapter digest. It is NOT applied to any checkpoint or model card.
-    L_HERMES4 = ("trained on restricted/unclear-rights teacher data: 65 teacher rows, of which 30 are flagged "
-                 "(gpt-4.1-mini 10 UNCLEAR/potential restriction; qwen3-coder via an unknown OpenRouter "
-                 "provider 15 UNCLEAR; pentest-v7 Llama-3.1-derived output 5, conditional naming duty if "
-                 "distributed). The other 35 rows are from local Apache-2.0 Qwen models (provisional).")
-    rules = {"hermes4-14b-v1": L_HERMES4,
-             "merged-hermes4-14b-v1": L_HERMES4 + " [descendant per docs; parentage not digest-verified]",
-             "pentest-lora-v5-dpo": "teacher exposure unknown (DPO inputs not recorded)",
-             "pentest-lora-v6-dpo": "teacher exposure unknown (DPO inputs not recorded)",
-             "pentest-lora-v11": "0 known teacher-win rows in the inspected mlx snapshot (lineage per docs + mtime)",
-             "merged-v11": "0 known teacher-win rows in the inspected mlx snapshot [descendant per docs]"}
-    default = ("no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); "
-               "local-teacher exposure unknown")
-    labels = {"_note": "PROPOSED labels only; key = checkpoint dir; apply by adapter_model_sha256 / verified parentage",
-              "labels": {c: {"adapter_model_sha256": v["adapter_model_sha256"], "mtime_utc": v["mtime_utc"],
-                             "label": rules.get(c, default)} for c, v in checkpoints.items()},
-              "ollama_tags": {"pentest-hermes4-14b@f0fed0ea332a": L_HERMES4 + " [tag mapping per docs]",
-                              "pentest-v11@3f1fa5775133": rules["pentest-lora-v11"] + " [tag mapping per docs]"}}
-    with open(os.path.join(HERE, "checkpoint-labels.proposed.json"), "w", encoding="utf-8") as fh:
+    # Proposed labels sidecar, keyed by checkpoint dir + adapter digest. NOT applied to any checkpoint or card.
+    labels = build_labels(checkpoints)
+    os.mkdir(out_dir)  # exclusive reservation of this evidence version (fails if it exists)
+    with open(os.path.join(out_dir, "checkpoint-labels.proposed.json"), "x", encoding="utf-8") as fh:
         json.dump(labels, fh, indent=1)
-
-    tmp = out_abs + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(out_abs, "x", encoding="utf-8") as fh:
         json.dump(inv, fh, indent=1, ensure_ascii=False)
-    os.replace(tmp, out_abs)
     s = inv["mlx_rft_train_minus_mlx_train"]
     print("splits", {k: v["rows"] for k, v in inv["splits"].items()})
     print("extra", s, "missing_from_rft", inv["mlx_train_rows_missing_from_mlx_rft_train"])
