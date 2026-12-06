@@ -322,24 +322,29 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
     if cur is None or cur < issued:
         _err("epoch regressed below the issued generation; refusing recovery")
         return False
-    if not _epoch_bump(cur):
-        return False  # could not revoke the epoch -> leave the fence set (fail closed)
-    # PROVE the issued generation was actually and PERMANENTLY revoked (new > issued).
-    new = _epoch_read()
-    if new is None or new <= issued:
-        return False
+    # Prove the worker is GONE before advancing the epoch: a worker that already passed its guard
+    # must be removed before the epoch can claim "completed" (otherwise epoch > last-issued would
+    # prove revocation, not completion). If we die between the two, the worker is gone and only the
+    # (over-conservative) epoch bump is left for a later retry.
     _container_cleanup(name)
     import time
     deadline = time.time() + 5.0
     while True:
         st = _container_state(name)
         if st == "gone":
-            return _fence_clear()
+            break
         if st == "present":
             _container_cleanup(name)
         if time.time() >= deadline:
             return False  # still not provably gone -> fence remains (fail closed)
         time.sleep(0.2)
+    # Worker proven gone -> now advance the epoch past the issued token (marks completion).
+    if not _epoch_bump(cur):
+        return False  # could not revoke the epoch -> leave the fence set (fail closed)
+    new = _epoch_read()
+    if new is None or new <= issued:
+        return False
+    return _fence_clear()
 
 
 def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: bool = False,
@@ -378,9 +383,11 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         if not _fence_write(name, issued):
             return _result(127, None, "cannot record mutation fence (write-ahead failed)")
         # Record the issued high-water mark (durable, never cleared) so a later fence loss cannot be
-        # mistaken for 'no dispatch'. Best effort: if it fails, the fence is still present and keeps
-        # the gate closed; the epoch-store consistency check also fails closed on an absent mark.
-        _issued_write(issued)
+        # mistaken for 'no dispatch'. REQUIRED: if it cannot be recorded, roll the fence back and
+        # fail closed (no dispatch).
+        if not _issued_write(issued):
+            _fence_clear()
+            return _result(127, None, "cannot record issued high-water mark (write-ahead failed)")
     try:
         proc = subprocess.Popen(
             full,

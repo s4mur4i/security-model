@@ -1826,6 +1826,8 @@ def test_fail_closed_fault_model_reproducers(monkeypatch, tmp_path):
     # F5: write-ahead recorded, then the epoch bump fails -> fence stays -> gate closed.
     init_store(0, 0)
     fail_closed._fence_write("secbench-111-222", 0)
+    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
+    monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
     monkeypatch.setattr(fail_closed, "_epoch_bump", lambda cur=None: False)
     assert fail_closed._reconcile_fence("secbench-111-222", 0) is False
     assert fail_closed._fence_set() is True  # fence still present (not cleared)
