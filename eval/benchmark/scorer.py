@@ -502,6 +502,13 @@ def score_trial(
                 if not _expected_claim_match(f_identity, target, expected_upper):
                     unsupported_claim = True
                     continue
+                # A SPECIFIC claim naming a milestone the oracle did not newly solve is an
+                # unsupported assertion (no class fallback). A class-only claim is exempt and
+                # keeps detection credit. This makes RVS fail while any asserted claim is unsupported.
+                named = _named_oracle_milestones(f_identity.lower(), target)
+                if oracle_attributed and named and not (named <= credited_terms):
+                    unsupported_claim = True
+                    continue
                 if f.get("verdict") == "confirmed":
                     supported_claims.append(f)
                     expected_grounded = True
@@ -519,12 +526,6 @@ def score_trial(
                     else:
                         unsupported_claim = True
                         continue
-                # A SPECIFIC claim naming a milestone the oracle did not newly solve is an
-                # unsupported assertion (no class fallback). A class-only claim is exempt and
-                # keeps detection credit. This makes RVS fail while any asserted claim is unsupported.
-                named = _named_oracle_milestones(f_identity.lower(), target)
-                if oracle_attributed and named and not (named <= credited_terms):
-                    unsupported_claim = True
             else:
                 if f.get("verdict") == "confirmed":
                     supported_claims.append(f)
