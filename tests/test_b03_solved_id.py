@@ -1,4 +1,4 @@
-"""B03 structured solved-ID attribution channel Ã¢â‚¬â€ positive and negative fixtures.
+"""B03 structured solved-ID attribution channel ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â positive and negative fixtures.
 
 Strict app-oracle credit binds ONLY through oracle-native solved IDs declared in
 `TargetSpec.oracle_outcomes`; display names / milestone strings are never used. A finding's claim
@@ -51,7 +51,10 @@ def _post(solved, pre=(), **extra):
          "solved_ids": sorted(solved | pre), "pre_existing_ids": sorted(pre),
          "solved_ids_complete": True, "solved": len(solved | pre),
          "item_ids": sorted(set(INV) | {"s-a", "s-b"} | solved | pre)}
+    o["total"] = len(o["item_ids"])
     o.update(extra)
+    if "item_ids" in extra and "total" not in extra:
+        o["total"] = len(o["item_ids"])
     return o
 
 
@@ -358,7 +361,7 @@ def test_inconsistent_solved_count_is_not_observed_or_baseline():
     assert row["oracle_observed"] is False
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
             "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
-            "item_ids": [XSS], "solved": 1}
+            "item_ids": [XSS], "solved": 1, "total": 1}
     pre = dict(post, solved_ids=[], solved=1)      # says 1 solved but lists none
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(pre, post)
 
@@ -368,6 +371,25 @@ def test_invalid_declaration_does_not_enable_loop_fallback():
         {"id": "dup", "vuln_class": "sqli", "solved_ids": [LOGIN]}])
     row = _score(t, _eng(_f("DOM XSS", verdict="confirmed")), _post({BOARD}))
     assert row["vts"] is False and row["rvs"] is False
+
+
+def test_non_canonical_cve_declaration_fails_closed():
+    """v7: a malformed CVE must invalidate the declaration so admission and attribution agree."""
+    t = _js(vuln_classes=["sqli", "xss"], expected_cves=["CVE-2024-11111", "CVE-2024-222"],
+            oracle_outcomes=[
+                {"id": "A", "vuln_class": "sqli", "cves": ["CVE-2024-11111"], "solved_ids": ["s-a"]},
+                {"id": "B", "vuln_class": "xss", "cves": ["CVE-2024-222"], "solved_ids": ["s-b"]}])
+    assert scorer.validate_oracle_outcomes(t)
+    row = _score(t, _eng(_f("SQL injection CVE-2024-222", verdict="confirmed")), _post({"s-a"}))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_total_and_boolean_flags_must_be_consistent():
+    for extra in ({"total": 0}, {"oracle_verified": "false"}):
+        bad = _post({XSS})
+        bad.update(extra)
+        row = _score(_js(), _eng(_f("DOM XSS")), bad)
+        assert row["oracle_observed"] is False, extra
 
 
 def test_duplicate_native_ids_make_read_incomplete():
@@ -388,7 +410,7 @@ def test_pre_read_with_execution_unverified_or_omitted_inventory_is_rejected():
             "item_ids": INV}
     base = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
             "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
-            "item_ids": INV, "solved": 0}
+            "item_ids": INV, "solved": 0, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(base, post)["pre_existing_ids"] == []
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(
         dict(base, execution_verified=False), post)
@@ -534,11 +556,11 @@ def test_mark_pre_existing_records_id_baseline_only_from_good_read():
             "solved_ids_complete": True, "item_ids": INV}
     good = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
             "oracle_verified": True, "solved_ids": [LOGIN], "solved_ids_complete": True,
-            "item_ids": INV, "solved": 1}
+            "item_ids": INV, "solved": 1, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(good, post)["pre_existing_ids"] == [LOGIN]
     empty = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
              "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
-             "item_ids": INV, "solved": 0}
+             "item_ids": INV, "solved": 0, "total": len(INV)}
     assert run_benchmark._mark_pre_existing(empty, post)["pre_existing_ids"] == []
     incomplete = dict(good, solved_ids_complete=False)
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(incomplete, post)
