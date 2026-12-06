@@ -11,7 +11,7 @@ training, cloud, promotion all remain separately gated).
 | Targets | `owasp:juice-shop`, `control:nginx-benign` (2 targets, already in the catalog, no exploit content) |
 | Images | digests pinned IN the driver (`APPROVED_DIGESTS`, same as [`digests.proposed.json`](digests.proposed.json)); preflight refuses unless each is present locally; LabSession starts digest-pinned images with `--pull never` |
 | Cycles | 3 start -> ready -> read -> teardown cycles per target (at most 6 container starts) |
-| Traffic | host -> `127.0.0.1:<published port>` HTTP GET only: readiness URL (no redirects followed) and Juice Shop `GET /api/Challenges` |
+| Traffic | host -> `127.0.0.1:<published port>` HTTP GET only: readiness polling + strict readiness URL and Juice Shop `GET /api/Challenges`; the driver installs a process-wide urllib opener with NO proxy (env or registry) and NO redirect following, so every request goes directly to loopback |
 | Model / agent / scanners | **none** (no LLM, no `run_tool`, no `run_exploit`, no nmap/nuclei/etc.) |
 | Network | apps on the existing `secbench-net` (never created by this run; no `AGENT_BENCH_NETWORK` override); lab start refused unless `fail_closed.live_gate_open()` is True |
 | Duration | estimate 10-15 min wall clock (not an enforced deadline) |

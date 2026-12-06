@@ -343,8 +343,9 @@ Nothing below is approved by this document; this agent grants no approvals.
 
 ## 6. Open questions for the operator
 
-1. Should CVE-product targets (mlflow, ray, roundcube) be included given guaranteed RAG
-   retrieval exposure (their CVE docs are in `cve_corpus.jsonl`)? Proposal: include, but report
+1. Should CVE-product targets (mlflow, ray, roundcube) be included given that their CVE
+   documents are confirmed present in the screened CVE corpus (`cve_corpus.jsonl`; reachability
+   through a particular deployed index is not established)? Proposal: include, but report
    as a separate "retrieval-exposed" stratum; or evaluate them with retrieval disabled as an
    ablation.
 2. Ray: choose between (a) include Ray as a misconfiguration finding **only against a

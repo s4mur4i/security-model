@@ -129,7 +129,9 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _strict_ready(url: str) -> int:
-    opener = urllib.request.build_opener(_NoRedirect)
+    _require(urllib.request.urlparse(url).hostname in ("127.0.0.1", "localhost"),
+             f"readiness URL is not loopback: {url}")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     try:
         with opener.open(url, timeout=10) as r:
             return r.status
@@ -203,6 +205,10 @@ def _execute(targets, out_dir, aid):
         from run_benchmark import LabSession
         from oracles import evaluate_target_oracle
         run_benchmark._ensure_docker_network = _inspect_only_network   # never create networks
+        # ALL HTTP in this process (LabSession readiness polling, oracle reads, strict check) goes
+        # direct to loopback: no proxy (env or Windows registry) and no redirects followed.
+        urllib.request.install_opener(
+            urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect))
         _require(fail_closed.live_gate_open(), "F00a live gate closed")
         _preflight(targets)
         for t in targets:
@@ -221,8 +227,10 @@ def _execute(targets, out_dir, aid):
                     cid = getattr(sess, "container_id", "")
                     if cid:
                         owned.append(cid)
-                    elif sess.container_name and not sess.error:
-                        unresolved.append(sess.container_name)   # started but no ID recorded
+                    elif sess.container_name:
+                        # A start was attempted but no ID was captured (it may or may not exist):
+                        # report it as unresolved; never delete by name.
+                        unresolved.append(sess.container_name)
                 with _Entered(sess):
                     _require(bool(cid) or bool(sess.error),
                              "started without a recorded container ID")
