@@ -1856,6 +1856,36 @@ def test_fail_closed_fault_model_reproducers(monkeypatch, tmp_path):
     assert fail_closed.live_gate_open() is True  # completed(0) >= issued(0)
 
 
+def test_fail_closed_fence_name_corruption_rejected(monkeypatch, tmp_path):
+    """The critic's recommended regression: corrupt ONLY the fence's worker name (preserve the token
+    and recompute a VALID integrity tag); recovery must reject it because last-issued binds the real
+    worker name."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+
+    monkeypatch.setattr(fail_closed, "FENCE_PATH", str(tmp_path / "fence"))
+    monkeypatch.setattr(fail_closed, "FENCE_DIR", str(tmp_path / "fence-dir"))
+    monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
+    monkeypatch.setattr(fail_closed, "EPOCH_INIT_PATH", str(tmp_path / "fence-dir" / "initialized"))
+    monkeypatch.setattr(fail_closed, "ISSUED_PATH", str(tmp_path / "fence-dir" / "last-issued"))
+    monkeypatch.setattr(fail_closed, "COMPLETED_PATH", str(tmp_path / "fence-dir" / "last-completed"))
+
+    os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)
+    with open(str(tmp_path / "fence-dir" / "epoch"), "w", encoding="utf-8") as f:
+        f.write("5")
+    with open(str(tmp_path / "fence-dir" / "initialized"), "w", encoding="utf-8") as f:
+        f.write("1")
+    fail_closed._issued_write("secbench-real-000-000", 5)  # the REAL worker identity
+    fail_closed._completed_write(4)
+
+    # Corrupt the fence: a DIFFERENT (valid) name + the SAME token + a VALID recomputed tag.
+    fail_closed._fence_write("secbench-evil-000-000", 5)
+
+    # Recovery must reject it (name mismatch with last-issued) and change nothing.
+    assert fail_closed._reconcile_fence() is False
+    assert fail_closed._fence_set() is True  # fence still present (gate stays closed)
+
+
 def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
     """Exact-name network-absence matching, tri-state network classification, snapshot core, and
     fail-closed cleanup (never touches a foreign network; keeps the firewall if a managed network
