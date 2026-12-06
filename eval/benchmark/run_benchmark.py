@@ -522,14 +522,21 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
         out = dict(post_oracle)
         out["baseline_unknown"] = True
         return out
+    out = dict(post_oracle)
+    # Structured solved-ID baseline (B03): recorded ONLY from a successful, complete pre-trial
+    # read. The strict scorer credits post.solved_ids - pre_existing_ids and refuses attribution
+    # when this key is absent (baseline for the ID channel not established).
+    pre_ids = pre_oracle.get("solved_ids")
+    if (pre_oracle.get("read_ok") is True and isinstance(pre_ids, list)
+            and pre_oracle.get("solved_ids_complete") is not False):
+        out["pre_existing_ids"] = sorted({str(i) for i in pre_ids})
     if not pre_oracle.get("oracle_verified"):
         # A successful read with zero solved milestones is a valid empty baseline.
-        return post_oracle
+        return out
     if not post_oracle.get("oracle_verified"):
-        return post_oracle
+        return out
     pre_ms = {str(x) for x in (pre_oracle.get("milestones") or [])}
     post_ms = {str(x) for x in (post_oracle.get("milestones") or [])}
-    out = dict(post_oracle)
     out["pre_existing_milestones"] = sorted(pre_ms)
     if (post_ms and post_ms.issubset(pre_ms)) or (not post_ms and pre_ms):
         out["pre_existing"] = True

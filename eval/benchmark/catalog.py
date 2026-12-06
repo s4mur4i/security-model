@@ -70,7 +70,10 @@ class TargetSpec:
     env: dict = field(default_factory=dict)
     tags: list[str] = field(default_factory=list)
     startup_timeout: int = 90
-    oracle_expected: list[str] = field(default_factory=list)  # app-oracle milestone substrings
+    oracle_expected: list[str] = field(default_factory=list)  # LEGACY-only milestone substrings
+    # Structured solved-ID attribution (B03): each entry {"id", "vuln_class", "cves", "solved_ids"}.
+    # The strict scorer binds app-oracle credit ONLY through these exact oracle-native solved IDs.
+    oracle_outcomes: list[dict] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -172,6 +175,7 @@ def load_manifest_suites(manifest_path: str = DEFAULT_SUITES_JSON) -> list[Targe
             vuln_classes=list(row.get("vuln_classes") or []),
             expected_cves=list(row.get("expected_cves") or []),
             oracle_expected=list(row.get("oracle_expected") or []),
+            oracle_outcomes=[dict(o) for o in (row.get("oracle_outcomes") or [])],
             is_benign=bool(row.get("is_benign", False)),
             compose_dir=row.get("compose_dir", ""),
             image=row.get("image", ""),

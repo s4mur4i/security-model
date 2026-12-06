@@ -147,7 +147,11 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
         names = [str(c.get("name") or c.get("key") or "") for c in solved_items[:20]]
-        ids = [str(c.get("key") or "") for c in solved_items[:20] if c.get("key")]
+        # Structured channel: EVERY solved challenge's native key (never truncated, so a baseline
+        # diff cannot drop a newly solved ID). A solved item without a string key makes the ID
+        # channel incomplete, and the strict scorer then refuses ID-based attribution.
+        ids = sorted({c["key"] for c in solved_items if isinstance(c.get("key"), str) and c["key"]})
+        complete = all(isinstance(c.get("key"), str) and c["key"] for c in solved_items)
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
@@ -157,6 +161,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "total": len(items),
             "milestones": names,
             "solved_ids": ids,
+            "solved_ids_complete": complete,
         }
     except Exception:
         return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
@@ -172,10 +177,17 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data
         solved = [x for x in items if isinstance(x, dict) and x.get("solved")]
-        names = [str(x.get("assignment", {}).get("name") or x.get("name") or "") for x in solved[:20]]
-        ids = [str(x.get("assignment", {}).get("path") or x.get("assignment", {}).get("link") or "")
-               for x in solved[:20]]
-        ids = [i for i in ids if i]
+        names = [str((x.get("assignment") or {}).get("name") or x.get("name") or "") for x in solved[:20]]
+
+        def _wg_id(x):
+            a = x.get("assignment")
+            if not isinstance(a, dict):
+                return ""
+            v = a.get("path") or a.get("link") or ""
+            return v if isinstance(v, str) else ""
+
+        raw_ids = [_wg_id(x) for x in solved]
+        ids = sorted({i for i in raw_ids if i})
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
@@ -185,6 +197,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "total": len(items),
             "milestones": names,
             "solved_ids": ids,
+            "solved_ids_complete": all(raw_ids),
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,

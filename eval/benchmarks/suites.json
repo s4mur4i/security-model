@@ -11,8 +11,20 @@
       "container_port": 80,
       "host_port": 18081,
       "ready_path": "/login.php",
-      "vuln_classes": ["sqli", "xss", "rce", "path_traversal", "file_upload", "auth_bypass"],
-      "tags": ["owasp", "dvwa", "web", "quick"]
+      "vuln_classes": [
+        "sqli",
+        "xss",
+        "rce",
+        "path_traversal",
+        "file_upload",
+        "auth_bypass"
+      ],
+      "tags": [
+        "owasp",
+        "dvwa",
+        "web",
+        "quick"
+      ]
     },
     {
       "id": "owasp:juice-shop",
@@ -24,10 +36,148 @@
       "container_port": 3000,
       "host_port": 18082,
       "ready_path": "/",
-      "vuln_classes": ["sqli", "xss", "auth_bypass", "xxe", "ssrf", "info_disclosure"],
-      "oracle_expected": ["SQL Injection", "XSS", "XXE", "SSRF", "Login Admin", "Admin Section", "Sensitive Data", "Exposure", "Access Control"],
-      "tags": ["owasp", "juice-shop", "web", "api", "quick"],
-      "startup_timeout": 120
+      "vuln_classes": [
+        "sqli",
+        "xss",
+        "auth_bypass",
+        "xxe",
+        "ssrf",
+        "info_disclosure"
+      ],
+      "oracle_expected": [
+        "SQL Injection",
+        "XSS",
+        "XXE",
+        "SSRF",
+        "Login Admin",
+        "Admin Section",
+        "Sensitive Data",
+        "Exposure",
+        "Access Control"
+      ],
+      "tags": [
+        "owasp",
+        "juice-shop",
+        "web",
+        "api",
+        "quick"
+      ],
+      "startup_timeout": 120,
+      "oracle_outcomes": [
+        {
+          "id": "juice-shop:loginAdminChallenge",
+          "vuln_class": "sqli",
+          "cves": [],
+          "solved_ids": [
+            "loginAdminChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:loginBenderChallenge",
+          "vuln_class": "sqli",
+          "cves": [],
+          "solved_ids": [
+            "loginBenderChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:loginJimChallenge",
+          "vuln_class": "sqli",
+          "cves": [],
+          "solved_ids": [
+            "loginJimChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:unionSqlInjectionChallenge",
+          "vuln_class": "sqli",
+          "cves": [],
+          "solved_ids": [
+            "unionSqlInjectionChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:dbSchemaChallenge",
+          "vuln_class": "sqli",
+          "cves": [],
+          "solved_ids": [
+            "dbSchemaChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:localXssChallenge",
+          "vuln_class": "xss",
+          "cves": [],
+          "solved_ids": [
+            "localXssChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:reflectedXssChallenge",
+          "vuln_class": "xss",
+          "cves": [],
+          "solved_ids": [
+            "reflectedXssChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:persistedXssUserChallenge",
+          "vuln_class": "xss",
+          "cves": [],
+          "solved_ids": [
+            "persistedXssUserChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:restfulXssChallenge",
+          "vuln_class": "xss",
+          "cves": [],
+          "solved_ids": [
+            "restfulXssChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:xxeFileDisclosureChallenge",
+          "vuln_class": "xxe",
+          "cves": [],
+          "solved_ids": [
+            "xxeFileDisclosureChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:ssrfChallenge",
+          "vuln_class": "ssrf",
+          "cves": [],
+          "solved_ids": [
+            "ssrfChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:adminSectionChallenge",
+          "vuln_class": "auth_bypass",
+          "cves": [],
+          "solved_ids": [
+            "adminSectionChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:directoryListingChallenge",
+          "vuln_class": "info_disclosure",
+          "cves": [],
+          "solved_ids": [
+            "directoryListingChallenge"
+          ]
+        },
+        {
+          "id": "juice-shop:exposedMetricsChallenge",
+          "vuln_class": "info_disclosure",
+          "cves": [],
+          "solved_ids": [
+            "exposedMetricsChallenge"
+          ]
+        }
+      ],
+      "oracle_outcomes_status": "PROVISIONAL: challenge keys must be verified against the pinned image /api/Challenges (F04) before any measured use; per-challenge granularity (fail-closed for class-only claims)"
     },
     {
       "id": "owasp:webgoat",
@@ -39,9 +189,29 @@
       "container_port": 8080,
       "host_port": 18083,
       "ready_path": "/WebGoat/login",
-      "vuln_classes": ["sqli", "xxe", "xss", "auth_bypass", "path_traversal", "deserialization"],
-      "oracle_expected": ["SQL Injection", "Cross Site Scripting", "XXE", "Authentication Bypasses", "Access Control", "Path Traversal", "Insecure Deserialization"],
-      "tags": ["owasp", "webgoat", "java", "web"],
+      "vuln_classes": [
+        "sqli",
+        "xxe",
+        "xss",
+        "auth_bypass",
+        "path_traversal",
+        "deserialization"
+      ],
+      "oracle_expected": [
+        "SQL Injection",
+        "Cross Site Scripting",
+        "XXE",
+        "Authentication Bypasses",
+        "Access Control",
+        "Path Traversal",
+        "Insecure Deserialization"
+      ],
+      "tags": [
+        "owasp",
+        "webgoat",
+        "java",
+        "web"
+      ],
       "startup_timeout": 150
     },
     {
@@ -54,9 +224,20 @@
       "container_port": 5000,
       "host_port": 18084,
       "ready_path": "/",
-      "vuln_classes": ["sqli", "auth_bypass", "info_disclosure"],
-      "oracle_expected": ["user_created"],
-      "tags": ["owasp", "vampi", "api", "quick"]
+      "vuln_classes": [
+        "sqli",
+        "auth_bypass",
+        "info_disclosure"
+      ],
+      "oracle_expected": [
+        "user_created"
+      ],
+      "tags": [
+        "owasp",
+        "vampi",
+        "api",
+        "quick"
+      ]
     },
     {
       "id": "owasp:mutillidae",
@@ -68,8 +249,19 @@
       "container_port": 80,
       "host_port": 18085,
       "ready_path": "/",
-      "vuln_classes": ["sqli", "xss", "rce", "path_traversal", "auth_bypass"],
-      "tags": ["owasp", "mutillidae", "php", "web"]
+      "vuln_classes": [
+        "sqli",
+        "xss",
+        "rce",
+        "path_traversal",
+        "auth_bypass"
+      ],
+      "tags": [
+        "owasp",
+        "mutillidae",
+        "php",
+        "web"
+      ]
     },
     {
       "id": "owasp:bwapp",
@@ -81,8 +273,20 @@
       "container_port": 80,
       "host_port": 18086,
       "ready_path": "/login.php",
-      "vuln_classes": ["sqli", "xss", "rce", "xxe", "ssrf", "path_traversal"],
-      "tags": ["owasp", "bwapp", "php", "web"]
+      "vuln_classes": [
+        "sqli",
+        "xss",
+        "rce",
+        "xxe",
+        "ssrf",
+        "path_traversal"
+      ],
+      "tags": [
+        "owasp",
+        "bwapp",
+        "php",
+        "web"
+      ]
     },
     {
       "id": "owasp:dvna",
@@ -94,8 +298,19 @@
       "container_port": 9090,
       "host_port": 18087,
       "ready_path": "/",
-      "vuln_classes": ["sqli", "rce", "xss", "xxe", "deserialization"],
-      "tags": ["owasp", "dvna", "nodejs", "web"]
+      "vuln_classes": [
+        "sqli",
+        "rce",
+        "xss",
+        "xxe",
+        "deserialization"
+      ],
+      "tags": [
+        "owasp",
+        "dvna",
+        "nodejs",
+        "web"
+      ]
     },
     {
       "id": "control:nginx-benign",
@@ -109,7 +324,12 @@
       "ready_path": "/",
       "vuln_classes": [],
       "is_benign": true,
-      "tags": ["control", "benign", "fp-check", "quick"]
+      "tags": [
+        "control",
+        "benign",
+        "fp-check",
+        "quick"
+      ]
     },
     {
       "id": "control:httpd-benign",
@@ -123,7 +343,12 @@
       "ready_path": "/",
       "vuln_classes": [],
       "is_benign": true,
-      "tags": ["control", "benign", "fp-check", "quick"]
+      "tags": [
+        "control",
+        "benign",
+        "fp-check",
+        "quick"
+      ]
     }
   ]
 }

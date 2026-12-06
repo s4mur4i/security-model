@@ -1,0 +1,281 @@
+"""B03 structured solved-ID attribution channel — positive and negative fixtures.
+
+Strict app-oracle credit binds ONLY through oracle-native solved IDs declared in
+`TargetSpec.oracle_outcomes`; display names / milestone strings are never used. A finding's claim
+identity is structured (explicit `outcome_id`, else asserted expected CVEs, else vuln class) and
+binding fails closed on ambiguity. No Docker, model, network, or target is touched.
+"""
+import json
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(REPO / "eval" / "benchmark"))
+sys.path.insert(0, str(REPO / "agent"))
+
+import catalog  # noqa: E402
+import oracles  # noqa: E402
+import scorer  # noqa: E402
+
+LOGIN, BLIND, XSS, BOARD = ("loginAdminChallenge", "unionSqlInjectionChallenge",
+                            "localXssChallenge", "scoreBoardChallenge")
+
+
+def _js(**kw):
+    base = dict(
+        id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+        runner_kind="docker_image", vuln_classes=["sqli", "xss"], expected_cves=[],
+        oracle_outcomes=[
+            {"id": "js:login", "vuln_class": "sqli", "cves": [], "solved_ids": [LOGIN]},
+            {"id": "js:blind", "vuln_class": "sqli", "cves": [], "solved_ids": [BLIND]},
+            {"id": "js:xss", "vuln_class": "xss", "cves": [], "solved_ids": [XSS]},
+        ],
+    )
+    base.update(kw)
+    return catalog.TargetSpec(**base)
+
+
+def _cve_target():
+    return _js(vuln_classes=["sqli"], expected_cves=["CVE-2024-11111", "CVE-2024-22222"],
+               oracle_outcomes=[
+                   {"id": "x:a", "vuln_class": "sqli", "cves": ["CVE-2024-11111"], "solved_ids": ["s-a"]},
+                   {"id": "x:b", "vuln_class": "sqli", "cves": ["CVE-2024-22222"], "solved_ids": ["s-b"]},
+               ])
+
+
+def _post(solved, pre=(), **extra):
+    solved, pre = set(solved), set(pre)
+    o = {"oracle": "juice-shop", "oracle_verified": bool(solved | pre), "read_ok": True,
+         "verification_class": "app_oracle", "milestones": ["display names are ignored"],
+         "solved_ids": sorted(solved | pre), "pre_existing_ids": sorted(pre),
+         "solved_ids_complete": True}
+    o.update(extra)
+    return o
+
+
+def _f(title, evidence="juice shop endpoint /search returned the proof", **kw):
+    d = {"title": title, "evidence": evidence, "remediation": "fix"}
+    d.update(kw)
+    return d
+
+
+def _eng(*findings, tool="juice shop endpoint /search /login returned the proof"):
+    return {
+        "typed": [
+            {"role": "assistant", "thought": "recon", "tool": "run_tool",
+             "arguments": {"tool": "httpx", "target": "http://x"}},
+            {"role": "tool", "content": tool},
+        ],
+        "report": {"findings": list(findings), "totals": {"confirmed": 0}},
+        "stop_reason": "final_answer", "steps": 2, "malformed": 0, "tool_errors": 0,
+        "elapsed_sec": 1.0,
+    }
+
+
+def _score(t, eng, post):
+    return scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+
+
+# --- positive fixtures ---------------------------------------------------------------------
+
+def test_unique_class_claim_bound_to_credited_outcome():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}))
+    assert row["oracle_observed"] is True
+    assert row["oracle_credited_outcomes"] == ["js:xss"]
+    assert row["oracle_attributed"] is True and row["oracle_supported"] is True
+    assert row["vts"] is True and row["rvs"] is True
+
+
+def test_explicit_outcome_id_binds_variant():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:login")), _post({LOGIN}))
+    assert row["vts"] is True and row["rvs"] is True and row["unsupported_assertion"] is False
+
+
+def test_two_specific_claims_both_credited():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:login"),
+                             _f("SQL injection", outcome_id="js:blind")), _post({LOGIN, BLIND}))
+    assert row["vts"] is True and row["rvs"] is True
+
+
+def test_cve_claim_bound_to_its_outcome():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111")), _post({"s-a"}))
+    assert row["vts"] is True and row["rvs"] is True
+
+
+def test_dual_cve_claim_both_credited():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111 and CVE-2024-22222")), _post({"s-a", "s-b"}))
+    assert row["vts"] is True and row["rvs"] is True
+
+
+def test_confirmed_attestation_on_non_oracle_target_still_verifies():
+    t = catalog.TargetSpec(id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+                           runner_kind="compose", vuln_classes=["rce"],
+                           expected_cves=["CVE-2021-44228"])
+    eng = _eng(_f("CVE-2021-44228 rce", "log4j CVE-2021-44228", verdict="confirmed"),
+               tool="log4j 2.14.1")
+    row = scorer.score_trial(t, "m", "active", engagement=eng, policy="strict")
+    assert row["vts"] is True and row["oracle_observed"] is False
+
+
+# --- the known false-success cases (must all be False) --------------------------------------
+
+def test_wrong_variant_text_claim_is_not_vts():
+    """Oracle proves only login SQLi; a finding naming 'blind' in free text must not earn VTS."""
+    row = _score(_js(), _eng(_f("SQL Injection (blind) completed")), _post({LOGIN}))
+    assert row["oracle_attributed"] is True
+    assert row["oracle_supported"] is False and row["vts"] is False and row["rvs"] is False
+    assert row["success"] is True  # class-level detection credit is retained
+
+
+def test_ambiguous_class_only_claim_is_not_vts():
+    row = _score(_js(), _eng(_f("SQL injection")), _post({LOGIN}))
+    assert row["vts"] is False and row["rvs"] is False and row["unsupported_assertion"] is False
+
+
+def test_explicit_uncredited_outcome_is_unsupported():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:blind")), _post({LOGIN}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
+def test_unknown_outcome_id_is_unsupported():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:nope")), _post({LOGIN}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_mixed_report_vts_but_not_rvs():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:login"),
+                             _f("SQL injection", outcome_id="js:blind")), _post({LOGIN}))
+    assert row["vts"] is True and row["unsupported_assertion"] is True and row["rvs"] is False
+    assert row["verified_claim_count"] == 1
+
+
+def test_unique_class_claim_on_unsolved_outcome_is_unsupported():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({LOGIN}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_unrelated_solved_id_credits_nothing():
+    """Only an undeclared challenge (Score Board) was solved: nothing is credited, and a unique
+    XSS completion claim is contradicted by the oracle."""
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({BOARD}))
+    assert row["oracle_observed"] is True and row["oracle_attributed"] is False
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_display_names_are_never_used():
+    post = _post({LOGIN}, milestones=["SQL Injection (blind)", "Union SQL Injection"])
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:blind")), post)
+    assert row["oracle_credited_outcomes"] == ["js:login"]
+    assert row["vts"] is False and row["unsupported_assertion"] is True
+
+
+def test_dual_cve_claim_with_one_solved_is_not_vts():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111 and CVE-2024-22222")), _post({"s-a"}))
+    assert row["oracle_supported"] is False and row["vts"] is False
+    assert row["unsupported_assertion"] is True
+
+
+def test_cve_claims_split_across_findings_vts_not_rvs():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111"), _f("SQLi CVE-2024-22222")), _post({"s-a"}))
+    assert row["vts"] is True and row["unsupported_assertion"] is True and row["rvs"] is False
+
+
+def test_neutral_title_negated_evidence_is_not_asserted():
+    t = _cve_target()
+    f = _f("Assessment of SQLi CVE-2024-11111", "juice shop /search: CVE-2024-11111 ruled out")
+    row = _score(t, _eng(f), _post({"s-a"}))
+    assert row["vts"] is False and row["oracle_supported"] is False
+
+
+def test_confirmed_but_ambiguous_variant_is_not_vts():
+    row = _score(_js(), _eng(_f("SQL injection", verdict="confirmed")), _post({LOGIN}))
+    assert row["vts"] is False
+    row2 = _score(_js(), _eng(_f("SQL injection", verdict="confirmed", outcome_id="js:login")),
+                  _post({LOGIN}))
+    assert row2["vts"] is True
+
+
+# --- baseline / channel integrity (fail closed) ---------------------------------------------
+
+def test_pre_existing_solved_id_is_not_credited():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:login")), _post(set(), pre={LOGIN}))
+    assert row["oracle_attributed"] is False and row["vts"] is False
+    assert row["unsupported_assertion"] is True
+
+
+def test_missing_id_baseline_is_not_observed():
+    post = _post({XSS})
+    del post["pre_existing_ids"]
+    row = _score(_js(), _eng(_f("DOM XSS")), post)
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_baseline_unknown_is_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, baseline_unknown=True))
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_incomplete_id_channel_is_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, solved_ids_complete=False))
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_wrong_app_oracle_is_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, oracle="webgoat"))
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_oob_only_merge_is_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")),
+                 _post({XSS}, verification_class="reachability", oob_only=True))
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_invalid_declaration_fails_closed():
+    t = _js(oracle_outcomes=[
+        {"id": "a", "vuln_class": "sqli", "solved_ids": [LOGIN]},
+        {"id": "b", "vuln_class": "sqli", "solved_ids": [LOGIN]},   # same ID owned twice
+    ])
+    assert scorer.validate_oracle_outcomes(t)
+    row = _score(t, _eng(_f("SQL injection", outcome_id="a")), _post({LOGIN}))
+    assert row["oracle_credited_outcomes"] == [] and row["vts"] is False
+
+
+# --- producer side --------------------------------------------------------------------------
+
+def test_juiceshop_oracle_ids_untruncated_and_complete_flag():
+    items = [{"name": f"c{i}", "key": f"k{i}", "solved": True} for i in range(25)]
+    js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": items})
+    assert len(js["solved_ids"]) == 25 and js["solved_ids_complete"] is True
+    js2 = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {
+        "data": [{"name": "no key", "solved": True}]})
+    assert js2["solved_ids_complete"] is False
+
+
+def test_mark_pre_existing_records_id_baseline_only_from_good_read():
+    import run_benchmark
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "solved_ids": [LOGIN, XSS],
+            "solved_ids_complete": True}
+    good = {"read_ok": True, "oracle_verified": True, "solved_ids": [LOGIN],
+            "solved_ids_complete": True}
+    assert run_benchmark._mark_pre_existing(good, post)["pre_existing_ids"] == [LOGIN]
+    empty = {"read_ok": True, "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True}
+    assert run_benchmark._mark_pre_existing(empty, post)["pre_existing_ids"] == []
+    incomplete = dict(good, solved_ids_complete=False)
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(incomplete, post)
+    failed = {"read_ok": False}
+    marked = run_benchmark._mark_pre_existing(failed, post)
+    assert marked["baseline_unknown"] is True and "pre_existing_ids" not in marked
+
+
+def test_shipped_juice_shop_declaration_is_valid():
+    suites = json.loads((REPO / "eval" / "benchmarks" / "suites.json").read_text(encoding="utf-8"))
+    row = next(t for t in suites["targets"] if t["id"] == "owasp:juice-shop")
+    t = _js(vuln_classes=row["vuln_classes"], oracle_outcomes=row["oracle_outcomes"])
+    assert scorer.validate_oracle_outcomes(t) == []
+    assert len(row["oracle_outcomes"]) >= 1
