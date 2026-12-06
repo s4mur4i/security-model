@@ -237,12 +237,14 @@ def _reconcile_fence() -> bool:
     name, issued = _fence_read()
     if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
         # Unreadable/invalid record (or a name we did not generate, or no issued epoch): we cannot
-        # identify OUR worker or its generation. Bump to revoke whatever we can, but FAIL CLOSED
-        # (leave the fence so the gate stays shut).
-        _epoch_bump()
+        # determine the issued generation, so a bump CANNOT be proven to revoke it (and could even
+        # re-issue the token). Fail closed WITHOUT changing the epoch or the fence.
         return False
-    # Epoch-state loss: a dispatch was issued (fence set), so the epoch file MUST exist. If it is
-    # absent, monotonicity is broken and any bump from a fresh 0 could later re-issue a past token.
+    # The store must be CONSISTENT (marker + epoch present) before any revocation, matching the
+    # consistency rule _epoch_ensure() enforces on issuance.
+    if not os.path.exists(EPOCH_INIT_PATH):
+        _err("initialization marker missing while a mutation fence is set; refusing recovery")
+        return False
     if not os.path.exists(EPOCH_PATH):
         _err("epoch state lost while a mutation fence is set; refusing recovery")
         return False

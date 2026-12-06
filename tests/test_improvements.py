@@ -1752,6 +1752,8 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
         os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)
         with open(str(tmp_path / "fence-dir" / "epoch"), "w", encoding="utf-8") as f:
             f.write(str(v))
+        with open(str(tmp_path / "fence-dir" / "initialized"), "w", encoding="utf-8") as f:
+            f.write("1")
 
     assert fail_closed._reconcile_fence() is True  # no fence
     assert fail_closed._fence_set() is False
