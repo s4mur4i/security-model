@@ -507,6 +507,12 @@ def _target_manifest_sha256(targets: list[TargetSpec]) -> str:
     ).hexdigest()
 
 
+def _distinct_clean_ids(ids) -> bool:
+    """Non-empty-string native IDs without surrounding whitespace and without duplicates."""
+    return (isinstance(ids, list) and len(set(map(str, ids))) == len(ids)
+            and all(isinstance(i, str) and i and i == i.strip() for i in ids))
+
+
 def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dict | None:
     """Record the baseline milestones and mark an app-oracle result pre-existing when no new
     expected milestone was added. The scorer removes `pre_existing_milestones` from attribution,
@@ -514,15 +520,17 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
     """
     if not isinstance(post_oracle, dict):
         return post_oracle
+    # A caller-supplied ID baseline is never trusted: only this function establishes one.
+    clean_post = {k: v for k, v in post_oracle.items() if k != "pre_existing_ids"}
     if not isinstance(pre_oracle, dict) or pre_oracle.get("read_ok") is False:
-        out = dict(post_oracle)
+        out = dict(clean_post)
         out["baseline_unknown"] = True
         return out
     if pre_oracle.get("read_ok") is None and not pre_oracle.get("oracle_verified"):
-        out = dict(post_oracle)
+        out = dict(clean_post)
         out["baseline_unknown"] = True
         return out
-    out = dict(post_oracle)
+    out = dict(clean_post)
     # Structured solved-ID baseline (B03): recorded ONLY from a successful, complete pre-trial
     # read of the SAME app oracle. The strict scorer credits post.solved_ids - pre_existing_ids and
     # refuses attribution when this key is absent. Any caller-supplied value is discarded first.
@@ -536,14 +544,13 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             and pre_oracle.get("base_url") == post_oracle.get("base_url")
             and pre_oracle.get("verification_class") == "app_oracle"
             and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
-            and (pre_oracle.get("execution_verified") is None
-                 or pre_oracle.get("execution_verified") is True)
+            and ("execution_verified" not in pre_oracle
+                 or pre_oracle["execution_verified"] is True)
             # Same non-empty challenge inventory on both reads: a pre-read that omits challenges
             # cannot certify their prior state.
             and isinstance(pre_oracle.get("item_ids"), list) and pre_oracle.get("item_ids")
             and pre_oracle.get("item_ids") == post_oracle.get("item_ids")
-            and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)
-            and all(isinstance(i, str) for i in pre_oracle.get("item_ids"))
+            and _distinct_clean_ids(pre_ids) and _distinct_clean_ids(pre_oracle.get("item_ids"))
             and set(pre_ids) <= set(pre_oracle.get("item_ids"))
             # Internally consistent pre-read: solved count / verified flag agree with the IDs.
             and isinstance(pre_oracle.get("solved"), int)

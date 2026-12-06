@@ -445,6 +445,66 @@ def test_bool_total_and_falsy_execution_flag_are_rejected():
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(pre, post)
 
 
+def test_v10_invalid_declaration_with_incomplete_observation_blocks_loop():
+    t = _js()
+    t.oracle_outcomes = {}
+    row = _score(t, _eng(_f("DOM XSS", verdict="confirmed")), _post(set(), solved_ids_complete=False))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_v10_explicit_null_fields_fail_closed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, execution_verified=None))
+    assert row["oracle_observed"] is False
+    row2 = _score(_js(), _eng(_f("DOM XSS", outcome_id=None)), _post({XSS}))
+    assert row2["unsupported_assertion"] is True and row2["vts"] is False
+
+
+def test_v10_malformed_cve_tokens_never_truncate_or_vanish():
+    t = _cve_target()
+    for text in ("SQLi CVE-2024-11111 and CVE-2024-\uff12\uff12\uff12\uff12\uff12",
+                 "SQLi CVE-2024-11111 and CVE-2024-11111X"):
+        row = _score(t, _eng(_f(text)), _post({"s-a"}))
+        assert row["vts"] is False, text
+
+
+def test_v10_foreign_class_is_not_clipped():
+    row = _score(_js(), _eng(_f("DOM XSS and remote code execution")), _post({XSS}))
+    assert row["vts"] is False
+
+
+def test_v10_duplicate_solved_ids_are_not_observed():
+    bad = _post({XSS})
+    bad["solved_ids"] = [XSS, XSS]
+    assert _score(_js(), _eng(_f("DOM XSS")), bad)["oracle_observed"] is False
+
+
+def test_v10_nonadjacent_tool_result_does_not_ground():
+    eng = _eng(_f("DOM XSS"))
+    eng["typed"].insert(1, {"role": "assistant", "text": "thinking"})
+    row = _score(_js(), eng, _post({XSS}))
+    assert row["vts"] is False
+
+
+def test_v10_non_text_identity_is_unsupported():
+    row = _score(_js(), _eng({"title": {"DOM XSS": False}, "evidence": "juice shop /search",
+                              "remediation": "x"}), _post({XSS}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_v10_whitespace_ids_and_caller_baseline_rejected():
+    import run_benchmark
+    t = _js(oracle_outcomes=[{"id": " js:xss", "vuln_class": "xss", "solved_ids": [XSS]}])
+    assert scorer.validate_oracle_outcomes(t)
+    post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
+            "item_ids": INV, "solved": 1, "total": len(INV), "base_url": "http://x",
+            "pre_existing_ids": []}
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(None, post)
+    dup = dict(post, oracle_verified=False, solved_ids=[], solved=0, item_ids=INV + [XSS],
+               total=len(INV) + 1)
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(dup, dict(post, item_ids=INV + [XSS]))
+
+
 def test_cross_instance_baseline_is_rejected():
     import run_benchmark
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
