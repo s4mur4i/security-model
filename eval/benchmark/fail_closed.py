@@ -166,15 +166,16 @@ def _epoch_store_ready() -> bool:
     return _epoch_read() is not None
 
 
-def _issued_write(token: int) -> bool:
-    """Record the highest issued token (a monotonic high-water mark, never cleared) ATOMICALLY. This
-    is durable evidence that a dispatch was issued, so a missing fence cannot be inferred as 'no
+def _issued_write(name: str, token: int) -> bool:
+    """Record the highest issued dispatch's WORKER NAME + token (a monotonic high-water mark, never
+    cleared) ATOMICALLY, with an integrity tag. Binding the name here lets recovery reject a fence
+    whose name was corrupted but retains a valid tag, and a missing fence is not inferred 'no
     dispatch'."""
     os.makedirs(FENCE_DIR, exist_ok=True)
     tmp = ISSUED_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(str(token))
+            f.write(f"{name} {token} {_fence_checksum(name, token)}")
         os.replace(tmp, ISSUED_PATH)
         return True
     except OSError:
@@ -183,14 +184,23 @@ def _issued_write(token: int) -> bool:
 
 
 def _issued_read():
-    """Return the highest issued token (int), or None if absent/unreadable/invalid/negative. An
-    absent `last-issued` is UNKNOWN, not 'never issued' (a lost record is not inferred safe)."""
+    """Return the highest issued (name, token), or (None, None) if absent/unreadable/invalid/
+    negative/tag-mismatched. An absent `last-issued` is UNKNOWN, not 'never issued'."""
     try:
         with open(ISSUED_PATH, encoding="utf-8") as f:
-            v = int(f.read().strip())
-        return v if v >= 0 else None
-    except (OSError, ValueError):
-        return None
+            parts = f.read().split()
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    if len(parts) != 3:
+        return None, None
+    name = parts[0]
+    try:
+        token = int(parts[1])
+    except ValueError:
+        return None, None
+    if token < 0 or parts[2] != _fence_checksum(name, token):
+        return None, None
+    return name, token
 
 
 def _completed_write(token: int) -> bool:
@@ -223,7 +233,7 @@ def _no_outstanding_dispatch() -> bool:
     last-issued`. A missing/unreadable record is NOT 'no dispatch' (fail closed). This is a SEPARATE
     record from the epoch, so 'revoked' (epoch advanced) is not mistaken for 'completed' (worker
     confirmed gone after revocation)."""
-    issued = _issued_read()
+    _name, issued = _issued_read()
     completed = _completed_read()
     if issued is None or completed is None:
         return False  # unknown -> do not infer safety
@@ -235,7 +245,7 @@ def _can_dispatch() -> bool:
     verified (marker-less) initialization; once initialized, a missing/unreadable/invalid
     `last-issued` is NOT 'never issued' (fail closed). Otherwise every issued token must be
     confirmed completed."""
-    issued = _issued_read()
+    _name, issued = _issued_read()
     if issued is None:
         # 'last-issued' absent/unreadable: permit only a genuine first use (no initialized marker).
         try:
@@ -369,6 +379,12 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
             # Unreadable/malformed record: we cannot determine the issued generation, so a bump
             # CANNOT be proven to revoke it. Fail closed WITHOUT changing the epoch or the fence.
             return False
+        # The fence's worker identity must match the durable last-issued binding; otherwise the
+        # fence name was corrupted (a valid-looking but wrong worker) -> fail closed.
+        issued_name, issued_token = _issued_read()
+        if issued_token is None or issued_name != name or issued_token != issued:
+            _err("fence record disagrees with the durable issued record; refusing recovery")
+            return False
     else:
         # Known dispatch is authoritative. If the stored fence is absent or disagrees, (re)write it
         # (best effort) so the record reflects the known worker; the EPOCH BUMP below is the actual
@@ -454,10 +470,10 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
             return _result(127, None, "cannot determine fence epoch (write-ahead failed)")
         if not _fence_write(name, issued):
             return _result(127, None, "cannot record mutation fence (write-ahead failed)")
-        # Record the issued high-water mark (durable, never cleared) so a later fence loss cannot be
-        # mistaken for 'no dispatch'. REQUIRED: if it cannot be recorded, roll the fence back and
-        # fail closed (no dispatch).
-        if not _issued_write(issued):
+        # Record the issued high-water mark (worker name + token, durable, never cleared) so a later
+        # fence loss cannot be mistaken for 'no dispatch' AND a corrupted fence name is detected.
+        # REQUIRED: if it cannot be recorded, roll the fence back and fail closed (no dispatch).
+        if not _issued_write(name, issued):
             _fence_clear()
             return _result(127, None, "cannot record issued high-water mark (write-ahead failed)")
     try:
