@@ -111,12 +111,14 @@ def _epoch_ensure():
     return _epoch_read()
 
 
-def _epoch_bump() -> bool:
+def _epoch_bump(cur=None) -> bool:
     """Increment the epoch ATOMICALLY (temp + os.replace) and CONFIRM the new value is durable.
-    Returns False if the current epoch is UNKNOWN (incl. loss-after-initialization) or the bump did
-    not persist (the caller must then fail closed rather than clear a fence)."""
+    When `cur` is supplied, it MUST be the validated predecessor (no second read), so the published
+    value is derived from a checked state rather than a re-read that could have regressed. Returns
+    False if the predecessor is UNKNOWN or the bump did not persist."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    cur = _epoch_read()  # strict: None on absence/unreadable -> no synthesized predecessor
+    if cur is None:
+        cur = _epoch_read()  # strict: None on absence/unreadable -> no synthesized predecessor
     if cur is None:
         return False  # cannot determine the current epoch -> do NOT report a false bump
     e = cur + 1
@@ -165,20 +167,21 @@ def _fence_write(name: str, epoch: int) -> bool:
 
 
 def _fence_read():
-    """Return (name, issued_epoch) from the fence, or ("", None) if unreadable/invalid. The issued
-    epoch lets recovery PROVE that specific generation was revoked (not merely re-issued)."""
+    """Return (name, issued_epoch) from the fence, or ("", None) if unreadable/malformed. The
+    record must be EXACTLY `name epoch` (the format _fence_write emits); any other field count is
+    malformed and does NOT authorize recovery."""
     try:
         with open(FENCE_PATH, encoding="utf-8") as f:
             parts = f.read().split()
     except (OSError, UnicodeDecodeError):
         return "", None
-    name = parts[0] if parts else ""
-    epoch = None
-    if len(parts) > 1:
-        try:
-            epoch = int(parts[1])
-        except ValueError:
-            epoch = None
+    if len(parts) != 2:
+        return "", None  # malformed record (wrong field count)
+    name = parts[0]
+    try:
+        epoch = int(parts[1])
+    except ValueError:
+        return name, None
     return name, epoch
 
 
@@ -255,7 +258,7 @@ def _reconcile_fence() -> bool:
     if cur is None or cur < issued:
         _err("epoch regressed below the issued generation; refusing recovery")
         return False
-    if not _epoch_bump():
+    if not _epoch_bump(cur):
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
     # PROVE the issued generation was actually and PERMANENTLY revoked: recovery must have ADVANCED
     # past the issued epoch (new > issued), so the issued token can never become reachable again.
