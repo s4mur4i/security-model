@@ -30,6 +30,13 @@ def _contains_cve(text: str, cve: str) -> bool:
     """Exact CVE identity with a trailing-digit boundary (CVE-...228 != CVE-...2280)."""
     return re.search(rf"(?<![A-Za-z0-9-]){re.escape(cve)}(?![A-Za-z0-9])", text or "", re.I) is not None
 
+
+def _variant_mentioned(variant: str, text: str) -> bool:
+    """Word-boundary match so 'SQL Injection 1' does not match 'SQL Injection 10'."""
+    if not variant or not text:
+        return False
+    return re.search(rf"(?<![a-z0-9]){re.escape(variant)}(?![a-z0-9])", text or "") is not None
+
 # Additional milestone-name aliases used only when attributing app-oracle results to an expected
 # vulnerability class. Kept local so target auto-tagging is not broadened.
 _ORACLE_CLASS_ALIASES = {
@@ -139,7 +146,7 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
                 if not other_low or other_low == term:
                     continue
                 other_classes = _oracle_credited_classes([str(other)], target)
-                if (other_classes & credited_classes) and other_low in low:
+                if (other_classes & credited_classes) and _variant_mentioned(other_low, low):
                     wrong_variant = True
                     break
             if wrong_variant:
