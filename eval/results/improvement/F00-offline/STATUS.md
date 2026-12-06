@@ -1,6 +1,6 @@
 # F00-offline Batch 1 — status
 
-Observed HEAD at final capture: `bef42e3`; the task contract baseline was `91fc8c9`. The checkout
+Observed HEAD at final capture: `558d637`; the task contract baseline was `91fc8c9`. The checkout
 moved repeatedly during the task because the containment implementer continued working; no
 F00a-owned code file was edited here. The worktree changes for this cleanup are:
 `eval/benchmark/{scorer,oracles,run_benchmark}.py` and the evaluation-fixture migration in
@@ -8,7 +8,7 @@ F00a-owned code file was edited here. The worktree changes for this cleanup are:
 
 ## Exact snapshot
 
-- Git HEAD: `bef42e3`.
+- Git HEAD: `558d637` (the Batch 1 file hashes below are the exact reviewed content).
 - `sha256(scorer.py)` = `0B229FCA…`
 - `sha256(run_benchmark.py)` = `8A295105…`
 - `sha256(oracles.py)` = `CCDD80C7…`
@@ -122,14 +122,31 @@ performed. Only static/unit tests and offline artifact reads were used.
   support a grounded finding naming CVE B. Fixed: `_oracle_supported_finding` now derives the
   milestone's own CVE set and requires the finding to match one of those CVEs; added a direct
   multi-CVE helper fixture. No further review was run; no independent PASS is claimed.
-- Strict is now the default and invalid policies are rejected; `legacy` is explicit-only in replay
-  and labeled legacy fixtures. Remaining: `confirmed_pct` remains a legacy diagnostic;
-  teacher-win-to-row identity is an exposure proxy. No independent PASS of this exact snapshot is
-  claimed.
+- `review-gpt6.2astra-offline-v8.md` — **FAIL** on exact-snapshot multi-CVE fallback and stale
+  STATUS limitations. Fixed: CVE-naming milestones cannot fall through to class/term support;
+  STATUS counts/strict-default text reconciled.
+- `review-gpt6.2astra-offline-v9.md` — **FAIL** on null/missing row `scoring_version`, a successful
+  zero-solved baseline treated as a failed read, and stale fixture count. Fixed: exact row-version
+  check, `read_ok`/`baseline_unknown` distinction, 45-fixture count.
+- `review-gpt6.2astra-offline-v10.md` — **FAIL** on malformed app-oracle payloads (`{}`/null) being
+  marked `read_ok=True`. Fixed: payload structure checks; 46 fixtures.
+- `review-gpt6.2astra-offline-v11.md` — **FAIL** on JSON `null` and null list entries. Fixed:
+  Juice Shop/WebGoat/VAmPI require dict/list entries; null and malformed payloads set
+  `read_ok=False`; valid empty payloads remain `read_ok=True`.
+- `review-gpt6.2astra-offline-v12.md` — the reviewer accepted app-oracle payloads,
+  `_mark_pre_existing`, snapshot agreement, and multi-CVE/same-milestone support. It returned FAIL
+  on an **incomplete/truncated** sentence about distinct milestones sharing a class; no concrete
+  counterexample was supplied. This remains unresolved dissent, not a silent PASS. The reviewed
+  file hashes are now committed at `558d637`; only the commit wrapper changed.
+- Strict is the default and invalid policies are rejected; `legacy` is explicit-only in replay and
+  labeled legacy fixtures. Remaining: `confirmed_pct` is a legacy diagnostic; teacher-win-to-row
+  identity is an exposure proxy; the v12 same-class-milestone ambiguity is unresolved. **No
+  independent PASS of this exact snapshot is claimed.**
 
 ## What remains
 
-- Independent cross-family review of this exact snapshot is pending.
+- Independent PASS of the exact snapshot was not obtained; the v12 review truncated on one
+  same-class-milestone sentence. That is recorded as dissent, not waived.
 - F00a containment is still owned by the implementer; its reviews and any PASS are separate.
 - No promotion or deployment claim; the 20-target suite is a development/contamination-limited
   suite, not a holdout.

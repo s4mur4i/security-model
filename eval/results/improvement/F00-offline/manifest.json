@@ -86,7 +86,7 @@
     "vulhub:appweb/CVE-2018-8715",
     "vulhub:aria2/rce"
   ],
-  "observed_head_finish": "bef42e36271f5ee253b39f995d9117eb97047c74",
+  "observed_head_finish": "558d637154592e449f2e739222a7690cfcf4a683",
   "moving_checkout": true,
   "f00a_files_dirty_from_other_owner": true,
   "task_owned_files": [
@@ -114,7 +114,12 @@
     "review_v4": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v4.md",
     "review_v5": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v5.md",
     "review_v6": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v6.md",
-    "review_v7": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v7.md"
+    "review_v7": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v7.md",
+    "review_v8": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v8.md",
+    "review_v9": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v9.md",
+    "review_v10": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v10.md",
+    "review_v11": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v11.md",
+    "review_v12": "eval/results/improvement/F00-offline/review-gpt6.2astra-offline-v12.md"
   },
   "post_change_hashes": {
     "eval/benchmark/scorer.py": "47b98220970c0af42a8eecd347ec65af9dec265fd7167f4e5d987c27583acf17",
@@ -127,8 +132,8 @@
     "scripts/offline_batch1/rescore.py": "e89337665230c30d10ab9288249fd0dc65e973c2556faa48243ce4047a27ec47"
   },
   "snapshot": {
-    "head": "bef42e36271f5ee253b39f995d9117eb97047c74",
-    "captured_at": "2026-12-06T20:18:03+0300",
+    "head": "558d637154592e449f2e739222a7690cfcf4a683",
+    "captured_at": "2026-12-06T20:19:31+0300",
     "scoring_default": "strict",
     "legacy_policy": "explicit only (replay/legacy fixtures)",
     "test_results": {
