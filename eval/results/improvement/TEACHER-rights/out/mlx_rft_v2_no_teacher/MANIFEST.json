@@ -1,0 +1,83 @@
+{
+ "script": "eval/results/improvement/TEACHER-rights/resplit.py",
+ "script_version": "resplit.py v4",
+ "script_sha256": "b11ba6b8335a3776f9197e67a8c2faaaab7d160beae833224d319684d6e5ce74",
+ "helper_code_executed_from_snapshot": {
+  "training/scripts/trajectory_schema.py": "36d533c1b72d24c453060fcd7bbcc38b028ead9576916ed95352796b3bafbaa2",
+  "training/scripts/trajectories_to_mlx.py": "d6f78961a829f16bf6f2ab8f9efc10edf0d86b87f9266bad835d38f8d4b92021"
+ },
+ "policy": "no-teacher",
+ "version": "mlx_rft_v2_no_teacher",
+ "exclusion_rule": "drop rows of ALL teacher_wins records (match = sha256 of json.dumps(messages, sort_keys=True, ensure_ascii=False))",
+ "output_dir": "eval/results/improvement/TEACHER-rights/out/mlx_rft_v2_no_teacher",
+ "derived_from": {
+  "train": "data/processed/mlx_rft/train.jsonl",
+  "valid": "data/processed/mlx_rft/valid.jsonl"
+ },
+ "inputs_sha256": {
+  "data/processed/mlx/train.jsonl": "cf0ba0075df9dd34616f06e78628f3dc6055e2cd841dba080fad51c8397a22a7",
+  "data/processed/mlx/valid.jsonl": "49e814ca70cba2001f92d15ba6b65d0b04dff7142b256c334cd8f9d233960168",
+  "data/processed/mlx_rft/train.jsonl": "2a2e0be25be83225478d905e4e99e69876b0906d174fd3a6fe2e9d973130c3e8",
+  "data/processed/mlx_rft/valid.jsonl": "49e814ca70cba2001f92d15ba6b65d0b04dff7142b256c334cd8f9d233960168",
+  "data/processed/trajectories/benchmark_20261129-094030/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "data/processed/trajectories/benchmark_20261129-095333/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "data/processed/trajectories/benchmark_20261129-110312/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "data/processed/trajectories/benchmark_20261129-153221/teacher_wins.jsonl": "ae8c3fb09b794a7aeaf79f5650679508617b06e4103b4f1578600a36154d22ae",
+  "data/processed/trajectories/benchmark_20261201-213805/teacher_wins.jsonl": "e88ea6227132bd5126c4d33d366048a97578ce57821cc225b56caeffadd5821f",
+  "data/processed/trajectories/benchmark_20261202-213106/teacher_wins.jsonl": "9e2d46b6f4d03c6baffaaa7e222284691366035b56cae5ccd8feeaced012aa75",
+  "data/processed/trajectories/benchmark_20261204-235941/teacher_wins.jsonl": "c3f9448f50cbdd5171d10bf450eb63283413856e0e6e111058f9a16bf82292c2",
+  "data/processed/trajectories/benchmark_20261205-004055/teacher_wins.jsonl": "1fcd261603482d93def224a153888a7284b2cce73012771694e27a0ea0293a31",
+  "data/processed/trajectories/synthetic.jsonl": "7108c12cb4d787ba2b9c587a19938c8887f2b7c69d66ab3e56ea9e65923baea1",
+  "data/processed/trajectories/webapp_synthetic.jsonl": "06dc6b370ee44c9e8c28e39cd102837d01300a9c83f1b15cf8de8ec07c805cad",
+  "data/processed/trajectories/vwad_synthetic.jsonl": "590f06018e269e30c47f37db8bf258df95e3bbe15ffb2b8e5b22b6503f004916",
+  "training/scripts/trajectory_schema.py": "36d533c1b72d24c453060fcd7bbcc38b028ead9576916ed95352796b3bafbaa2",
+  "training/scripts/trajectories_to_mlx.py": "d6f78961a829f16bf6f2ab8f9efc10edf0d86b87f9266bad835d38f8d4b92021"
+ },
+ "pinned_inputs_verified": true,
+ "counts": {
+  "input_train": 1614,
+  "input_valid": 244,
+  "output_train": 1549,
+  "output_valid": 244,
+  "dropped_train_rows_by_teacher": {
+   "ollama-qwen2.5-coder_14b": 10,
+   "ollama-qwen3_14b": 25,
+   "ollama-pentest-v7": 5,
+   "openrouter-qwen_qwen3-coder": 15,
+   "openrouter-openai_gpt-4.1-mini": 10
+  },
+  "dropped_train_rows": 65,
+  "kept_teacher_rows": 0,
+  "kept_teacher_unique": 0,
+  "pinned_output": [
+   1549,
+   244,
+   "cf0ba0075df9dd34616f06e78628f3dc6055e2cd841dba080fad51c8397a22a7"
+  ]
+ },
+ "outputs_sha256": {
+  "train.jsonl": "cf0ba0075df9dd34616f06e78628f3dc6055e2cd841dba080fad51c8397a22a7",
+  "valid.jsonl": "49e814ca70cba2001f92d15ba6b65d0b04dff7142b256c334cd8f9d233960168"
+ },
+ "equivalences": {
+  "output_train_bytes_equal_mlx_train": true,
+  "output_valid_bytes_equal_mlx_rft_valid": true,
+  "output_valid_bytes_equal_mlx_valid": true,
+  "teacher_tail_equals_predicted_cycle": true
+ },
+ "disjointness": {
+  "row_overlap": 0,
+  "message_overlap": 0,
+  "source_entity_overlap": 0,
+  "train_entities": 665,
+  "valid_entities": 95,
+  "row_attribution": {
+   "train:source_exact": 1549,
+   "valid:source_exact": 244
+  },
+  "note": "entity = trajectories_to_mlx._entity_key(id or target_id); exact re-render attribution is required for every row. App/product-group overlap (another CVE of the same app) is NOT checked; it is pre-existing."
+ },
+ "commit_protocol": "MANIFEST.json is renamed into place last (from MANIFEST.json.partial); a version dir without it is incomplete; readers must re-hash train/valid against outputs_sha256",
+ "rollback": "originals are never opened for writing; delete eval/results/improvement/TEACHER-rights/out/mlx_rft_v2_no_teacher (or never point a training config at it) to roll back",
+ "mode": "write"
+}

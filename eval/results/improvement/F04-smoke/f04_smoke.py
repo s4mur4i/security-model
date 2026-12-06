@@ -42,6 +42,7 @@ APPROVED_DIGESTS = {
         "nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae",
 }
 CYCLES = 3
+APPROVED_DOCKER_HOST = "tcp://127.0.0.1:2375"   # the approved local daemon endpoint
 USED_DIR = HERE / "approvals-used"   # consumed approval ids; NOT removed by rollback
 
 
@@ -199,6 +200,10 @@ def _inspect_only_network(name: str = "secbench-net") -> bool:
 def _execute(targets, out_dir, aid):
     results, status, owned, unresolved = [], "PASS", [], []
     try:
+        # Bind every Docker CLI call of this run to the approved local daemon.
+        _require(os.environ.get("DOCKER_HOST") == APPROVED_DOCKER_HOST,
+                 f"DOCKER_HOST must be exactly {APPROVED_DOCKER_HOST}")
+        _require(not os.environ.get("DOCKER_CONTEXT"), "DOCKER_CONTEXT must be unset")
         import fail_closed
         import scorer
         import run_benchmark

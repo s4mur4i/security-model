@@ -26,8 +26,10 @@ def test_approval_id_is_single_use(tmp_path):
         m._consume_approval("op-123")
 
 
-def test_preexisting_container_refuses_without_removing_it(tmp_path):
+def test_preexisting_container_refuses_without_removing_it(tmp_path, monkeypatch):
     m = _load()
+    monkeypatch.setenv("DOCKER_HOST", m.APPROVED_DOCKER_HOST)
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
     calls = []
 
     class _P:
@@ -47,6 +49,18 @@ def test_preexisting_container_refuses_without_removing_it(tmp_path):
         with pytest.raises(SystemExit):
             m._execute([specs[i] for i in m.APPROVED_DIGESTS], tmp_path / "run", "op-1")
     assert not any(c[:3] == ["docker", "rm", "-f"] for c in calls)
+    assert any(c[:3] == ["docker", "ps", "-a"] for c in calls)   # reached the pre-start check
+    rep = next((tmp_path / "run").glob("results.json")).read_text(encoding="utf-8")
+    assert "secbench-* container present before start" in rep
+
+
+def test_remote_docker_context_is_refused(tmp_path, monkeypatch):
+    m = _load()
+    monkeypatch.setenv("DOCKER_HOST", m.APPROVED_DOCKER_HOST)
+    monkeypatch.setenv("DOCKER_CONTEXT", "remote")
+    with mock.patch.object(m.subprocess, "run", side_effect=AssertionError("docker called")):
+        with pytest.raises(SystemExit):
+            m._execute([], tmp_path / "run", "op-1")
 
 
 def test_plan_is_default_and_execute_needs_recorded_id(monkeypatch):

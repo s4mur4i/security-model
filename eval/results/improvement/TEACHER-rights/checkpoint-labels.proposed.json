@@ -1,0 +1,94 @@
+{
+ "_note": "PROPOSED labels only; key = checkpoint dir; apply by adapter_model_sha256 / verified parentage",
+ "labels": {
+  "hermes4-14b-v1": {
+   "adapter_model_sha256": "355d5922a2e4818074a29c09aa791e97931be021de5666c26b4ecf55c782b7f6",
+   "mtime_utc": "2026-12-05T01:55:50+00:00",
+   "label": "trained on restricted/unclear-rights teacher data: 65 teacher rows, of which 30 are flagged (gpt-4.1-mini 10 UNCLEAR/potential restriction; qwen3-coder via an unknown OpenRouter provider 15 UNCLEAR; pentest-v7 Llama-3.1-derived output 5, conditional naming duty if distributed). The other 35 rows are from local Apache-2.0 Qwen models (provisional)."
+  },
+  "merged-hermes4-14b-v1": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-12-05T02:10:26+00:00",
+   "label": "trained on restricted/unclear-rights teacher data: 65 teacher rows, of which 30 are flagged (gpt-4.1-mini 10 UNCLEAR/potential restriction; qwen3-coder via an unknown OpenRouter provider 15 UNCLEAR; pentest-v7 Llama-3.1-derived output 5, conditional naming duty if distributed). The other 35 rows are from local Apache-2.0 Qwen models (provisional). [descendant per docs; parentage not digest-verified]"
+  },
+  "merged-v11": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-12-04T20:59:00+00:00",
+   "label": "0 known teacher-win rows in the inspected mlx snapshot [descendant per docs]"
+  },
+  "merged-v6": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-11-29T18:21:04+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "merged-v7": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-12-02T17:50:15+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "merged-v8": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-12-02T21:02:39+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "merged-v9": {
+   "adapter_model_sha256": null,
+   "mtime_utc": "2026-12-03T18:58:39+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v10": {
+   "adapter_model_sha256": "e680cc7c45ad1395f269e63571d8df3cf94ebb23bb0d0b04caff24484f8a0a47",
+   "mtime_utc": "2026-12-03T19:59:35+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v11": {
+   "adapter_model_sha256": "0731a7b7fc0ce41b464e51af80c89a02964b67df2163befa25891916fafc0ac1",
+   "mtime_utc": "2026-12-04T20:48:19+00:00",
+   "label": "0 known teacher-win rows in the inspected mlx snapshot (lineage per docs + mtime)"
+  },
+  "pentest-lora-v4": {
+   "adapter_model_sha256": "a87345fbb3dd670acee5833c0573231f539c251f32e2eab06c7d1f19634c18c1",
+   "mtime_utc": "2026-11-28T10:36:14+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v5": {
+   "adapter_model_sha256": "6da5ee83002710998a66bde44f3c738dd9fef426804f51bc9e1b6e136c805437",
+   "mtime_utc": "2026-11-29T06:02:31+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v5-dpo": {
+   "adapter_model_sha256": "5ebbdbd1690c5f5183b89c2c09e8173056c36b68e8659dff3b68faf0eb5fc8d2",
+   "mtime_utc": "2026-11-29T08:29:51+00:00",
+   "label": "teacher exposure unknown (DPO inputs not recorded)"
+  },
+  "pentest-lora-v6": {
+   "adapter_model_sha256": "40fcf1ae52f06224663f7bb77d2bc2a85f0d9a86cd83fad28eeb705bc82aed7e",
+   "mtime_utc": "2026-11-29T16:56:39+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v6-dpo": {
+   "adapter_model_sha256": "8512b2344a9d5b7b79edde8087fef97b95469cd954512b1483be6f33c2e789c5",
+   "mtime_utc": "2026-11-29T17:09:06+00:00",
+   "label": "teacher exposure unknown (DPO inputs not recorded)"
+  },
+  "pentest-lora-v7": {
+   "adapter_model_sha256": "69429c8b31b08326dc50e40e3c1753210bc61fc20d770a3dae71b7a99decdfa0",
+   "mtime_utc": "2026-12-02T17:39:02+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v8": {
+   "adapter_model_sha256": "74167b1f025f6fa71852a8fe87575d82f7325af89d9bd4d15a8db2b8c22ab08f",
+   "mtime_utc": "2026-12-02T20:48:16+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  },
+  "pentest-lora-v9": {
+   "adapter_model_sha256": "3a9a947eab718eabec7b0d9d872c140823e96f63af3758b3c29ec15f1b1afa19",
+   "mtime_utc": "2026-12-03T18:47:40+00:00",
+   "label": "no evidence of exposure to the identified hosted-API runs (checkpoint mtime precedes them); local-teacher exposure unknown"
+  }
+ },
+ "ollama_tags": {
+  "pentest-hermes4-14b@f0fed0ea332a": "trained on restricted/unclear-rights teacher data: 65 teacher rows, of which 30 are flagged (gpt-4.1-mini 10 UNCLEAR/potential restriction; qwen3-coder via an unknown OpenRouter provider 15 UNCLEAR; pentest-v7 Llama-3.1-derived output 5, conditional naming duty if distributed). The other 35 rows are from local Apache-2.0 Qwen models (provisional). [tag mapping per docs]",
+  "pentest-v11@3f1fa5775133": "0 known teacher-win rows in the inspected mlx snapshot (lineage per docs + mtime) [tag mapping per docs]"
+ }
+}

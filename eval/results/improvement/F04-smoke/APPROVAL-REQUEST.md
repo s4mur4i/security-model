@@ -13,6 +13,7 @@ training, cloud, promotion all remain separately gated).
 | Cycles | 3 start -> ready -> read -> teardown cycles per target (at most 6 container starts) |
 | Traffic | host -> `127.0.0.1:<published port>` HTTP GET only: readiness polling + strict readiness URL and Juice Shop `GET /api/Challenges`; the driver installs a process-wide urllib opener with NO proxy (env or registry) and NO redirect following, so every request goes directly to loopback |
 | Model / agent / scanners | **none** (no LLM, no `run_tool`, no `run_exploit`, no nmap/nuclei/etc.) |
+| Docker daemon | the driver refuses unless `DOCKER_HOST` is exactly `tcp://127.0.0.1:2375` and `DOCKER_CONTEXT` is unset (no remote daemon) |
 | Network | apps on the existing `secbench-net` (never created by this run; no `AGENT_BENCH_NETWORK` override); lab start refused unless `fail_closed.live_gate_open()` is True |
 | Duration | estimate 10-15 min wall clock (not an enforced deadline) |
 | Driver | [`f04_smoke.py`](f04_smoke.py): `--plan` (default) prints the plan; `--execute` refuses unless `F04_SMOKE_APPROVED` equals the approval id recorded below, consumes it atomically, and the F00a gate is open |
