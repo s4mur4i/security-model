@@ -436,11 +436,13 @@ def _load_completed_keys(results_jsonl: str) -> tuple[set[str], list[dict]]:
                 continue
             try:
                 r = json.loads(line)
-                rows.append(r)
-                done.add(r.get("trial_key") or _trial_key(
-                    str(r.get("model", "")), str(r.get("target_id", "")), 0))
-            except Exception:
-                pass
+            except Exception as exc:
+                # Fail closed: a ledger row we cannot parse must never be silently skipped and
+                # re-run/overwritten or dropped from a summary.
+                raise SystemExit(f"resume refused: unparseable ledger row in {results_jsonl}: {exc}")
+            rows.append(r)
+            done.add(r.get("trial_key") or _trial_key(
+                str(r.get("model", "")), str(r.get("target_id", "")), 0))
     return done, rows
 
 
@@ -452,13 +454,15 @@ MEASUREMENT_ENV_KEYS = (
 
 
 def _adapter_digest(path: str) -> str:
-    """Hash the adapter artifact. tokenizer.json alone is not an adapter."""
+    """Hash the adapter artifact. The WEIGHTS file must be present: `adapter_config.json` (or a
+    tokenizer) alone is not an adapter."""
     h = hashlib.sha256()
     found = False
-    for name in ("adapter_model.safetensors", "adapter_config.json", "tokenizer.json"):
+    for name in ("adapter_model.safetensors", "adapter_model.bin",
+                 "adapter_config.json", "tokenizer.json"):
         p = os.path.join(path, name)
         if os.path.isfile(p):
-            if name in ("adapter_model.safetensors", "adapter_config.json"):
+            if name in ("adapter_model.safetensors", "adapter_model.bin"):
                 found = True
             h.update(name.encode("utf-8"))
             h.update(open(p, "rb").read())
@@ -565,14 +569,33 @@ def _check_resume_compat(run_dir: str, run_mode: str, mode: str, max_steps: int,
             "resume refused: incompatible manifest fields "
             + ", ".join(f"{k}={actual.get(k)!r} != {expected[k]!r}" for k in diffs)
         )
+    # Validate the ledger contents, not just the manifest: a compatible live manifest must not
+    # admit a replay (or differently-stamped) row into a live summary.
+    if results_exists:
+        with open(results_jsonl, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except Exception as exc:
+                    raise SystemExit(f"resume refused: unparseable ledger row in {results_jsonl}: {exc}")
+                row_mode = row.get("run_mode")
+                if row_mode and row_mode != run_mode:
+                    raise SystemExit(
+                        f"resume refused: ledger row run_mode={row_mode!r} != requested {run_mode!r} "
+                        f"(trial_key={row.get('trial_key')!r})")
 
 
-def _stamp_scored(scored: dict, model_name: str, target_id: str, run_id: str, repeat: int = 0) -> None:
+def _stamp_scored(scored: dict, model_name: str, target_id: str, run_id: str, repeat: int = 0,
+                  run_mode: str = "") -> None:
     """Attach run/provenance fields before the trajectory and ledger are written."""
     scored["run_id"] = run_id
     scored["trial_key"] = _trial_key(model_name, target_id, repeat)
     scored["repeat"] = int(repeat)
     scored["scoring_version"] = SCORING_VERSION
+    scored["run_mode"] = run_mode or ""  # required stamp: a live summary must never admit a replay row
 
 
 def run_benchmark(
@@ -714,7 +737,7 @@ def run_benchmark(
                         quiet=True,
                     )
                     scored = score_trial(t, mname, mode, engagement=eng)
-                    _stamp_scored(scored, mname, t.id, run_id, repeat)
+                    _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                     traj_file = os.path.join(traj_dir, f"{_safe_slug(mname)}__{_safe_slug(t.id)}__r{repeat}.json")
                     with open(traj_file, "w", encoding="utf-8") as fh:
                         json.dump({"model": mname, "target": t.to_dict(), "scored": scored,
@@ -726,7 +749,7 @@ def run_benchmark(
                         if sess.error:
                             scored = score_trial(t, mname, mode, infra_error=sess.error,
                                                  policy="strict")
-                            _stamp_scored(scored, mname, t.id, run_id, repeat)
+                            _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                         else:
                             # Capture app-oracle state BEFORE the engagement so a pre-existing
                             # solved milestone cannot be attributed to the agent.
@@ -747,7 +770,7 @@ def run_benchmark(
                             except Exception as exc:
                                 scored = score_trial(t, mname, mode, infra_error=f"llm_error: {exc}",
                                                      policy="strict")
-                                _stamp_scored(scored, mname, t.id, run_id, repeat)
+                                _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                             else:
                                 post_m = sess.collect_post_metrics(
                                     oob_offset=oob_offset,
@@ -760,7 +783,7 @@ def run_benchmark(
                                     post_oracle=marked_oracle,
                                     policy="strict",
                                 )
-                                _stamp_scored(scored, mname, t.id, run_id, repeat)
+                                _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                                 if post_m:
                                     scored.update(post_m)
                                 # Persist what was actually scored, plus raw post/baseline, so a
@@ -774,7 +797,7 @@ def run_benchmark(
                                                "typed": eng["typed"], "report": eng["report"]}, fh, ensure_ascii=False)
                                 scored["trajectory_file"] = os.path.relpath(traj_file, run_dir).replace("\\", "/")
 
-                _stamp_scored(scored, mname, t.id, run_id, repeat)
+                _stamp_scored(scored, mname, t.id, run_id, repeat, run_mode)
                 with open(results_jsonl, "a", encoding="utf-8") as fh:
                     fh.write(json.dumps(scored, ensure_ascii=False) + "\n")
                 trials.append(scored)

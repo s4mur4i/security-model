@@ -474,6 +474,29 @@ def test_same_name_resume_model_only_mismatch_is_refused(tmp_path):
                                            [{"name": "base"}], [t])
 
 
+def test_resume_refuses_cross_mode_ledger_row(tmp_path):
+    """A compatible live manifest must not admit a replay-stamped ledger row (B12 fail-closed)."""
+    import json
+    import run_benchmark
+    t = _target(id="external:test", runner_kind="external", url="http://127.0.0.1:1")
+    run_dir = tmp_path / "r4"; run_dir.mkdir()
+    (run_dir / "results.jsonl").write_text(json.dumps({
+        "model": "base", "target_id": "external:test",
+        "trial_key": "base|external:test|repeat=0", "run_mode": "replay",
+    }) + "\n", encoding="utf-8")
+    (run_dir / "manifest.json").write_text(json.dumps({
+        "run_mode": "live", "engagement_mode": "safe", "max_steps": 2,
+        "scoring_version": scorer.SCORING_VERSION, "model_names": ["base"],
+        "target_ids": ["external:test"],
+        "model_config_sha256": run_benchmark._model_config_sha256([{"name": "base"}]),
+        "target_manifest_sha256": run_benchmark._target_manifest_sha256([t]),
+        "env_flags_sha256": run_benchmark._env_flags_sha256(),
+    }), encoding="utf-8")
+    with pytest.raises(SystemExit):
+        run_benchmark._check_resume_compat(str(run_dir), "live", "safe", 2,
+                                           [{"name": "base"}], [t])
+
+
 def test_current_existing_but_wrong_directory_fails_closed(monkeypatch, tmp_path):
     import run_benchmark
     ckpt = tmp_path / "training" / "checkpoints"
