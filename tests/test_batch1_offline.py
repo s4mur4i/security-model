@@ -645,10 +645,9 @@ def test_baseline_unknown_blocks_oracle_attribution():
 
 
 def test_oracle_class_only_report_scores_class_level_true():
-    """Documents the v13 PASS: a grounded class-only report over two same-class expected variants
-    scores VTS/RVS True at CLASS level. This is a milestone-precision ambiguity, not a false
-    positive: the oracle verified an eligible SQLi milestone and SQLi is exactly what was asserted;
-    the score does not establish which variant (login vs blind) the report identified."""
+    """A grounded class-only report over two same-class variants scores class-level success but NOT
+    variant-specific VTS/RVS: with same-class alternatives, class matching cannot identify WHICH
+    variant the report names, so only success/detection credit is granted (critic-corrected)."""
     t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
                 runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
                 oracle_expected=["SQL Injection (login)", "SQL Injection (blind)"])
@@ -659,8 +658,9 @@ def test_oracle_class_only_report_scores_class_level_true():
                                "remediation": "fix"}])
     row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
     assert row["oracle_attributed"] is True
-    assert row["vts"] is True
-    assert row["rvs"] is True
+    assert row["success"] is True      # class-level: a SQLi was found and grounded
+    assert row["vts"] is False         # variant-specific credit withheld (ambiguous variant)
+    assert row["rvs"] is False
 
 
 def test_oracle_wrong_variant_not_credited():

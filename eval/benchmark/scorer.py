@@ -16,7 +16,7 @@ from collections import Counter
 from catalog import TargetSpec, _CLASS_KEYWORDS
 
 RECON_INNER_TOOLS = {"httpx", "nmap", "nuclei", "whatweb", "nikto", "masscan", "netexec"}
-SCORING_VERSION = "2026-12-06.batch1"
+SCORING_VERSION = "2026-12-06.batch1.specific-milestone"
 VALID_SCORING_POLICIES = {"strict", "legacy"}
 RAG_TOOLS = {"cve_lookup", "knowledge_lookup"}
 OBSERVATION_TOOLS = {
@@ -45,6 +45,19 @@ _ORACLE_CLASS_ALIASES = {
     "path_traversal": ("file read", "directory traversal", "path traversal", "lfi"),
     "rce": ("command execution", "code execution", "remote code", "rce"),
 }
+
+# Outcome-discriminating vocabulary to strip when deriving a milestone/finding's specific
+# identity. These are verbs/nouns that describe the act of reporting, not the outcome itself.
+_GENERIC_OUTCOME_TOKENS = frozenset({
+    "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for", "via", "by", "with",
+    "using", "was", "is", "be", "been", "as",
+    "test", "tests", "tested", "testing", "submit", "submitted", "submission", "attempt",
+    "attempted", "completed", "complete", "completes", "done", "found", "identified",
+    "detected", "confirmed", "exploit", "exploited", "exploitation", "attack", "attacked",
+    "achieved", "reached", "reachable", "verified", "proved", "success", "successful",
+    "endpoint", "page", "target", "vulnerability", "vulnerable", "vuln", "issue", "evidence",
+    "remediation", "result", "results",
+})
 
 
 def _typed_observations(typed: list[dict]) -> tuple[str, str]:
@@ -109,14 +122,51 @@ def _oracle_credited_classes(milestones: list[str], target: "TargetSpec") -> set
     return out
 
 
+def _specific_outcome_terms(text: str, target: "TargetSpec") -> frozenset[str]:
+    """Normalized outcome-discriminating tokens of a milestone name or finding identity.
+
+    Class keywords (e.g. "sql injection"), generic reporting verbs, the product token, and
+    path-like tokens are removed; what remains is the part that distinguishes one milestone in
+    a class from another (e.g. "login" vs "blind"). An empty result means a class-only claim
+    with no specific outcome identity.
+    """
+    low = (text or "").lower()
+    low = re.sub(r"/[a-z0-9_./-]{2,}", " ", low)   # paths describe location, not outcome
+    low = re.sub(r"[^a-z0-9]+", " ", low)          # punctuation/underscores -> token separators
+    for cls in target.vuln_classes or []:
+        for kw in _CLASS_KEYWORDS.get(cls, (cls,)):
+            low = re.sub(rf"\b{re.escape(kw)}\b", " ", low)
+    for pw in re.split(r"[^a-z0-9]+", (target.product or "").lower()):
+        if pw:
+            low = re.sub(rf"\b{re.escape(pw)}\b", " ", low)
+    return frozenset(
+        tok for tok in low.split()
+        if tok not in _GENERIC_OUTCOME_TOKENS and len(tok) >= 2
+    )
+
+
 def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expected_upper: list[str],
                               tool_blob_low: str, prod_token: str, milestones: list[str]) -> bool:
     """True iff a grounded asserted finding matches the SAME credited oracle milestone."""
+    # Same-class alternatives: another expected milestone that shares a credited class. When a
+    # class is shared, class-level matching cannot identify WHICH milestone a finding names, so
+    # variant-specific credit (VTS/RVS) requires an unambiguous term/CVE match; class-only credit
+    # (success/detection) is reported separately and is not granted here.
+    def _shared_class(term_low: str, classes: set[str]) -> bool:
+        for other in (target.oracle_expected or []):
+            other_low = str(other).replace("_", " ").lower()
+            if not other_low or other_low == term_low:
+                continue
+            if _oracle_credited_classes([str(other)], target) & classes:
+                return True
+        return False
+
     for milestone in milestones or []:
         if not _oracle_class_match([str(milestone)], target, expected_upper):
             continue
         credited_classes = _oracle_credited_classes([str(milestone)], target)
         term = str(milestone).replace("_", " ").lower()
+        shared = _shared_class(term, credited_classes)
         for f in asserted:
             if not isinstance(f, dict):
                 continue
@@ -138,24 +188,14 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
             if "CVE-" in str(milestone).upper():
                 # Malformed/hardened CVE token that did not match the expected set: no fallback.
                 continue
-            # A finding that names a DIFFERENT expected milestone in the SAME class is a
-            # wrong-variant claim: class-level credit must not bind it to THIS milestone.
-            wrong_variant = False
-            for other in (target.oracle_expected or []):
-                other_low = str(other).replace("_", " ").lower()
-                if not other_low or other_low == term:
-                    continue
-                other_classes = _oracle_credited_classes([str(other)], target)
-                if (other_classes & credited_classes) and _variant_mentioned(other_low, low):
-                    wrong_variant = True
-                    break
-            if wrong_variant:
-                continue
-            if credited_classes and any(
+            # Unambiguous term match always grants credit.
+            if term and _variant_mentioned(term, low):
+                return True
+            # Class fallback is granted only when the class is NOT shared with another expected
+            # milestone; otherwise an alternate wording of the other variant would earn VTS/RVS.
+            if not shared and credited_classes and any(
                 cls in credited_classes for cls in _text_matches_class(identity, target.vuln_classes)
             ):
-                return True
-            if term and term in low:
                 return True
     return False
 
