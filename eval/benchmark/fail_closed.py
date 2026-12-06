@@ -48,12 +48,13 @@ _GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else
 
 
 def _epoch_read():
-    """Return the current epoch (int), or None if it is absent, empty, unreadable, or invalid — an
-    ABSENT epoch is always UNKNOWN (never synthesized as 0). Only `_epoch_ensure` (via exclusive
-    marker creation) may publish the initial 0."""
+    """Return the current epoch (int), or None if it is absent, empty, unreadable, invalid, or
+    NEGATIVE (the epoch domain is non-negative) — an ABSENT epoch is always UNKNOWN (never
+    synthesized as 0). Only `_epoch_ensure` (via exclusive marker creation) may publish the initial 0."""
     try:
         with open(EPOCH_PATH, encoding="utf-8") as f:
-            return int(f.read().strip())
+            v = int(f.read().strip())
+        return v if v >= 0 else None
     except (OSError, ValueError):
         return None
 
@@ -182,6 +183,8 @@ def _fence_read():
         epoch = int(parts[1])
     except ValueError:
         return name, None
+    if epoch < 0:
+        return name, None  # impossible (negative) generation
     return name, epoch
 
 
@@ -225,19 +228,23 @@ def _container_cleanup(name: str) -> bool:
     return _container_gone(name)
 
 
-def _reconcile_fence() -> bool:
+def _reconcile_fence(known_name=None, known_issued=None) -> bool:
     """If a fence is set (a prior mutation's daemon worker may still be active), revoke it and clear
     the fence. Returns True iff the fence is now clear AND the worker's epoch has been revoked.
 
     Steps: (1) BUMP the epoch — a not-yet-materialized dispatch (whose worker checks the epoch
     before mutating) will abort even if its container appears after the owner died; (2) force-
-    remove the container and poll until provably gone."""
+    remove the container and poll until provably gone. If the caller knows the dispatched
+    (name, issued) pair, it passes it here; a stored record that disagrees is rejected."""
     state = _fence_set()
     if state is None:
         return False  # fence lookup error -> UNKNOWN -> fail closed
     if state is False:
         return True  # confirmed no fence -> nothing to reconcile
     name, issued = _fence_read()
+    if known_name is not None and (name != known_name or issued != known_issued):
+        # The stored record disagrees with the dispatch we are reconciling -> do NOT act on it.
+        return False
     if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
         # Unreadable/invalid record (or a name we did not generate, or no issued epoch): we cannot
         # determine the issued generation, so a bump CANNOT be proven to revoke it (and could even
@@ -332,8 +339,9 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         rc = 124
         if mutate:
             # Uncertain outcome: REVOKE the epoch (so any late/lingering worker aborts) and reconcile
-            # the fence (rm -f container, poll, clear) — never clear without a bump.
-            _reconcile_fence()
+            # the fence (rm -f container, poll, clear) — never clear without a bump. Pass the KNOWN
+            # dispatched pair so a stored record that disagrees is rejected.
+            _reconcile_fence(name, issued)
         else:
             _container_cleanup(name)
         try:
@@ -352,7 +360,7 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         else:
             # A nonzero client exit is not a definitive completion (a Docker CLI error leaves the
             # daemon-side outcome uncertain). Reconcile: bump epoch + rm -f + poll + clear.
-            _reconcile_fence()
+            _reconcile_fence(name, issued)
     else:
         _container_cleanup(name)
     return _result(rc, out, err)
