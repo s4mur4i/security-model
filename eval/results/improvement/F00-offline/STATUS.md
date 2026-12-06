@@ -1,6 +1,6 @@
 # F00-offline Batch 1 — status
 
-Observed HEAD at final capture: `558d637`; the task contract baseline was `91fc8c9`. The checkout
+Observed HEAD at final capture: `1156dff`; the task contract baseline was `91fc8c9`. The checkout
 moved repeatedly during the task because the containment implementer continued working; no
 F00a-owned code file was edited here. The worktree changes for this cleanup are:
 `eval/benchmark/{scorer,oracles,run_benchmark}.py` and the evaluation-fixture migration in
@@ -8,7 +8,7 @@ F00a-owned code file was edited here. The worktree changes for this cleanup are:
 
 ## Exact snapshot
 
-- Git HEAD: `558d637` (the Batch 1 file hashes below are the exact reviewed content).
+- Git HEAD: `1156dff` (the Batch 1 file hashes below are the exact reviewed content).
 - `sha256(scorer.py)` = `0B229FCA…`
 - `sha256(run_benchmark.py)` = `8A295105…`
 - `sha256(oracles.py)` = `CCDD80C7…`

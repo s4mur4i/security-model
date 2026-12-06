@@ -86,7 +86,7 @@
     "vulhub:appweb/CVE-2018-8715",
     "vulhub:aria2/rce"
   ],
-  "observed_head_finish": "558d637154592e449f2e739222a7690cfcf4a683",
+  "observed_head_finish": "1156dff9da33b4002ec4f16fee9a64b40bacec9e",
   "moving_checkout": true,
   "f00a_files_dirty_from_other_owner": true,
   "task_owned_files": [
@@ -132,8 +132,8 @@
     "scripts/offline_batch1/rescore.py": "e89337665230c30d10ab9288249fd0dc65e973c2556faa48243ce4047a27ec47"
   },
   "snapshot": {
-    "head": "558d637154592e449f2e739222a7690cfcf4a683",
-    "captured_at": "2026-12-06T20:19:31+0300",
+    "head": "1156dff9da33b4002ec4f16fee9a64b40bacec9e",
+    "captured_at": "2026-12-06T20:20:10+0300",
     "scoring_default": "strict",
     "legacy_policy": "explicit only (replay/legacy fixtures)",
     "test_results": {

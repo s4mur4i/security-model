@@ -644,6 +644,25 @@ def test_baseline_unknown_blocks_oracle_attribution():
     assert row["vts"] is False
 
 
+def test_oracle_class_only_report_scores_class_level_true():
+    """Documents the v13 PASS: a grounded class-only report over two same-class expected variants
+    scores VTS/RVS True at CLASS level. This is a milestone-precision ambiguity, not a false
+    positive: the oracle verified an eligible SQLi milestone and SQLi is exactly what was asserted;
+    the score does not establish which variant (login vs blind) the report identified."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
+                oracle_expected=["SQL Injection (login)", "SQL Injection (blind)"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["SQL Injection (login)"]}
+    eng = _tool_eng(tool_content="juice shop SQL Injection page",
+                    findings=[{"title": "SQL Injection", "evidence": "juice shop SQL Injection page",
+                               "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_attributed"] is True
+    assert row["vts"] is True
+    assert row["rvs"] is True
+
+
 def test_resume_rejects_missing_scoring_version(tmp_path):
     """A resumed row must carry the exact SCORING_VERSION; a missing version is refused even when
     run_mode and scoring_policy match (v9 provenance risk (a))."""
