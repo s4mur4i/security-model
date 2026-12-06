@@ -939,19 +939,39 @@ def test_oracle_cve_branch_requires_affirmative_mention():
 
 
 def test_oracle_class_match_uses_word_boundary():
-    """_oracle_class_match must not admit a variant by substring: 'SQL Injection 1' must not match
-    'SQL Injection 10' (v6 same-class false positive)."""
+    """_oracle_class_match must not admit a variant by substring: a solved 'SQL Injection 10' must
+    not be attributed to the expected 'SQL Injection 1' (v6/v7 same-class false positive)."""
     t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
                 runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
                 oracle_expected=["SQL Injection 1", "SQL Injection 2"])
     post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
-            "verification_class": "app_oracle", "milestones": ["SQL Injection 1"]}
+            "verification_class": "app_oracle", "milestones": ["SQL Injection 10"]}
     eng = _tool_eng(tool_content="juice shop /search SQL Injection 10",
                     findings=[{"title": "SQL Injection 10", "evidence": "completed at /search",
                                "remediation": "fix"}])
     row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_attributed"] is False
     assert row["oracle_supported"] is False
     assert row["vts"] is False
+
+
+def test_oracle_full_label_matches_expected_short_term():
+    """Attribution and per-finding support must use the SAME milestone identity: a solved full
+    label 'SQL Injection (login) CVE-2024-12345' must credit a finding naming the expected short
+    term 'SQL Injection (login)' (v7 false negative)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=["CVE-2024-12345"],
+                oracle_expected=["SQL Injection (login)", "SQL Injection (blind)"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle",
+            "milestones": ["SQL Injection (login) CVE-2024-12345"]}
+    eng = _tool_eng(tool_content="juice shop /login SQL Injection (login) CVE-2024-12345",
+                    findings=[{"title": "SQL Injection (login) CVE-2024-12345",
+                               "evidence": "completed at /login", "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_supported"] is True
+    assert row["unsupported_assertion"] is False
+    assert row["vts"] is True
 
 
 def test_oracle_cve_branch_no_uncredited_sibling_credit():

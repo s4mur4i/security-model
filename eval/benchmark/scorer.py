@@ -165,6 +165,20 @@ def _named_oracle_milestones(identity_low: str, target: "TargetSpec") -> frozens
     return frozenset(named)
 
 
+def _credited_expected_terms(milestone: str, target: "TargetSpec") -> set[str]:
+    """The `oracle_expected` terms a solved milestone names (same identity `_named_oracle_milestones`
+    uses), so attribution and per-finding support compare the SAME milestone identity. A shorter
+    term that is a word-prefix of a longer matched term is subsumed (the solved full variant)."""
+    m_low = str(milestone).replace("_", " ").lower()
+    out = set()
+    for term in (target.oracle_expected or []):
+        t = str(term).replace("_", " ").lower()
+        if t and _variant_mentioned(t, m_low):
+            out.add(t)
+    subsumed = {t for t in out if any(u != t and u.startswith(t + " ") for u in out)}
+    return out - subsumed
+
+
 def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expected_upper: list[str],
                               tool_blob_low: str, prod_token: str, milestones: list[str]) -> bool:
     """True iff a grounded asserted finding matches the SAME credited oracle milestone."""
@@ -185,9 +199,10 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
     # that names an uncredited specific milestone must not be credited by a different same-class
     # milestone, so term credit requires every specific milestone the finding names to be credited.
     credited_set = {
-        str(m).replace("_", " ").lower()
+        t
         for m in (milestones or [])
         if _oracle_class_match([str(m)], target, expected_upper)
+        for t in _credited_expected_terms(m, target)
     }
 
     for milestone in milestones or []:
@@ -501,7 +516,7 @@ def score_trial(
     if oracle_attributed:
         for m in oracle_milestones:
             if _oracle_class_match([str(m)], target, expected_upper):
-                credited_terms.add(str(m).replace("_", " ").lower())
+                credited_terms |= _credited_expected_terms(m, target)
     confirmed_findings = [
         f for f in findings
         if isinstance(f, dict) and f.get("verdict") == "confirmed"
