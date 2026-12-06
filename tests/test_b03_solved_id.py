@@ -407,6 +407,44 @@ def test_trailing_newline_cve_is_not_canonical():
                                                                  "solved_ids": ["s-a"]}]))
 
 
+def test_hyphen_joined_cve_range_names_both_endpoints():
+    """v9: 'CVE-A-CVE-B' must name B too (left-boundary tokenization)."""
+    t = _cve_target()
+    f = _f("SQLi CVE-2024-11111 confirmed. Both endpoints of this range are confirmed: "
+           "CVE-2024-11111-CVE-2024-22222.", verdict="confirmed")
+    row = _score(t, _eng(f), _post({"s-a"}))
+    assert row["oracle_credited_outcomes"] == ["x:a"]
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
+def test_non_canonical_cve_token_leaves_claim_unresolved():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111 (and CVE-2024-222)")), _post({"s-a"}))
+    assert row["vts"] is False
+
+
+def test_non_list_declaration_is_invalid_and_blocks_loop_fallback():
+    t = _js()
+    t.oracle_outcomes = {}
+    assert scorer.validate_oracle_outcomes(t)
+    row = _score(t, _eng(_f("DOM XSS", verdict="confirmed")), _post(set()))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_bool_total_and_falsy_execution_flag_are_rejected():
+    import run_benchmark
+    bad = _post({XSS})
+    bad["total"] = True
+    assert _score(_js(), _eng(_f("DOM XSS")), bad)["oracle_observed"] is False
+    bad2 = _post({XSS}, execution_verified=0)
+    assert _score(_js(), _eng(_f("DOM XSS")), bad2)["oracle_observed"] is False
+    post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
+            "item_ids": INV, "solved": 1, "total": len(INV), "base_url": "http://x"}
+    pre = dict(post, oracle_verified=False, solved_ids=[], solved=0, execution_verified=0)
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(pre, post)
+
+
 def test_cross_instance_baseline_is_rejected():
     import run_benchmark
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,

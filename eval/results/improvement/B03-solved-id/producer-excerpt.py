@@ -22,6 +22,10 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
     pre_ids = pre_oracle.get("solved_ids")
     if (pre_oracle.get("read_ok") is True and pre_oracle.get("solved_ids_complete") is True
             and str(pre_oracle.get("oracle") or "") == str(post_oracle.get("oracle") or "")
+            # Same instance: both reads come from the same LabSession base URL (the runner takes
+            # the pre and post reads from one session; this rejects cross-instance pairing).
+            and isinstance(pre_oracle.get("base_url"), str) and pre_oracle.get("base_url")
+            and pre_oracle.get("base_url") == post_oracle.get("base_url")
             and pre_oracle.get("verification_class") == "app_oracle"
             and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
             and pre_oracle.get("execution_verified") is not False
@@ -92,6 +96,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "solved_ids": ids,
             "solved_ids_complete": complete,
             "item_ids": item_ids,
+            "base_url": base_url.rstrip("/"),  # instance provenance for baseline pairing
         }
     except Exception:
         return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
@@ -135,6 +140,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "solved_ids": ids,
             "solved_ids_complete": complete,
             "item_ids": item_ids,
+            "base_url": base_url.rstrip("/"),  # instance provenance for baseline pairing
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
