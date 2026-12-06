@@ -30,6 +30,13 @@ def _err(msg: str) -> None:
     print(f"[fail_closed] {msg}", file=sys.stderr)
 
 
+def _remove_path(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 FENCE_PATH = os.path.join(tempfile.gettempdir(), "secbench-failclosed.fence")
 FENCE_DIR = os.path.join(tempfile.gettempdir(), "secbench-failclosed-fence")
 EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
@@ -68,23 +75,18 @@ def _epoch_ensure():
         return _epoch_read()
     except OSError:
         return None  # cannot examine/create the marker -> UNKNOWN (fail closed)
-    # We exclusively created the marker -> genuine first bootstrap. But if the epoch SURVIVES
-    # (marker was lost while the epoch remained), that is an inconsistent state -> refuse it rather
-    # than overwrite the surviving epoch with 0.
-    if _epoch_read() is not None:
-        return None
-    # Publish epoch 0 atomically.
-    tmp = EPOCH_PATH + ".tmp"
+    # We exclusively created the marker (first use). Publish epoch 0 with a NO-OVERWRITE create:
+    # if a (surviving) epoch already exists, that is an inconsistent state, not first use.
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write("0")
-        os.replace(tmp, EPOCH_PATH)
+        fd = os.open(EPOCH_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.write(fd, b"0")
+        os.close(fd)
+    except FileExistsError:
+        _remove_path(EPOCH_INIT_PATH)  # undo our marker so the refusal is PERSISTENT on retry
+        return None
     except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
-        return None  # marker exists without an epoch -> partial -> UNKNOWN
+        _remove_path(EPOCH_INIT_PATH)  # undo our marker (partial bootstrap) -> refuse on retry
+        return None
     return _epoch_read()
 
 
@@ -308,10 +310,12 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         return _result(rc, out, err)
     if mutate:
         if rc == 0:
-            # Confirmed completion: the worker exited successfully. Clean up, then clear the fence.
+            # Confirmed completion: the worker exited successfully. Clean up and clear the fence;
+            # if the container is not provably gone or the fence cannot be cleared, do NOT report
+            # success (install() must fail even though the gate stays closed).
             _container_cleanup(name)
-            if _container_gone(name):
-                _fence_clear()
+            if not (_container_gone(name) and _fence_clear()):
+                rc = 1  # completion unconfirmed -> report failure
         else:
             # A nonzero client exit is not a definitive completion (a Docker CLI error leaves the
             # daemon-side outcome uncertain). Reconcile: bump epoch + rm -f + poll + clear.
