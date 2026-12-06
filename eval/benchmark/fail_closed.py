@@ -30,47 +30,129 @@ def _err(msg: str) -> None:
     print(f"[fail_closed] {msg}", file=sys.stderr)
 
 
-def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120) -> subprocess.CompletedProcess:
-    """Run a `docker run` command with a unique container name and a COMPLETION FENCE.
+FENCE_PATH = os.path.join(tempfile.gettempdir(), "secbench-failclosed.fence")
 
-    If the client times out, the daemon-side container may still be running (and a late commit
-    could clobber later changes). We therefore `docker wait` (bounded) for the container's real
-    exit code, and if it is still running, force-remove it — so when this returns, the daemon-side
-    operation is KNOWN to have finished (committed, rejected, or killed). Never raises."""
+
+def _fence_set() -> bool:
+    return os.path.exists(FENCE_PATH)
+
+
+def _fence_write(name: str) -> None:
+    try:
+        with open(FENCE_PATH, "w", encoding="utf-8") as f:
+            f.write(name)
+    except OSError:
+        pass
+
+
+def _fence_read() -> str:
+    try:
+        with open(FENCE_PATH, encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _fence_clear() -> None:
+    try:
+        os.remove(FENCE_PATH)
+    except OSError:
+        pass
+
+
+def _container_gone(name: str) -> bool:
+    """True only if the named container provably no longer exists."""
+    try:
+        chk = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=30)
+        return chk.returncode != 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False  # cannot confirm gone -> treat as present (fail closed)
+
+
+def _container_cleanup(name: str) -> bool:
+    try:
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return _container_gone(name)
+
+
+def _reconcile_fence() -> bool:
+    """If a fence is set (a prior mutation's daemon worker may still be running), stop that worker
+    and clear the fence. Returns True iff the fence is now clear (the worker is provably gone)."""
+    if not _fence_set():
+        return True
+    name = _fence_read()
+    if not name:
+        _fence_clear()
+        return True
+    if _container_gone(name):
+        _fence_clear()
+        return True
+    _container_cleanup(name)
+    if _container_gone(name):
+        _fence_clear()
+        return True
+    return False  # worker still present -> fence remains
+
+
+def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: bool = False) -> subprocess.CompletedProcess:
+    """Run a `docker run` command with a unique name, cleaning up the container afterward.
+
+    MUTATING operations (`mutate=True`) additionally manage a PERSISTENT completion fence: the
+    fence is written BEFORE dispatch and cleared only when the worker is provably finished (normal
+    exit, `docker wait` confirming exit, or force-removed and confirmed gone). If the worker cannot
+    be confirmed stopped, the fence REMAINS so later mutations and the live gate stay closed until
+    `_reconcile_fence` proves the worker is gone — even if this process dies. Read-only operations
+    (`mutate=False`, e.g. `iptables-save`) do NOT touch the fence, so a concurrent verify() cannot
+    clear a mutation's fence. Never raises."""
     import time
     name = f"secbench-{os.getpid()}-{time.time_ns()}"
     full = ["docker", "run", "--name", name] + argv
     text = input_bytes is None
+    if mutate:
+        _fence_write(name)
     try:
         res = subprocess.run(full, input=input_bytes, capture_output=True, text=text, timeout=timeout)
-        try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-        return res
     except subprocess.TimeoutExpired as e:
         rc = 124
+        confirmed = False
         try:
             w = subprocess.run(["docker", "wait", name], capture_output=True, text=True, timeout=30)
             if w.returncode == 0 and (w.stdout or "").strip().isdigit():
                 rc = int((w.stdout or "").strip())
+                confirmed = True  # daemon-side worker exited; its code is known
         except (subprocess.TimeoutExpired, OSError):
-            pass
-        try:
-            subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
-        except (subprocess.TimeoutExpired, OSError):
-            pass
-        return subprocess.CompletedProcess(argv, rc, e.stdout or ("" if text else b""), e.stderr or ("" if text else b""))
+            confirmed = False
+        if not confirmed:
+            if not _container_cleanup(name):
+                # worker still present -> UNCONFIRMED; leave a mutation fence set (fail closed)
+                return subprocess.CompletedProcess(argv, 124, e.stdout or ("" if text else b""),
+                                                  e.stderr or ("" if text else b""))
+        else:
+            _container_cleanup(name)
+        if mutate:
+            _fence_clear()
+        return subprocess.CompletedProcess(argv, rc, e.stdout or ("" if text else b""),
+                                           e.stderr or ("" if text else b""))
     except OSError as e:
-        return subprocess.CompletedProcess(argv, 127, "" if text else b"", str(e) if text else str(e).encode("utf-8", "replace"))
+        # docker unavailable: a mutating worker may still be running daemon-side -> leave the fence.
+        return subprocess.CompletedProcess(argv, 127, "" if text else b"",
+                                           str(e) if text else str(e).encode("utf-8", "replace"))
+    # normal path: a foreground `docker run` returning means the worker exited (or never started).
+    _container_cleanup(name)
+    if mutate:
+        _fence_clear()
+    return res
 
 
-def _vm(cmd: list[str]) -> subprocess.CompletedProcess:
-    """Run a command inside the daemon VM (privileged, host netns) with a completion fence. Never
-    raises: a timeout or launch failure is returned as a nonzero CompletedProcess."""
+def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
+    """Run a command inside the daemon VM (privileged, host netns). `mutate=True` also manages the
+    completion fence. Never raises: a timeout or launch failure is returned as a nonzero
+    CompletedProcess."""
     argv = ["--privileged", "--pid=host", "--network=host",
             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd
-    return _docker_run(argv, timeout=120)
+    return _docker_run(argv, timeout=120, mutate=mutate)
 
 
 def _docker_available() -> bool:
@@ -272,7 +354,7 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
     a late commit cannot outlive this call. Never raises."""
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
-    return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120)
+    return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True)
 
 
 def _rewrite_table(table: str, rules: list[str]) -> str:
@@ -382,20 +464,28 @@ def _network_profile(net: str, subnet: str) -> str:
         info = json.loads(chk.stdout or "[]")[0]
     except Exception:
         return "unknown"
-    # Guard against unexpected-but-valid JSON shapes (e.g. IPAM: null, Options: null) without
-    # raising: any field we cannot read makes the profile UNKNOWN, not "managed".
-    try:
-        opts = info.get("Options") or {}
-        config = (info.get("IPAM") or {}).get("Config") or []
-        if (info.get("Driver") == "bridge"
-                and info.get("Internal") is False
-                and len(config) == 1                       # exactly one IPAM entry
-                and config[0].get("Subnet") == subnet      # that one entry is the expected subnet
-                and info.get("EnableIPv6") is False        # explicitly false
-                and opts.get("com.docker.network.bridge.enable_icc") == "false"):
-            return "managed"
-    except (AttributeError, TypeError, KeyError):
+    if not isinstance(info, dict):
         return "unknown"
+    # Any required field we cannot read (missing or null) makes the profile UNKNOWN, not "foreign":
+    # "foreign" means we successfully read a complete profile that does not match.
+    driver = info.get("Driver")
+    internal = info.get("Internal")
+    enable_ipv6 = info.get("EnableIPv6")
+    opts = info.get("Options")
+    ipam = info.get("IPAM")
+    if (driver is None or internal is None or enable_ipv6 is None
+            or not isinstance(opts, dict) or not isinstance(ipam, dict)):
+        return "unknown"
+    config = ipam.get("Config")
+    if not isinstance(config, list):
+        return "unknown"
+    if (driver == "bridge"
+            and internal is False
+            and enable_ipv6 is False
+            and len(config) == 1                       # exactly one IPAM entry
+            and config[0].get("Subnet") == subnet      # that one entry is the expected subnet
+            and opts.get("com.docker.network.bridge.enable_icc") == "false"):
+        return "managed"
     return "foreign"
 
 
@@ -419,6 +509,9 @@ def ensure_networks() -> bool:
         return False
     try:
         with _Lock():
+            if not _reconcile_fence():
+                _err("an unconfirmed Docker mutation is still in flight; refusing network changes")
+                return False
             for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
                                 (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
                 p = _network_profile(net, subnet)
@@ -454,6 +547,9 @@ def install(host_gateway: str = "", proxy: str = "") -> bool:
         return False
     try:
         with _Lock():
+            if not _reconcile_fence():
+                _err("an unconfirmed Docker mutation is still in flight; refusing install")
+                return False
             if not fail_closed_ready():
                 return False
             return _install_atomic(gw, pip, ppt)
@@ -473,6 +569,8 @@ def _iptables_absent() -> bool:
     if res.returncode != 0:
         return False  # cannot prove absence
     txt = res.stdout or ""
+    if not txt.strip():
+        return False  # an empty/partial snapshot cannot prove absence
     if _has_decl(txt, CHAIN):
         return False
     chains = _parse_chains(txt)
@@ -508,6 +606,9 @@ def cleanup() -> bool:
         return False
     try:
         with _Lock():
+            if not _reconcile_fence():
+                _err("an unconfirmed Docker mutation is still in flight; refusing cleanup")
+                return False
             pairs = ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
                      (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET))
             # 1. Remove MANAGED networks first (never touch a foreign/absent network).
@@ -527,14 +628,14 @@ def cleanup() -> bool:
                 if p == "unknown":
                     _err(f"cannot verify network {net} removed; keeping firewall")
                     return False
-            # 3. Only now remove the firewall policy.
+            # 3. Only now remove the firewall policy (a MUTATION -> managed by the completion fence).
             res = _vm(["sh", "-c", (
                 f"iptables -D DOCKER-USER -j {CHAIN} 2>/dev/null || true; "
                 f"iptables -D INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || true; "
                 f"iptables -D INPUT -s {EXT_SUBNET} -j DROP 2>/dev/null || true; "
                 f"iptables -F {CHAIN} 2>/dev/null || true; "
                 f"iptables -X {CHAIN} 2>/dev/null || true"
-            )])
+            )], mutate=True)
             if res.returncode != 0:
                 _err(f"iptables cleanup failed (rc={res.returncode}): {_decode(res.stderr)}")
                 return False
@@ -547,6 +648,7 @@ def cleanup() -> bool:
 
 
 def live_gate_open() -> bool:
-    """The unconditional live-execution gate: OPEN only when the networks match AND the
-    effective policy verifies. No env flag or fallback bypasses this."""
-    return fail_closed_ready() and verify()
+    """The unconditional live-execution gate: OPEN only when no unconfirmed Docker mutation is in
+    flight (no fence), the networks match, AND the effective policy verifies. No env flag or
+    fallback bypasses this."""
+    return (not _fence_set()) and fail_closed_ready() and verify()

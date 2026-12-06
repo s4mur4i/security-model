@@ -1719,6 +1719,42 @@ def test_fail_closed_failure_paths(monkeypatch, tmp_path):
     assert fail_closed._iptables_absent() is False
     monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n", ""))
     assert fail_closed._iptables_absent() is True
+    # an empty/partial snapshot cannot prove absence (a client timeout yields no usable dump).
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "", ""))
+    assert fail_closed._iptables_absent() is False
+
+
+def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
+    """The persistent completion fence: a stale fence is cleared when its worker is gone, retained
+    when the worker is still present, and the live gate stays CLOSED while a fence is set."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+
+    monkeypatch.setattr(fail_closed, "FENCE_PATH", str(tmp_path / "fence"))
+    assert fail_closed._reconcile_fence() is True  # no fence
+    assert fail_closed._fence_set() is False
+
+    # worker gone -> reconcile clears the fence
+    fail_closed._fence_write("secbench-dead")
+    monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
+    assert fail_closed._reconcile_fence() is True
+    assert fail_closed._fence_set() is False
+
+    # worker still present -> reconcile fails, fence REMAINS
+    fail_closed._fence_write("secbench-alive")
+    monkeypatch.setattr(fail_closed, "_container_gone", lambda name: False)
+    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: False)
+    assert fail_closed._reconcile_fence() is False
+    assert fail_closed._fence_set() is True
+
+    # the live gate is CLOSED while a fence is set, even if readiness+verify would pass
+    monkeypatch.setattr(fail_closed, "fail_closed_ready", lambda: True)
+    monkeypatch.setattr(fail_closed, "verify", lambda *a, **k: True)
+    assert fail_closed.live_gate_open() is False
+
+    # clear the fence -> the gate can open again
+    fail_closed._fence_clear()
+    assert fail_closed.live_gate_open() is True
 
 
 def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
