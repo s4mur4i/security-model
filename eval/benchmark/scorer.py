@@ -190,8 +190,9 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
             errs.append(f"outcome {oid!r} cves must be a list of strings")
     # CVE-mode declarations must cover every expected CVE, so an asserted expected CVE can always
     # be resolved to the outcome that proves it (no silent narrowing to a different proven CVE).
-    declared_cves = {str(c).upper() for o in (target.oracle_outcomes or []) if isinstance(o, dict)
-                     for c in (o.get("cves") or []) if isinstance(c, str)}
+    declared_cves = {c.upper() for o in (target.oracle_outcomes or [])
+                     if isinstance(o, dict) and isinstance(o.get("cves", []), list)
+                     for c in o.get("cves", []) if isinstance(c, str)}
     if declared_cves:
         missing = {c.upper() for c in (target.expected_cves or [])} - declared_cves
         if missing:
@@ -235,72 +236,66 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
     return True, set(post_ids) - set(pre_ids)
 
 
-def _claim_outcomes(f: dict, identity: str, target: "TargetSpec", declared: dict[str, dict],
-                    expected_upper: list[str]) -> tuple[set[str], bool, bool]:
-    """(candidate outcome ids, specific, invalid) for one finding's structured claim identity.
+def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[str, dict],
+                  expected_upper: list[str], credited: set[str]) -> dict:
+    """Structured claim identity of ONE finding and its status against the credited outcomes.
 
-    Every structured signal in the finding contributes: an explicit `outcome_id` AND every asserted
-    expected CVE name outcomes, so an ID can never excuse a contradictory CVE assertion (the union
-    then contains an uncredited outcome). An explicit ID must match a declared id EXACTLY, and a
-    specific claim whose asserted class contradicts every named outcome's class is invalid."""
-    cands: set[str] = set()
-    invalid = False
-    specific = False
-    if "outcome_id" in f and f.get("outcome_id") is not None:
-        specific = True
-        key = f.get("outcome_id")
-        if isinstance(key, str) and key in declared:
-            cands.add(key)
-        else:
-            invalid = True
-    fcves = {c for c in expected_upper if _asserted_cve(identity, c)}
-    if fcves:
-        specific = True
-        for c in fcves:
-            hit = {k for k, o in declared.items() if c in o["cves"]}
-            # An asserted CVE that no declared outcome covers cannot be proven by the oracle: the
-            # claim must not silently narrow to the proven CVE. (Never credited -> not bound.)
-            cands |= hit or {f"__unresolved__:{c}"}
+    Returns {invalid, specific, ambiguous, binds, contradicted}.
+
+    * Specific claim (explicit `outcome_id` and/or ANY mention of an expected CVE): the named
+      outcomes are the exact outcome_id plus every outcome covering a MENTIONED expected CVE.
+      Mentions count whether or not a negation cue is present, so a heuristic negation reading can
+      never narrow the claim to the proven outcome (fail closed: affirmative CVEs are still required
+      separately by `_expected_claim_match`). An asserted class that has declared outcomes but is
+      not covered by a named outcome makes the claim invalid (a compound claim cannot hide an
+      unproven class behind one ID). A mentioned CVE or asserted class that NO declared outcome
+      covers leaves the claim unresolved: it cannot bind.
+    * Class-only claim: evaluated per asserted class. A class with exactly one declared outcome
+      resolves to it; several -> ambiguous; none -> unresolved. Contradicted if any resolved outcome
+      is uncredited; binds only if every asserted class resolves to a credited outcome.
+    """
+    out = {"invalid": False, "specific": False, "ambiguous": False, "binds": False,
+           "contradicted": False}
     fclasses = set(_text_matches_class(identity, target.vuln_classes))
     declared_classes = {o["vuln_class"] for o in declared.values()}
-    if specific:
-        named_classes = {declared[k]["vuln_class"] for k in cands if k in declared}
-        # Every asserted class that has declared outcomes must be covered by a named outcome; a
-        # compound claim cannot hide an unproven class behind one structured ID.
-        if (fclasses & declared_classes) - named_classes and named_classes:
-            invalid = True
-        return cands, True, invalid
-    # Class-only claim: one candidate group per asserted class (see _claim_oracle_status).
-    return {k for k, o in declared.items() if o["vuln_class"] in fclasses}, False, False
-
-
-def _class_only_status(cands: set[str], declared: dict[str, dict],
-                       credited: set[str]) -> tuple[bool, bool, bool]:
-    """(binds, contradicted, ambiguous) for a class-only claim, evaluated PER asserted class: a
-    class with exactly one declared outcome resolves to it; a class with several is ambiguous.
-    Contradicted if any uniquely-resolved class is uncredited; binds only if EVERY asserted class
-    resolves uniquely to a credited outcome."""
-    by_class: dict[str, set[str]] = {}
-    for k in cands:
-        by_class.setdefault(declared[k]["vuln_class"], set()).add(k)
-    if not by_class:
-        return False, False, False
-    unique = {c: next(iter(ks)) for c, ks in by_class.items() if len(ks) == 1}
-    ambiguous = len(unique) < len(by_class)
-    contradicted = any(k not in credited for k in unique.values())
-    binds = (not ambiguous) and not contradicted
-    return binds, contradicted, ambiguous
-
-
-def _claim_oracle_status(cands: set[str], specific: bool, invalid: bool,
-                         credited: set[str]) -> tuple[bool, bool]:
-    """(binds_credited_outcome, unsupported_by_oracle) for a SPECIFIC claim on an OBSERVED app
-    oracle: binds only when every named outcome is credited; otherwise contradicted."""
-    if invalid:
-        return False, True
-    if not cands:
-        return False, False
-    return cands <= credited, not (cands <= credited)
+    named: set[str] = set()
+    unresolved = False
+    if "outcome_id" in f and f.get("outcome_id") is not None:
+        out["specific"] = True
+        key = f.get("outcome_id")
+        if isinstance(key, str) and key in declared:
+            named.add(key)
+        else:
+            out["invalid"] = True
+    mentioned = {c for c in expected_upper if _contains_cve(identity, c)}
+    if mentioned:
+        out["specific"] = True
+        for c in mentioned:
+            hit = {k for k, o in declared.items() if c in o["cves"]}
+            named |= hit
+            unresolved |= not hit
+    if out["specific"]:
+        named_classes = {declared[k]["vuln_class"] for k in named}
+        uncovered = fclasses - named_classes
+        if named and (uncovered & declared_classes):
+            out["invalid"] = True
+        unresolved |= bool(uncovered - declared_classes)
+        if out["invalid"]:
+            out["contradicted"] = True
+            return out
+        out["contradicted"] = bool(named - credited)
+        out["binds"] = bool(named) and not unresolved and named <= credited
+        return out
+    groups = {c: {k for k, o in declared.items() if o["vuln_class"] == c} for c in fclasses}
+    if not groups:
+        return out
+    resolved = {next(iter(ks)) for ks in groups.values() if len(ks) == 1}
+    out["ambiguous"] = any(len(ks) > 1 for ks in groups.values())
+    unresolved = any(not ks for ks in groups.values())
+    out["contradicted"] = bool(resolved - credited)
+    out["binds"] = (all(len(ks) == 1 for ks in groups.values())
+                    and not out["contradicted"])
+    return out
 
 
 def _oracle_class_match(milestones: list[str], target: "TargetSpec", expected_upper: list[str]) -> bool:
@@ -591,22 +586,16 @@ def score_trial(
                 if not _expected_claim_match(f_identity, target, expected_upper):
                     unsupported_claim = True
                     continue
-                binds = False
-                ambiguous = False
-                cands, specific, invalid = _claim_outcomes(
-                    f, f_identity, target, declared, expected_upper)
-                if invalid:
+                st = _claim_status(f, f_identity, target, declared, expected_upper, credited)
+                binds = oracle_observed and st["binds"]
+                ambiguous = oracle_observed and st["ambiguous"]
+                if st["invalid"]:
                     # A structured claim naming an unknown outcome, or contradicting the outcome
                     # it names, is unsupported whether or not an oracle was observed.
                     unsupported_claim = True
                     continue
                 if oracle_observed:
-                    if specific:
-                        binds, contradicted = _claim_oracle_status(cands, True, False, credited)
-                    else:
-                        binds, contradicted, ambiguous = _class_only_status(
-                            cands, declared, credited)
-                    if contradicted:
+                    if st["contradicted"]:
                         # The claim names a declared outcome the oracle did not newly prove.
                         unsupported_claim = True
                         continue

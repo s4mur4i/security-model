@@ -153,8 +153,11 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         ids = sorted({c["key"] for c in solved_items if isinstance(c.get("key"), str) and c["key"]})
         # Complete only if EVERY item states its solved state as a boolean (an item with a missing
         # or non-boolean flag has unknown state) and every solved item carries a string key.
-        complete = (all(isinstance(c.get("solved"), bool) for c in items)
-                    and all(isinstance(c.get("key"), str) and c["key"] for c in solved_items))
+        complete = (bool(items) and all(isinstance(c.get("solved"), bool) for c in items)
+                    and all(isinstance(c.get("key"), str) and c["key"] for c in items))
+        # The full challenge inventory, so a baseline read that silently omits challenges can be
+        # detected (pre and post inventories must match exactly).
+        item_ids = sorted({c["key"] for c in items if isinstance(c.get("key"), str) and c["key"]})
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
@@ -165,6 +168,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "milestones": names,
             "solved_ids": ids,
             "solved_ids_complete": complete,
+            "item_ids": item_ids,
         }
     except Exception:
         return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
@@ -193,7 +197,10 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
 
         raw_ids = [_wg_id(x) for x in solved]
         ids = sorted({i for i in raw_ids if i})
-        complete = all(isinstance(x.get("solved"), bool) for x in items) and all(raw_ids)
+        all_paths = [_wg_id(x) for x in items]
+        complete = (bool(items) and all(isinstance(x.get("solved"), bool) for x in items)
+                    and all(all_paths))
+        item_ids = sorted({p for p in all_paths if p})
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
@@ -204,6 +211,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "milestones": names,
             "solved_ids": ids,
             "solved_ids_complete": complete,
+            "item_ids": item_ids,
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,

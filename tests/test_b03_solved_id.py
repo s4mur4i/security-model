@@ -1,4 +1,4 @@
-"""B03 structured solved-ID attribution channel — positive and negative fixtures.
+"""B03 structured solved-ID attribution channel â€” positive and negative fixtures.
 
 Strict app-oracle credit binds ONLY through oracle-native solved IDs declared in
 `TargetSpec.oracle_outcomes`; display names / milestone strings are never used. A finding's claim
@@ -19,6 +19,7 @@ import scorer  # noqa: E402
 
 LOGIN, BLIND, XSS, BOARD = ("loginAdminChallenge", "unionSqlInjectionChallenge",
                             "localXssChallenge", "scoreBoardChallenge")
+INV = sorted([LOGIN, BLIND, XSS, BOARD])
 
 
 def _js(**kw):
@@ -252,7 +253,59 @@ def test_cve_mode_declaration_must_cover_expected_cves():
     assert row["vts"] is False
 
 
+def test_double_negation_cannot_narrow_dual_cve_claim():
+    """v3: 'CVE-B confirmed (not a false positive)' must keep B in the claim."""
+    t = _cve_target()
+    f = _f("SQLi CVE-2024-11111 confirmed; CVE-2024-22222 confirmed (not a false positive)")
+    row = _score(t, _eng(f), _post({"s-a"}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
+def test_negated_neighbour_cve_is_conservative_false_negative():
+    """Documented fail-closed limitation: any mention of an unproven expected CVE blocks binding,
+    even when the text appears to negate it (heuristic negation never narrows a claim)."""
+    t = _cve_target()
+    f = _f("Not affected by CVE-2024-22222; confirmed CVE-2024-11111")
+    row = _score(t, _eng(f), _post({"s-a"}))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_compound_class_claim_with_undeclared_class_does_not_bind():
+    t = _js(oracle_outcomes=[{"id": "js:login", "vuln_class": "sqli", "solved_ids": [LOGIN]}])
+    row = _score(t, _eng(_f("SQL injection and DOM XSS")), _post({LOGIN}))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_outcome_id_named_like_internal_marker_cannot_collide():
+    t = _js(vuln_classes=["sqli"], expected_cves=["CVE-2024-22222"], oracle_outcomes=[
+        {"id": "__unresolved__:CVE-2024-22222", "vuln_class": "sqli", "solved_ids": ["s-a"]}])
+    row = _score(t, _eng(_f("SQLi CVE-2024-22222")), _post({"s-a"}))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_malformed_cves_type_does_not_raise():
+    t = _js(oracle_outcomes=[{"id": "a", "vuln_class": "sqli", "cves": 42, "solved_ids": [LOGIN]}])
+    assert scorer.validate_oracle_outcomes(t)
+
+
 # --- baseline / channel integrity (fail closed) ---------------------------------------------
+
+def test_pre_read_with_execution_unverified_or_omitted_inventory_is_rejected():
+    import run_benchmark
+    post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
+            "item_ids": INV}
+    base = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
+            "item_ids": INV}
+    assert run_benchmark._mark_pre_existing(base, post)["pre_existing_ids"] == []
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(
+        dict(base, execution_verified=False), post)
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(
+        dict(base, item_ids=[LOGIN, BLIND, BOARD]), post)   # XSS omitted from the pre inventory
+    js_empty = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": []})
+    assert js_empty["solved_ids_complete"] is False
+
 
 def test_webgoat_unchanged_assignment_is_not_new_end_to_end():
     """v2: identity is assignment.path only; an unchanged solved assignment exposing a different
@@ -387,12 +440,14 @@ def test_mark_pre_existing_records_id_baseline_only_from_good_read():
     import run_benchmark
     post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
             "verification_class": "app_oracle", "solved_ids": [LOGIN, XSS],
-            "solved_ids_complete": True}
+            "solved_ids_complete": True, "item_ids": INV}
     good = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
-            "oracle_verified": True, "solved_ids": [LOGIN], "solved_ids_complete": True}
+            "oracle_verified": True, "solved_ids": [LOGIN], "solved_ids_complete": True,
+            "item_ids": INV}
     assert run_benchmark._mark_pre_existing(good, post)["pre_existing_ids"] == [LOGIN]
     empty = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
-             "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True}
+             "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True,
+             "item_ids": INV}
     assert run_benchmark._mark_pre_existing(empty, post)["pre_existing_ids"] == []
     incomplete = dict(good, solved_ids_complete=False)
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(incomplete, post)

@@ -532,6 +532,11 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             and str(pre_oracle.get("oracle") or "") == str(post_oracle.get("oracle") or "")
             and pre_oracle.get("verification_class") == "app_oracle"
             and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
+            and pre_oracle.get("execution_verified") is not False
+            # Same non-empty challenge inventory on both reads: a pre-read that omits challenges
+            # cannot certify their prior state.
+            and isinstance(pre_oracle.get("item_ids"), list) and pre_oracle.get("item_ids")
+            and pre_oracle.get("item_ids") == post_oracle.get("item_ids")
             and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)):
         out["pre_existing_ids"] = sorted(set(pre_ids))
     if not pre_oracle.get("oracle_verified"):
