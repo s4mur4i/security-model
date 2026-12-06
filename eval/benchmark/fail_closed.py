@@ -114,29 +114,43 @@ def _epoch_ensure():
     return _epoch_read()
 
 
-def _epoch_bump(cur=None) -> bool:
-    """Increment the epoch ATOMICALLY (temp + os.replace) and CONFIRM the new value is durable.
-    When `cur` is supplied, it MUST be the validated predecessor (no second read), so the published
-    value is derived from a checked state rather than a re-read that could have regressed. Returns
-    False if the predecessor is UNKNOWN or the bump did not persist."""
+def _epoch_write(v: int) -> bool:
+    """Write the epoch to `v` ATOMICALLY and confirm it persisted."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    if cur is None:
-        cur = _epoch_read()  # strict: None on absence/unreadable -> no synthesized predecessor
-    if cur is None:
-        return False  # cannot determine the current epoch -> do NOT report a false bump
-    e = cur + 1
     tmp = EPOCH_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(str(e))
+            f.write(str(v))
         os.replace(tmp, EPOCH_PATH)
     except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        _remove_path(tmp)
         return False
-    return _epoch_read() == e  # confirm the bump actually persisted
+    return _epoch_read() == v
+
+
+def _epoch_bump(cur=None) -> bool:
+    """Increment the epoch ATOMICALLY and CONFIRM the new value is durable. When `cur` is supplied it
+    MUST be the validated predecessor (no second read), so the published value is derived from a
+    checked state. Returns False if the predecessor is UNKNOWN or the bump did not persist."""
+    if cur is None:
+        cur = _epoch_read()  # strict: None on absence/unreadable -> no synthesized predecessor
+    if cur is None:
+        return False
+    return _epoch_write(cur + 1)
+
+
+def _issue_token():
+    """Issue a FRESH, strictly-increasing token for a dispatch: bootstrap the store if needed, read
+    the current epoch, return `epoch + 1`, and advance the epoch to that token so the worker's guard
+    matches it. Returns None on failure (fail closed). Each dispatch thus gets a unique token even
+    after a success (which does not itself bump the epoch)."""
+    base = _epoch_ensure()
+    if base is None:
+        return None
+    token = base + 1
+    if not _epoch_write(token):
+        return None
+    return token
 
 
 def _epoch_store_ready() -> bool:
@@ -471,9 +485,9 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     nsenter = ["nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"]
     e = None
     if mutate:
-        e = _epoch_ensure()
+        e = _issue_token()
         if e is None:
-            return subprocess.CompletedProcess(cmd, 127, "", "cannot read fence epoch (fail closed)")
+            return subprocess.CompletedProcess(cmd, 127, "", "cannot issue fence token (fail closed)")
         # Run the epoch guard in the CONTAINER mount namespace (where /fence is mounted), then
         # exec nsenter only after the epoch check passes.
         argv += ["-v", f"{FENCE_DIR}:/fence:ro"]
@@ -681,9 +695,9 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
     translation and turns `\\n` into `\\r\\n`, which makes `iptables-restore` reject the table
     (``table name 'filter\n' invalid``). A timeout is fenced (wait-then-kill) by `_docker_run`, so
     a late commit cannot outlive this call. Never raises."""
-    e = _epoch_ensure()
+    e = _issue_token()
     if e is None:
-        return subprocess.CompletedProcess([], 127, b"", b"cannot read fence epoch (fail closed)")
+        return subprocess.CompletedProcess([], 127, b"", b"cannot issue fence token (fail closed)")
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
             "-v", f"{FENCE_DIR}:/fence:ro",
             "alpine:latest",
