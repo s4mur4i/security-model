@@ -300,7 +300,11 @@ def _run(cmd, timeout):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
         out = _strip_docker_pull_noise(p.stdout + "\n" + p.stderr)
-        return out or f"[exit {p.returncode}, no output]"
+        if p.returncode != 0:
+            # Surface the failure explicitly so a permission denial (e.g. from --cap-drop) is a
+            # visible failed scan, never a clean result indistinguishable from success.
+            return f"[exit {p.returncode}] " + (out or "(no output)")
+        return out or "[exit 0, no output]"
     except subprocess.TimeoutExpired:
         return f"[timeout after {timeout}s]"
     except FileNotFoundError:

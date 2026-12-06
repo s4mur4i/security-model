@@ -865,6 +865,20 @@ def test_cap_drop_per_tool_profile():
         assert runner._cap_drop_extra("metasploit") == []
 
 
+def test_run_surfaces_nonzero_exit_status():
+    """F08: a non-zero container exit must surface as '[exit N] ...' so a permission denial from
+    --cap-drop is a visible failed scan, not a clean result."""
+    class _P:
+        returncode = 1
+        stdout = ""
+        stderr = "permission denied"
+    with mock.patch.object(runner.subprocess, "run", return_value=_P()):
+        assert runner._run(["docker", "run", "x"], 10).startswith("[exit 1] permission denied")
+    _P.returncode = 0
+    with mock.patch.object(runner.subprocess, "run", return_value=_P()):
+        assert runner._run(["docker", "run", "x"], 10) == "permission denied"
+
+
 def test_nuclei_volume_mount_preference_and_fallback():
     # AGENT_NUCLEI_USE_VOLUME=0 -> clean fallback to host bind-mount (no volume probe)
     with mock.patch.dict(os.environ, {"AGENT_NUCLEI_USE_VOLUME": "0"}):
