@@ -140,7 +140,8 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         data = fetch_json(base_url.rstrip("/") + "/api/Challenges")
         items = data.get("data") if isinstance(data, dict) else []
         if not isinstance(items, list):
-            return {"oracle": "juice-shop", "oracle_verified": False, "solved": 0, "total": 0, "milestones": []}
+            return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
+                    "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
         names = [str(c.get("name") or c.get("key") or "") for c in solved_items[:20]]
         ids = [str(c.get("key") or "") for c in solved_items[:20] if c.get("key")]
@@ -148,21 +149,25 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
             "verification_class": "app_oracle",
+            "read_ok": True,
             "solved": len(solved_items),
             "total": len(items),
             "milestones": names,
             "solved_ids": ids,
         }
     except Exception:
-        return {"oracle": "juice-shop", "oracle_verified": False, "solved": 0, "total": 0,
-                "milestones": [], "solved_ids": []}
+        return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
+                "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
 
 
 def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict:
     """Query OWASP WebGoat lesson overview endpoint for completed lessons."""
     try:
         data = fetch_json(base_url.rstrip("/") + "/WebGoat/service/lessonoverview.mvc")
-        items = data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
+                    "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
+        items = data
         solved = [x for x in items if isinstance(x, dict) and x.get("solved")]
         names = [str(x.get("assignment", {}).get("name") or x.get("name") or "") for x in solved[:20]]
         ids = [str(x.get("assignment", {}).get("path") or x.get("assignment", {}).get("link") or "")
@@ -172,14 +177,15 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
             "verification_class": "app_oracle",
+            "read_ok": True,
             "solved": len(solved),
             "total": len(items),
             "milestones": names,
             "solved_ids": ids,
         }
     except Exception:
-        return {"oracle": "webgoat", "oracle_verified": False, "solved": 0, "total": 0,
-                "milestones": [], "solved_ids": []}
+        return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
+                "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
 
 
 def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
@@ -188,8 +194,16 @@ def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
     user or modified account state compared to pre-trial baseline)."""
     try:
         data = fetch_json(base_url.rstrip("/") + "/users/v1")
-        users = data.get("users") if isinstance(data, dict) else (data if isinstance(data, list) else [])
-        n_users = len(users) if isinstance(users, list) else 0
+        if isinstance(data, dict):
+            users = data.get("users")
+        elif isinstance(data, list):
+            users = data
+        else:
+            users = None
+        if not isinstance(users, list):
+            return {"oracle": "vampi", "oracle_verified": False, "read_ok": False,
+                    "milestones": []}
+        n_users = len(users)
         milestones = []
         if baseline_user_count is not None and n_users > baseline_user_count:
             milestones.append(f"user_created:{n_users - baseline_user_count}")
@@ -197,11 +211,12 @@ def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
             "oracle": "vampi",
             "oracle_verified": len(milestones) > 0,
             "verification_class": "app_oracle",
+            "read_ok": True,
             "api_users_visible": n_users,
             "milestones": milestones,
         }
     except Exception:
-        return {"oracle": "vampi", "oracle_verified": False, "milestones": []}
+        return {"oracle": "vampi", "oracle_verified": False, "read_ok": False, "milestones": []}
 
 
 def verify_oob_log(target_id: str, log_path: str | None = None,
@@ -217,7 +232,7 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
     path = log_path if log_path is not None else os.environ.get("AGENT_OOB_LOG", "").strip()
     tokens = [t for t in (expected_tokens or []) if t]
     if not path or not os.path.isfile(path) or not tokens:
-        return {"oracle": "oob_log", "oracle_verified": False, "milestones": []}
+        return {"oracle": "oob_log", "oracle_verified": False, "read_ok": False, "milestones": []}
     try:
         with open(path, "rb") as fh:
             if since_offset is not None and since_offset > 0:
@@ -227,6 +242,7 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
         return {
             "oracle": "oob_log",
             "oracle_verified": len(matched) > 0,
+            "read_ok": True,
             # A token in the sink proves the target fetched the URL (reachability). It is not
             # execution proof; the loop's per-finding in-band attestation is the execution path.
             "verification_class": "reachability",
@@ -234,7 +250,7 @@ def verify_oob_log(target_id: str, log_path: str | None = None,
             "milestones": matched[:10],
         }
     except OSError:
-        return {"oracle": "oob_log", "oracle_verified": False, "milestones": []}
+        return {"oracle": "oob_log", "oracle_verified": False, "read_ok": False, "milestones": []}
 
 
 def evaluate_target_oracle(
