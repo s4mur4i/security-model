@@ -974,6 +974,22 @@ def test_oracle_full_label_matches_expected_short_term():
     assert row["vts"] is True
 
 
+def test_oracle_suffix_variant_not_credited():
+    """Longest-match must subsume a SUFFIX shorter term: solving 'Blind SQL Injection 1' must not
+    also credit the suffix 'SQL Injection 1' (v8 #2)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
+                oracle_expected=["SQL Injection 1", "Blind SQL Injection 1"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["Blind SQL Injection 1"]}
+    eng = _tool_eng(tool_content="juice shop /search SQL Injection 1",
+                    findings=[{"title": "SQL Injection 1", "evidence": "completed at /search",
+                               "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["unsupported_assertion"] is True  # the shorter suffix variant was not solved
+    assert row["rvs"] is False
+
+
 def test_oracle_unsolved_cve_claim_is_unsupported():
     """A finding naming an UNSOLVED milestone's expected CVE is a specific unsupported assertion,
     not a class-only claim (v7 #2): the solved milestone's CVE must not rescue the unsolved one."""

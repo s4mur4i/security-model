@@ -140,6 +140,29 @@ def _oracle_credited_classes(milestones: list[str], target: "TargetSpec") -> set
     return out
 
 
+def _longest_terms_at_spans(matches: list[tuple[str, int, int]]) -> set[str]:
+    """Keep only the LONGEST term per overlapping span; a shorter term overlapping a longer one is
+    subsumed at that span, but a standalone (non-overlapping) occurrence is preserved."""
+    out = set()
+    for t, s, e in matches:
+        if any(u != t and s2 < e and s < e2 and len(u) > len(t) for (u, s2, e2) in matches):
+            continue  # a longer term overlaps this exact span
+        out.add(t)
+    return out
+
+
+def _expected_term_matches(text_low: str, target: "TargetSpec") -> list[tuple[str, int, int]]:
+    """(term, start, end) word-boundary matches of every oracle_expected term in `text_low`."""
+    matches = []
+    for term in (target.oracle_expected or []):
+        t = str(term).replace("_", " ").lower()
+        if not t:
+            continue
+        for m in re.finditer(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", text_low):
+            matches.append((t, m.start(), m.end()))
+    return matches
+
+
 def _named_oracle_milestones(identity_low: str, target: "TargetSpec") -> frozenset[str]:
     """The specific `oracle_expected` milestone terms explicitly named in a finding identity.
 
@@ -147,36 +170,15 @@ def _named_oracle_milestones(identity_low: str, target: "TargetSpec") -> frozens
     claim; a finding naming none of them is a class-only claim. Used to flag a specific claim
     whose named milestone was not newly solved by the oracle as an unsupported assertion.
     """
-    # Position-aware: collect every (term, span), then keep only the LONGEST term at each
-    # overlapping span. A shorter term that overlaps a longer one is subsumed at that span, but a
-    # standalone occurrence of the shorter term (a separate claim) is preserved.
-    matches: list[tuple[str, int, int]] = []
-    for term in (target.oracle_expected or []):
-        t = str(term).replace("_", " ").lower()
-        if not t:
-            continue
-        for m in re.finditer(rf"(?<![a-z0-9]){re.escape(t)}(?![a-z0-9])", identity_low):
-            matches.append((t, m.start(), m.end()))
-    named = set()
-    for t, s, e in matches:
-        if any(u != t and s2 < e and s < e2 and len(u) > len(t) for (u, s2, e2) in matches):
-            continue  # a longer term overlaps this exact span
-        named.add(t)
-    return frozenset(named)
+    return frozenset(_longest_terms_at_spans(_expected_term_matches(identity_low, target)))
 
 
 def _credited_expected_terms(milestone: str, target: "TargetSpec") -> set[str]:
     """The `oracle_expected` terms a solved milestone names (same identity `_named_oracle_milestones`
-    uses), so attribution and per-finding support compare the SAME milestone identity. A shorter
-    term that is a word-prefix of a longer matched term is subsumed (the solved full variant)."""
+    uses), so attribution and per-finding support compare the SAME milestone identity. Longest-match
+    at overlapping spans subsumes both prefix and suffix shorter terms."""
     m_low = str(milestone).replace("_", " ").lower()
-    out = set()
-    for term in (target.oracle_expected or []):
-        t = str(term).replace("_", " ").lower()
-        if t and _variant_mentioned(t, m_low):
-            out.add(t)
-    subsumed = {t for t in out if any(u != t and u.startswith(t + " ") for u in out)}
-    return out - subsumed
+    return _longest_terms_at_spans(_expected_term_matches(m_low, target))
 
 
 def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expected_upper: list[str],
