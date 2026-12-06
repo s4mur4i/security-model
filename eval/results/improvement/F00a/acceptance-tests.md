@@ -70,3 +70,48 @@ can PASS. Each row is a test the critic will review and may reproduce.
 > with mocked iptables/iptables-save, and the live rows H1-H3 + B2/E1 reproduced on the real
 > daemon by the specialist agent). No sign-off until the critic reproduces the decisive
 > failure-path tests (B2 shadowed rule, C2 transactional failure, G2 gate, E1 interruption).
+
+## Post-implementation design reconciliation (atomic single-table restore)
+
+Rows C1/E1/E2 were written against a "stage a fresh chain, swap the hook, verify, rollback"
+design. The shipped policy manager instead uses an ATOMIC single-table replacement
+(`iptables-save` → rewrite → `iptables-restore`), which the critic (v4) explicitly recommended
+retaining. This NARROWS those three rows as follows (per critic v6: "either meet that criterion or
+explicitly narrow it"):
+
+- **C1** — there is no "while a tool could run" window in this design: the manager installs/replaces
+  only at benchmark startup, under an exclusive host-side lock, BEFORE any lab/tool container
+  launches (quiescent-start invariant). "Old policy stays effective until the new one is verified,
+  then swaps" is satisfied TRIVIALLY because `iptables-restore` commits atomically: a rejected
+  table changes NOTHING, and a successful commit applies the whole new policy in one step. There is
+  no intermediate "staged but not yet verified" state a tool could observe.
+- **E1** — there is no staging chain to leave dangling. "Interruption mid-replace" reduces to three
+  cases, all safe: (i) an exception before `iptables-restore` (snapshot pre-check reject, lock
+  contention, or a caught `TimeoutExpired`/`OSError`) → NOTHING applied, previous policy retained;
+  (ii) a kill between save and restore → NOTHING applied, previous policy retained; (iii) a kill
+  after the atomic `COMMIT` → the new policy is fully applied. There is no partial state.
+- **E2** — after any of the above, `verify()` reports the effective policy, and `install()` is
+  idempotent and recovers to a verified policy (the lock's stale-lease recovery clears a dead
+  owner's lockdir after `LOCK_TIMEOUT`).
+
+Evidence for the narrowed rows: unit tests (`_install_atomic` fails closed on a rejected restore /
+missing-declaration snapshot; `_Lock` never reclaims a live owner and recovers a dead owner) and
+the specialist live reproduction (`reproduction-live.md`), which also demonstrates the restore
+atomicity (a rejected `iptables-restore` leaves the prior policy intact).
+
+### Concurrent-writer limitation (explicit)
+
+The install path snapshots the filter table, rewrites it, and `iptables-restore`s the result. It
+is not a single kernel-side transaction across snapshot→restore. Two mitigations bound the window:
+
+1. a **stability check** re-snapshots and compares a timestamp/counter-free core; if the rules or
+   chain set changed during the rewrite, install aborts rather than clobbering the change;
+2. the `iptables-restore` commit itself is atomic under the kernel xtables lock, so no OTHER
+   iptables-CLI writer can interleave mid-commit.
+
+The residual window is between the second snapshot and the restore commit (milliseconds). It is
+closed by the **quiescent-start invariant**: the policy manager is the sole firewall writer at
+benchmark startup, before any lab/tool container exists, so Docker's daemon-initiated rule changes
+cannot occur during install. This is an operational precondition, documented here rather than
+claimed as a code-level exclusion.
+

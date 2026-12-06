@@ -132,6 +132,15 @@ class _Lock:
         except (OSError, ValueError):
             return False
 
+    def _owner_pid(self, path=None) -> int | None:
+        p = path or self.path
+        try:
+            with open(os.path.join(p, "owner"), encoding="utf-8") as f:
+                parts = f.read().split()
+            return int(parts[0]) if parts else None
+        except (FileNotFoundError, OSError, ValueError):
+            return None
+
     def _stale(self) -> bool:
         import time
         try:
@@ -141,15 +150,20 @@ class _Lock:
         try:
             with open(os.path.join(self.path, "owner"), encoding="utf-8") as f:
                 parts = f.read().split()
-            pid = int(parts[0]) if parts else None
         except FileNotFoundError:
-            pid = None
-        except (OSError, ValueError):
-            pid = None
-        if pid is None:
+            parts = None  # no owner file yet
+        except OSError:
+            return False  # unreadable metadata -> UNKNOWN ownership -> do NOT reclaim
+        if parts is None:
             # no owner file: a young dir is the winner's mkdir->write window (NOT stale); an old
             # dir is a winner that crashed before writing owner (stale).
             return age > self.LOCK_TIMEOUT
+        try:
+            pid = int(parts[0]) if parts else None
+        except ValueError:
+            return False  # unparseable owner -> UNKNOWN -> do NOT reclaim
+        if pid is None:
+            return age > self.LOCK_TIMEOUT  # empty owner file ~ missing -> crashed before write
         alive = _pid_alive(pid)
         if alive is True:
             return False  # live owner holds the lock, even past LOCK_TIMEOUT
@@ -158,33 +172,49 @@ class _Lock:
         return age > self.LOCK_TIMEOUT  # definitely dead -> reclaim after grace
 
     def _try_reclaim(self) -> bool:
-        """Atomically reclaim a stale lockdir by renaming it to a unique quarantine path. Exactly
-        one contender wins the rename; the loser sees FileNotFoundError and treats the lock as
-        already reclaimed. Returns True if the lock was reclaimed (or vanished), False if it is
-        genuinely held and not stale."""
+        """Atomically reclaim a stale lockdir by renaming it to a unique quarantine path, then
+        RE-VERIFYING the quarantined generation is actually stale before deleting it. This makes
+        the rename conditional on the generation inspected: if a live owner's fresh lock snuck in
+        between the staleness check and the rename, we restore it and fail closed instead of
+        deleting a live lock."""
         import time
         if not self._stale():
             return False
-        quarantine = f"{self.path}.stale-{os.getpid()}-{int(time.time() * 1000)}"
+        quarantine = f"{self.path}.reclaim-{os.getpid()}-{int(time.time() * 1000)}"
         try:
             os.rename(self.path, quarantine)
         except FileNotFoundError:
             return True  # another contender already reclaimed, or the owner released it
         except OSError:
             return False  # could not atomically reclaim -> give up (fail closed)
-        shutil.rmtree(quarantine, ignore_errors=True)
-        return True
+        moved = _Lock()
+        moved.path = quarantine
+        if moved._stale():
+            shutil.rmtree(quarantine, ignore_errors=True)
+            return True  # reclaimed a genuinely stale generation
+        # We moved a LIVE owner's fresh lock (race). Restore it and fail closed.
+        try:
+            os.rename(quarantine, self.path)
+        except OSError:
+            pass
+        return False
 
     def __exit__(self, *exc):
-        # Release only the lockdir we still own, via an atomic rename to quarantine: if another
-        # reclaimer already moved it, the rename fails and we leave the new owner's lockdir alone.
+        # Release only the lockdir WE still own: rename to quarantine, then verify the moved
+        # generation's owner is our pid before deleting. If we somehow lost ownership, restore it.
         import time
         quarantine = f"{self.path}.release-{os.getpid()}-{int(time.time() * 1000)}"
         try:
             os.rename(self.path, quarantine)
-            shutil.rmtree(quarantine, ignore_errors=True)
         except OSError:
-            pass  # already moved/removed by someone else; not our lockdir anymore
+            return False  # already moved/removed by someone else
+        if self._owner_pid(quarantine) == os.getpid():
+            shutil.rmtree(quarantine, ignore_errors=True)
+        else:
+            try:
+                os.rename(quarantine, self.path)  # not ours -> put it back
+            except OSError:
+                pass
         return False
 
 
@@ -423,7 +453,8 @@ def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
 
 
 def fail_closed_ready() -> bool:
-    """True when the two tool networks exist and match the required profile."""
+    """True when the two tool networks exist and match the required profile (bridge driver,
+    non-internal, IPv6 explicitly disabled, ICC explicitly off, EXACTLY one IPv4 subnet)."""
     if not _docker_available():
         return False
     for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
@@ -435,33 +466,38 @@ def fail_closed_ready() -> bool:
             info = json.loads(chk.stdout or "[]")[0]
         except Exception:
             return False
-        ipam = (info.get("IPAM", {}).get("Config") or [{}])[0]
         opts = info.get("Options") or {}
+        subnets = [c.get("Subnet") for c in (info.get("IPAM", {}).get("Config") or []) if c.get("Subnet")]
         if (info.get("Driver") != "bridge"
                 or info.get("Internal") is not False
-                or ipam.get("Subnet") != subnet
-                or info.get("EnableIPv6") is True
+                or subnets != [subnet]  # exactly ONE IPv4 subnet, no IPv6 / extra configs
+                or info.get("EnableIPv6") is not False  # must be EXPLICITLY false
                 or opts.get("com.docker.network.bridge.enable_icc") != "false"):
             return False
     return True
 
 
 def ensure_networks() -> bool:
-    """Create the two isolated tool networks idempotently (fail closed on profile mismatch)."""
+    """Create the two isolated tool networks idempotently (fail closed on profile mismatch). Runs
+    under the same host-side lock as install/cleanup so it cannot recreate a network mid-cleanup."""
     if not _docker_available():
         return False
-    for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
-                        (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
-        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
-        if chk.returncode != 0:
-            res = subprocess.run([
-                "docker", "network", "create", net,
-                "-o", "com.docker.network.bridge.enable_icc=false",
-                "--subnet", subnet,
-            ], capture_output=True, text=True)
-            if res.returncode != 0:
-                return False
-    return fail_closed_ready()
+    try:
+        with _Lock():
+            for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
+                                (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
+                chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
+                if chk.returncode != 0:
+                    res = subprocess.run([
+                        "docker", "network", "create", net,
+                        "-o", "com.docker.network.bridge.enable_icc=false",
+                        "--subnet", subnet,
+                    ], capture_output=True, text=True)
+                    if res.returncode != 0:
+                        return False
+            return fail_closed_ready()
+    except RuntimeError:
+        return False
 
 
 def install(host_gateway: str = "", proxy: str = "") -> bool:
@@ -507,14 +543,17 @@ def _iptables_absent() -> bool:
 
 def _network_state(net: str) -> str:
     """Tri-state Docker network presence: "present" / "absent" / "unknown" (daemon unreachable or
-    inspection error). A nonzero `network inspect` is NOT assumed to mean "absent"."""
+    inspection error). A nonzero `network inspect` is NOT assumed to mean "absent" unless the
+    error names THIS network as missing."""
     chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
     if chk.returncode == 0:
         return "present"
     err = (chk.stderr or "").lower()
+    netl = net.lower()
     # Different backends phrase "absent" differently: "No such network: X" (Docker CLI) vs
-    # "network X not found" (Docker Desktop daemon error).
-    if "no such network" in err or "not found" in err:
+    # "network X not found" (Docker Desktop daemon error). Require the network NAME to appear so an
+    # unrelated "not found" is not misread as THIS network being absent.
+    if netl in err and ("no such network" in err or "not found" in err):
         return "absent"
     return "unknown"
 

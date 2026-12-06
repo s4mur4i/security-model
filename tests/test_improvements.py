@@ -1798,6 +1798,47 @@ def test_fail_closed_lock_reclaim_and_cleanup_states(monkeypatch, tmp_path):
     assert vm_called["n"] == 0  # firewall was not touched because a network remained
 
 
+def test_fail_closed_interrupted_replace_and_generation_safe_reclaim(monkeypatch, tmp_path):
+    """Critic v8: (1) _try_reclaim is generation-safe (does not delete a live owner's fresh lock);
+    (2) an interrupted replacement before restore applies nothing and fails closed."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+    import subprocess as _sp
+
+    # (1) a LIVE owner's lock (aged) is NOT reclaimed/deleted by _try_reclaim.
+    live = fail_closed._Lock()
+    live.path = str(tmp_path / "live")
+    os.mkdir(live.path)
+    with open(os.path.join(live.path, "owner"), "w", encoding="utf-8") as f:
+        f.write(f"{os.getpid()} 0.0")  # live pid, ancient timestamp
+    os.utime(live.path, (0, 0))
+    assert live._try_reclaim() is False
+    assert os.path.isdir(live.path)  # live lock survived
+    assert live._owner_pid() == os.getpid()
+
+    # (2) interrupted replacement: stability check fails (concurrent writer) -> nothing applied,
+    # _vm_restore never runs (old policy retained), _install_atomic returns False.
+    good_save = "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:DOCKER-USER - [0:0]\nCOMMIT\n"
+    call_sequence = []
+    def fake_vm(cmd):
+        call_sequence.append("save")
+        return _sp.CompletedProcess(cmd, 0, good_save, "")
+    def fake_restore(table):
+        call_sequence.append("restore")
+        return _sp.CompletedProcess([], 0, b"", b"")
+    monkeypatch.setattr(fail_closed, "_vm", fake_vm)
+    monkeypatch.setattr(fail_closed, "_vm_restore", fake_restore)
+    # make the second snapshot differ (concurrent writer) -> stability check aborts.
+    orig_core = fail_closed._snapshot_core
+    counter = {"n": 0}
+    def flaky_core(text):
+        counter["n"] += 1
+        return orig_core(text) + ("\nEXTRA" if counter["n"] == 2 else "")
+    monkeypatch.setattr(fail_closed, "_snapshot_core", flaky_core)
+    assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
+    assert call_sequence == ["save", "save"]  # restore was NEVER reached -> nothing applied
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog
