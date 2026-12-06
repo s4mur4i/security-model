@@ -60,15 +60,17 @@ def _epoch_ensure() -> int:
     return _epoch_read()
 
 
-def _epoch_bump() -> int:
+def _epoch_bump() -> bool:
+    """Increment the epoch and CONFIRM the new value is durable. Returns False if the bump did not
+    take effect (the caller must then fail closed rather than clear a fence)."""
     os.makedirs(FENCE_DIR, exist_ok=True)
     e = _epoch_read() + 1
     try:
         with open(EPOCH_PATH, "w", encoding="utf-8") as f:
             f.write(str(e))
     except OSError:
-        pass
-    return e
+        return False
+    return _epoch_read() == e  # confirm the bump actually persisted
 
 
 def _fence_set() -> bool:
@@ -76,13 +78,20 @@ def _fence_set() -> bool:
 
 
 def _fence_write(name: str, pid: int) -> bool:
-    """Record a mutation's container name and dispatcher PID. Returns False if the record could not
-    be written (the caller must then FAIL CLOSED rather than dispatch)."""
+    """Record a mutation's container name and dispatcher PID ATOMICALLY (temp + os.replace), so a
+    crash mid-update cannot leave a partial/empty record. Returns False if the record could not be
+    written (the caller must then FAIL CLOSED rather than dispatch)."""
+    tmp = FENCE_PATH + ".tmp"
     try:
-        with open(FENCE_PATH, "w", encoding="utf-8") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             f.write(f"{name} {pid}")
+        os.replace(tmp, FENCE_PATH)
         return True
     except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
         return False
 
 
@@ -179,7 +188,8 @@ def _reconcile_fence() -> bool:
     name, pid = _fence_read()
     if not name:
         return _fence_clear()
-    _epoch_bump()  # invalidate any in-flight worker that has not yet passed its epoch check
+    if not _epoch_bump():
+        return False  # could not revoke the epoch -> leave the fence set (fail closed)
     if pid:
         _kill_process(pid)
     _container_cleanup(name)
@@ -239,15 +249,21 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         rc = proc.returncode if proc.returncode is not None else 1
     except subprocess.TimeoutExpired as e:
         out, err = e.stdout, e.stderr
-        _kill_process(proc.pid)  # stop the dispatcher CLI (it can no longer create the container)
+        rc = 124
+        if mutate:
+            # Uncertain outcome: REVOKE the epoch (so any late/lingering worker aborts) and reconcile
+            # the fence (kill dispatcher, rm -f container, poll, clear) — never clear without a bump.
+            _reconcile_fence()
+        else:
+            _container_cleanup(name)
         try:
             proc.communicate(timeout=30)
         except Exception:
             pass
-        rc = 124
+        return _result(rc, out, err)
     _container_cleanup(name)
     if mutate:
-        # clear the fence only on CONFIRMED absence; otherwise leave it (fail closed).
+        # normal (confirmed) completion: the worker exited, so no epoch bump is needed.
         if _container_gone(name):
             _fence_clear()
     return _result(rc, out, err)
@@ -694,8 +710,11 @@ def _iptables_absent() -> bool:
     if res.returncode != 0:
         return False  # cannot prove absence
     txt = res.stdout or ""
-    if not txt.strip() or "*filter" not in txt or "COMMIT" not in txt:
-        return False  # an empty/truncated snapshot (no *filter header + COMMIT) cannot prove absence
+    lines = txt.splitlines()
+    # Require a complete dump: the *filter header AND a bare COMMIT line (the table terminator),
+    # not a `COMMIT` substring that could appear in a rule comment.
+    if not txt.strip() or "*filter" not in txt or "COMMIT" not in lines:
+        return False  # an empty/truncated snapshot cannot prove absence
     if _has_decl(txt, CHAIN):
         return False
     chains = _parse_chains(txt)

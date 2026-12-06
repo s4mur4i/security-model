@@ -1737,6 +1737,8 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     import fail_closed
 
     monkeypatch.setattr(fail_closed, "FENCE_PATH", str(tmp_path / "fence"))
+    monkeypatch.setattr(fail_closed, "FENCE_DIR", str(tmp_path / "fence-dir"))
+    monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
     assert fail_closed._reconcile_fence() is True  # no fence
     assert fail_closed._fence_set() is False
 
