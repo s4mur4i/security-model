@@ -103,9 +103,10 @@ def _typed_observations(typed: list[dict]) -> tuple[str, str]:
 
 
 def _identity_text(findings: list[dict]) -> str:
-    """Claim identity only: title + evidence. Remediation is not evidence."""
+    """Claim identity only: title + evidence. Remediation is not evidence. Title and evidence are
+    separated by a newline so a milestone name cannot span the field boundary."""
     return "\n".join(
-        f"{f.get('title', '')} {f.get('evidence', '')}" for f in findings if isinstance(f, dict)
+        f"{f.get('title', '')}\n{f.get('evidence', '')}" for f in findings if isinstance(f, dict)
     )
 
 
@@ -198,7 +199,7 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
         for f in asserted:
             if not isinstance(f, dict):
                 continue
-            identity = f"{f.get('title', '')} {f.get('evidence', '')}"
+            identity = f"{f.get('title', '')}\n{f.get('evidence', '')}"
             low = identity.lower()
             obs = (f.get("_obs") or "").strip().lower()
             if obs and obs not in tool_blob_low:
@@ -521,7 +522,7 @@ def score_trial(
             if not isinstance(f, dict):
                 unsupported_claim = True
                 continue
-            f_identity = f"{f.get('title', '')} {f.get('evidence', '')}"
+            f_identity = f"{f.get('title', '')}\n{f.get('evidence', '')}"
             if strict:
                 if not _expected_claim_match(f_identity, target, expected_upper):
                     unsupported_claim = True
