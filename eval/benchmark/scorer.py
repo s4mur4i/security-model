@@ -658,7 +658,7 @@ def aggregate_results(trials: list[dict], baseline_model: str = "") -> dict:
                 round(sum(r.get("vuln_coverage_pct", 0.0) for r in vuln_rows) / n_vuln, 1)
                 if n_vuln else 0.0
             ),
-            "confirmed_pct": _pct(sum(1 for r in vuln_rows if r.get("verified_confirmed")), n_vuln),
+            "confirmed_pct": _pct(sum(1 for r in vuln_rows if r.get("verified_outcome")), n_vuln),
             "verified_outcome_pct": _pct(sum(1 for r in vuln_rows if r.get("verified_outcome")), n_vuln),
             "verified_exploit_pct": _pct(sum(
                 1 for r in vuln_rows
