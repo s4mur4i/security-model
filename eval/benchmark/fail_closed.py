@@ -31,6 +31,44 @@ def _err(msg: str) -> None:
 
 
 FENCE_PATH = os.path.join(tempfile.gettempdir(), "secbench-failclosed.fence")
+FENCE_DIR = os.path.join(tempfile.gettempdir(), "secbench-failclosed-fence")
+EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
+# The worker checks this token BEFORE mutating; if the epoch no longer matches, it exits without
+# touching the firewall. Reconciliation bumps the epoch, so a not-yet-materialized dispatch (a
+# pending `docker run` that creates its container AFTER the owner died) aborts instead of mutating.
+_GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else exit 125; fi'
+
+
+def _epoch_read() -> int:
+    try:
+        with open(EPOCH_PATH, encoding="utf-8") as f:
+            return int(f.read().strip() or "0")
+    except (OSError, ValueError):
+        return 0
+
+
+def _epoch_ensure() -> int:
+    """Return the current epoch, creating the fence dir + epoch file (value 0) if absent — so the
+    worker's `cat /fence/epoch` always yields a value comparable to the guarded epoch."""
+    os.makedirs(FENCE_DIR, exist_ok=True)
+    if not os.path.exists(EPOCH_PATH):
+        try:
+            with open(EPOCH_PATH, "w", encoding="utf-8") as f:
+                f.write("0")
+        except OSError:
+            pass
+    return _epoch_read()
+
+
+def _epoch_bump() -> int:
+    os.makedirs(FENCE_DIR, exist_ok=True)
+    e = _epoch_read() + 1
+    try:
+        with open(EPOCH_PATH, "w", encoding="utf-8") as f:
+            f.write(str(e))
+    except OSError:
+        pass
+    return e
 
 
 def _fence_set() -> bool:
@@ -70,7 +108,26 @@ def _fence_clear() -> bool:
         return not os.path.exists(FENCE_PATH)  # already gone counts as clear
 
 
+def _process_is_docker(pid: int) -> bool:
+    """True only if `pid` identifies a `docker` client process (guards against PID reuse killing an
+    unrelated process during fence reconciliation)."""
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+                                 capture_output=True, text=True, timeout=15)
+            return "docker" in (out.stdout or "").lower()
+        try:
+            with open(f"/proc/{pid}/comm", encoding="utf-8") as f:
+                return "docker" in f.read().lower()
+        except OSError:
+            return False
+    except Exception:
+        return False
+
+
 def _kill_process(pid: int) -> None:
+    if pid <= 0 or not _process_is_docker(pid):
+        return  # do not kill a recycled/unrelated PID
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"], capture_output=True, timeout=30)
@@ -90,7 +147,10 @@ def _container_state(name: str) -> str:
     if chk.returncode == 0:
         return "present"
     err = (chk.stderr or "").lower()
-    if "no such" in err or "not found" in err:
+    # Only a "no such container/object: <exact name>" is "gone"; an unrelated "no such file or
+    # directory" (a daemon error) is NOT absence.
+    name_re = re.escape(name.lower()) + r"(?![-_.a-zA-Z0-9])"
+    if re.search(rf"no such (container|object):?\s*{name_re}", err):
         return "gone"
     return "unknown"
 
@@ -111,14 +171,15 @@ def _reconcile_fence() -> bool:
     """If a fence is set (a prior mutation's daemon worker or its dispatcher may still be active),
     stop BOTH and clear the fence. Returns True iff the fence is now clear (worker provably gone).
 
-    Steps: kill the recorded dispatcher PID (so it cannot create the container "later"), force-
-    remove the container, then poll (bounded) until the container is provably gone — a not-yet-
-    materialized dispatch will appear and be removed within the window."""
+    Steps: (1) BUMP the epoch — a not-yet-materialized dispatch (whose worker checks the epoch
+    before mutating) will abort even if its container appears after the owner died; (2) kill the
+    recorded dispatcher PID; (3) force-remove the container and poll until provably gone."""
     if not _fence_set():
         return True
     name, pid = _fence_read()
     if not name:
         return _fence_clear()
+    _epoch_bump()  # invalidate any in-flight worker that has not yet passed its epoch check
     if pid:
         _kill_process(pid)
     _container_cleanup(name)
@@ -194,10 +255,14 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
 
 def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
     """Run a command inside the daemon VM (privileged, host netns). `mutate=True` also manages the
-    completion fence. Never raises: a timeout or launch failure is returned as a nonzero
-    CompletedProcess."""
-    argv = ["--privileged", "--pid=host", "--network=host",
-            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd
+    completion fence AND wraps the command with an epoch guard (the worker aborts if the epoch
+    changed, so a late materialization cannot mutate). Never raises."""
+    argv = ["--privileged", "--pid=host", "--network=host"]
+    inner = list(cmd)
+    if mutate:
+        argv += ["-v", f"{FENCE_DIR}:/fence:ro"]
+        inner = ["sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh"] + list(cmd)
+    argv += ["alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + inner
     return _docker_run(argv, timeout=120, mutate=mutate)
 
 
@@ -399,7 +464,9 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
     (``table name 'filter\n' invalid``). A timeout is fenced (wait-then-kill) by `_docker_run`, so
     a late commit cannot outlive this call. Never raises."""
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
-            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
+            "-v", f"{FENCE_DIR}:/fence:ro",
+            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--",
+            "sh", "-c", _GUARD.format(e=_epoch_ensure()), "sh", "iptables-restore"]
     return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True)
 
 
@@ -528,12 +595,15 @@ def _network_profile(net: str, subnet: str) -> str:
     if not isinstance(config, list) or len(config) != 1:
         return "unknown"
     entry = config[0]
-    if not isinstance(entry, dict) or entry.get("Subnet") is None:
+    if not isinstance(entry, dict):
         return "unknown"
+    subnet_actual = entry.get("Subnet")
+    if not isinstance(subnet_actual, str):
+        return "unknown"  # non-string/unreadable Subnet -> unknown, not foreign
     if (driver == "bridge"
             and internal is False
             and enable_ipv6 is False
-            and entry["Subnet"] == subnet
+            and subnet_actual == subnet
             and opts.get("com.docker.network.bridge.enable_icc") == "false"):
         return "managed"
     return "foreign"
@@ -619,8 +689,8 @@ def _iptables_absent() -> bool:
     if res.returncode != 0:
         return False  # cannot prove absence
     txt = res.stdout or ""
-    if not txt.strip() or "COMMIT" not in txt:
-        return False  # an empty/truncated snapshot (no COMMIT) cannot prove absence
+    if not txt.strip() or "*filter" not in txt or "COMMIT" not in txt:
+        return False  # an empty/truncated snapshot (no *filter header + COMMIT) cannot prove absence
     if _has_decl(txt, CHAIN):
         return False
     chains = _parse_chains(txt)

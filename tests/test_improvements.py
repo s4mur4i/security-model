@@ -1844,6 +1844,10 @@ def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
         return _sp.CompletedProcess(cmd, 1, "", "Cannot connect to the Docker daemon")
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_daemon_down)
     assert fail_closed._container_state("x") == "unknown"
+    def fake_no_such_file(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 1, "", "error: no such file or directory")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_no_such_file)
+    assert fail_closed._container_state("x") == "unknown"  # unrelated 'no such' is not absence
 
     # (2) _network_profile: IPAM null / Config [{}] / Config [null] -> "unknown" (no raise).
     def fake_ipam_null(cmd, *a, **k):
@@ -1858,6 +1862,10 @@ def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
         return _sp.CompletedProcess(cmd, 0, '[{"Driver":"bridge","Internal":false,"EnableIPv6":false,"Options":{},"IPAM":{"Config":[null]}}]', "")
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_cfg_null)
     assert fail_closed._network_profile("x", "172.28.0.0/24") == "unknown"
+    def fake_cfg_nonstr(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, '[{"Driver":"bridge","Internal":false,"EnableIPv6":false,"Options":{},"IPAM":{"Config":[{"Subnet":12345}]}}]', "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_cfg_nonstr)
+    assert fail_closed._network_profile("x", "172.28.0.0/24") == "unknown"  # non-string Subnet
 
     # (3) ensure_networks creates only on CONFIRMED absence; "unknown" fails closed (no create).
     created = {"n": 0}
