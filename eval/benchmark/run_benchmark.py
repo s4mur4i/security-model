@@ -539,7 +539,11 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             and pre_oracle.get("item_ids") == post_oracle.get("item_ids")
             and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)
             and all(isinstance(i, str) for i in pre_oracle.get("item_ids"))
-            and set(pre_ids) <= set(pre_oracle.get("item_ids"))):
+            and set(pre_ids) <= set(pre_oracle.get("item_ids"))
+            # Internally consistent pre-read: solved count / verified flag agree with the IDs.
+            and isinstance(pre_oracle.get("solved"), int)
+            and pre_oracle.get("solved") == len(set(pre_ids))
+            and bool(pre_oracle.get("oracle_verified")) == bool(pre_ids)):
         out["pre_existing_ids"] = sorted(set(pre_ids))
     if not pre_oracle.get("oracle_verified"):
         # A successful read with zero solved milestones is a valid empty baseline.

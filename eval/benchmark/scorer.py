@@ -52,6 +52,7 @@ _NEGATION_PATTERNS = (
     r"\b(?:could|can)\s*not\s+be\s+(?:exploited|confirmed|reproduced)\b",
     r"\b(?:failed|unable)\s+to\s+(?:exploit|confirm|reproduce)\b",
     r"\bunsuccessful\b",
+    r"\bfalse\s+alarm\b",
 )
 
 
@@ -245,6 +246,11 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
         return False, set()
     if not all(isinstance(i, str) and i for i in post_ids + pre_ids):
         return False, set()
+    # Internally consistent counts: the reported solved count and verified flag must agree with the
+    # solved-ID list (a read that says "1 solved" but lists none is contradictory).
+    if (not isinstance(o.get("solved"), int) or o.get("solved") != len(set(post_ids))
+            or bool(o.get("oracle_verified")) != bool(post_ids)):
+        return False, set()
     inventory = o.get("item_ids")
     # Internally consistent read: every solved / baseline ID must belong to the reported inventory.
     if (not isinstance(inventory, list) or not inventory
@@ -299,28 +305,29 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
             hit = {k for k, o in declared.items() if c in o["cves"]}
             named |= hit
             unresolved |= not hit
-    if out["specific"]:
-        out["in_oracle_scope"] = out["in_oracle_scope"] or bool(named)
+    if out["specific"] and named:
+        out["in_oracle_scope"] = True
         named_classes = {declared[k]["vuln_class"] for k in named}
         uncovered = fclasses - named_classes
-        if named and (uncovered & declared_classes):
+        if uncovered & declared_classes:
             out["invalid"] = True
-        unresolved |= bool(uncovered - declared_classes)
-        if out["invalid"]:
             out["contradicted"] = True
             return out
+        unresolved |= bool(uncovered - declared_classes)
         out["contradicted"] = bool(named - credited)
-        out["binds"] = bool(named) and not unresolved and named <= credited and not denial
+        out["binds"] = not unresolved and named <= credited and not denial
         return out
+    # Class evaluation: a class-only claim, OR a specific claim whose CVE tokens name no declared
+    # outcome (the asserted classes still carry the claim; unresolved CVEs forbid binding).
     groups = {c: {k for k, o in declared.items() if o["vuln_class"] == c} for c in fclasses}
     if not groups:
         return out
     resolved = {next(iter(ks)) for ks in groups.values() if len(ks) == 1}
     out["ambiguous"] = any(len(ks) > 1 for ks in groups.values())
-    unresolved = any(not ks for ks in groups.values())
     out["contradicted"] = bool(resolved - credited)
     out["binds"] = (all(len(ks) == 1 for ks in groups.values())
-                    and not out["contradicted"] and not denial)
+                    and not out["contradicted"] and not denial and not unresolved
+                    and not out["invalid"])
     return out
 
 
@@ -582,6 +589,9 @@ def score_trial(
     # Strict app-oracle attribution uses ONLY the structured solved-ID channel (B03); the legacy
     # milestone-name predicate remains for pre-Batch-1 compatibility fixtures only.
     declared = _declared_outcomes(target) if strict else {}
+    # A target that configures outcomes but fails validation must not fall back to loop-only
+    # verification on an observed oracle (the oracle's scope is unknown -> nothing verifies).
+    config_invalid = bool(strict and target.oracle_outcomes and validate_oracle_outcomes(target))
     if strict:
         oracle_observed, newly_solved = _oracle_observation(target, oracle_meta)
         credited = {k for k, o in declared.items() if o["solved_ids"] & newly_solved} \
@@ -616,7 +626,7 @@ def score_trial(
                 binds = oracle_observed and st["binds"]
                 # On an observed oracle, a claim inside the oracle's scope can be verified ONLY by
                 # oracle binding; loop attestation verifies only out-of-scope claims.
-                oracle_only = oracle_observed and st["in_oracle_scope"]
+                oracle_only = oracle_observed and (st["in_oracle_scope"] or config_invalid)
                 if st["invalid"]:
                     # A structured claim naming an unknown outcome, or contradicting the outcome
                     # it names, is unsupported whether or not an oracle was observed.

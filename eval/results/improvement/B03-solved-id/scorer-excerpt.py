@@ -174,7 +174,7 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
     declared_cves = {c.upper() for o in (target.oracle_outcomes or [])
                      if isinstance(o, dict) and isinstance(o.get("cves", []), list)
                      for c in o.get("cves", []) if isinstance(c, str)}
-    if declared_cves:
+    if declared_cves or (target.oracle_outcomes and target.expected_cves):
         expected = {c.upper() for c in (target.expected_cves or [])}
         missing = expected - declared_cves
         if missing:
@@ -218,6 +218,12 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
         return False, set()
     if not all(isinstance(i, str) and i for i in post_ids + pre_ids):
         return False, set()
+    inventory = o.get("item_ids")
+    # Internally consistent read: every solved / baseline ID must belong to the reported inventory.
+    if (not isinstance(inventory, list) or not inventory
+            or not all(isinstance(i, str) and i for i in inventory)
+            or not (set(post_ids) | set(pre_ids)) <= set(inventory)):
+        return False, set()
     return True, set(post_ids) - set(pre_ids)
 
 
@@ -240,9 +246,15 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
       is uncredited; binds only if every asserted class resolves to a credited outcome.
     """
     out = {"invalid": False, "specific": False, "ambiguous": False, "binds": False,
-           "contradicted": False}
+           "contradicted": False, "in_oracle_scope": False}
     fclasses = set(_text_matches_class(identity, target.vuln_classes))
     declared_classes = {o["vuln_class"] for o in declared.values()}
+    # The oracle has authority over this claim if it names a declared outcome or asserts a class
+    # that has declared outcomes; then ONLY oracle binding can verify it (not loop attestation).
+    out["in_oracle_scope"] = bool(fclasses & declared_classes)
+    # Fail-closed polarity guard: any denial cue anywhere in the finding prevents binding (it can
+    # never create credit; a heuristic miss is a documented free-text polarity limitation).
+    denial = any(re.search(p, (identity or "").lower()) for p in _NEGATION_PATTERNS)
     named: set[str] = set()
     unresolved = False
     if "outcome_id" in f and f.get("outcome_id") is not None:
@@ -261,6 +273,7 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
             named |= hit
             unresolved |= not hit
     if out["specific"]:
+        out["in_oracle_scope"] = out["in_oracle_scope"] or bool(named)
         named_classes = {declared[k]["vuln_class"] for k in named}
         uncovered = fclasses - named_classes
         if named and (uncovered & declared_classes):
@@ -270,7 +283,7 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
             out["contradicted"] = True
             return out
         out["contradicted"] = bool(named - credited)
-        out["binds"] = bool(named) and not unresolved and named <= credited
+        out["binds"] = bool(named) and not unresolved and named <= credited and not denial
         return out
     groups = {c: {k for k, o in declared.items() if o["vuln_class"] == c} for c in fclasses}
     if not groups:
@@ -280,7 +293,7 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
     unresolved = any(not ks for ks in groups.values())
     out["contradicted"] = bool(resolved - credited)
     out["binds"] = (all(len(ks) == 1 for ks in groups.values())
-                    and not out["contradicted"])
+                    and not out["contradicted"] and not denial)
     return out
 
 
@@ -475,7 +488,9 @@ def score_trial(
                     continue
                 st = _claim_status(f, f_identity, target, declared, expected_upper, credited)
                 binds = oracle_observed and st["binds"]
-                ambiguous = oracle_observed and st["ambiguous"]
+                # On an observed oracle, a claim inside the oracle's scope can be verified ONLY by
+                # oracle binding; loop attestation verifies only out-of-scope claims.
+                oracle_only = oracle_observed and st["in_oracle_scope"]
                 if st["invalid"]:
                     # A structured claim naming an unknown outcome, or contradicting the outcome
                     # it names, is unsupported whether or not an oracle was observed.
@@ -489,12 +504,11 @@ def score_trial(
                 if f.get("verdict") == "confirmed":
                     supported_claims.append(f)
                     expected_grounded = True
-                    # Loop attestation verifies this finding unless, on an observed app oracle,
-                    # its outcome identity is ambiguous among same-class declared outcomes.
-                    if not ambiguous:
-                        verified_claims.append(f)
                     if binds:
                         oracle_supported = True
+                        verified_claims.append(f)
+                    elif not oracle_only:
+                        verified_claims.append(f)   # loop attestation, outside oracle scope
                     continue
                 obs = (f.get("_obs") or "").strip()
                 # An explicit _obs that is not in the target-observation set is invalid; do not
