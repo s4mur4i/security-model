@@ -10,6 +10,7 @@ safe here; the live gate stays CLOSED unless the EFFECTIVE policy verifies after
 
 All iptables operations run inside the Docker daemon VM (privileged, host netns).
 """
+import hashlib
 import ipaddress
 import json
 import os
@@ -262,34 +263,37 @@ def _fence_set():
         return None
 
 
+def _fence_checksum(name: str, epoch: int) -> str:
+    """Integrity tag binding the worker identity (name) to the issued generation, so a corrupted
+    record that retains the token but names a DIFFERENT worker is detected as malformed."""
+    return hashlib.sha256(f"{name} {epoch}".encode("utf-8")).hexdigest()[:16]
+
+
 def _fence_write(name: str, epoch: int) -> bool:
-    """Record a mutation's container name AND the epoch (generation) it was issued with, ATOMICALLY
-    (temp + os.replace). Returns False if the record could not be written (the caller must then
-    FAIL CLOSED rather than dispatch)."""
+    """Record a mutation's container name AND epoch AND an integrity tag, ATOMICALLY (temp +
+    os.replace). Returns False if the record could not be written (the caller must then FAIL CLOSED
+    rather than dispatch)."""
     tmp = FENCE_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(f"{name} {epoch}")
+            f.write(f"{name} {epoch} {_fence_checksum(name, epoch)}")
         os.replace(tmp, FENCE_PATH)
         return True
     except OSError:
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+        _remove_path(tmp)
         return False
 
 
 def _fence_read():
     """Return (name, issued_epoch) from the fence, or ("", None) if unreadable/malformed. The
-    record must be EXACTLY `name epoch` (the format _fence_write emits); any other field count is
-    malformed and does NOT authorize recovery."""
+    record must be EXACTLY `name epoch checksum` AND the checksum must match, so a record whose name
+    was corrupted (but is still syntactically valid) is rejected rather than trusted."""
     try:
         with open(FENCE_PATH, encoding="utf-8") as f:
             parts = f.read().split()
     except (OSError, UnicodeDecodeError):
         return "", None
-    if len(parts) != 2:
+    if len(parts) != 3:
         return "", None  # malformed record (wrong field count)
     name = parts[0]
     try:
@@ -298,6 +302,8 @@ def _fence_read():
         return name, None
     if epoch < 0:
         return name, None  # impossible (negative) generation
+    if parts[2] != _fence_checksum(name, epoch):
+        return name, None  # integrity tag mismatch -> corrupted -> do NOT trust
     return name, epoch
 
 
