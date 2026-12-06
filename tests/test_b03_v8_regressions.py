@@ -295,6 +295,85 @@ def test_v14_overlap_controls():
     assert both["vts"] is True and both["rvs"] is True
 
 
+# --- claim-terms review v1 (B03-claim-terms/review-gpt6.2astra-v1.md) counterexamples --------
+
+def _raw_target(outcomes, classes=("sqli",)):
+    return catalog.TargetSpec(
+        id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+        runner_kind="docker_image", vuln_classes=list(classes), expected_cves=[],
+        oracle_outcomes=outcomes)
+
+
+def test_ct1_unicode_letter_is_not_a_term_boundary():
+    """ct-v1 #1: in 'top sqli sqli sqlié' the trailing 'sqli sqli' runs into 'é', a letter, so it
+    is not an occurrence of blind's term; only login is named and verified."""
+    t = _overlap_target()
+    f = _f("top sqli sqli sqlié", "completed at /login")
+    assert scorer._term_named_outcomes(f, scorer._declared_outcomes(t)) == {"js:login"}
+    row = _score(t, _eng(f), _reads({"k-login"}))
+    assert _metrics(row) == {"oracle_attributed": True, "oracle_supported": True,
+                             "unsupported_assertion": False, "vts": True, "rvs": True}
+    # Control: with an ASCII space instead of 'é' the overlapping blind occurrence is real.
+    g = _f("top sqli sqli sqli é", "completed at /login")
+    assert scorer._term_named_outcomes(g, scorer._declared_outcomes(t)) == {"js:login", "js:blind"}
+
+
+def test_ct2_caseless_match_survives_final_sigma_context():
+    """ct-v1 #2: 'sqli ΟΣ' before an apostrophe must still name blind (str.lower() would fold the
+    term's Σ to final ς but the field's to σ); blind is uncredited, so the report is unsupported."""
+    t = _target([_o("js:login", "k-login", terms=["sqli login"]),
+                 _o("js:blind", "k-blind", terms=["sqli ΟΣ"])])
+    f = _f("sqli login; sqli ΟΣ's result", "completed at /login")
+    assert scorer._term_named_outcomes(f, scorer._declared_outcomes(t)) == {"js:login", "js:blind"}
+    row = _score(t, _eng(f), _reads({"k-login"}))
+    assert _metrics(row) == {"oracle_attributed": True, "oracle_supported": False,
+                             "unsupported_assertion": True, "vts": False, "rvs": False}
+    # Control: with both proven the identical report verifies.
+    ok = _score(t, _eng(f), _reads({"k-login", "k-blind"}))
+    assert ok["vts"] is True and ok["rvs"] is True
+
+
+def test_ct3_caseless_duplicate_term_owners_invalidate_declaration():
+    """ct-v1 #3: 'sqli σ' and 'sqli ς' are one caseless phrase; two owners -> invalid -> nothing
+    verifies, even though the login ID was solved."""
+    t = _raw_target([_o("js:login", "k-login", terms=["sqli σ"]),
+                     _o("js:blind", "k-blind", terms=["sqli ς"])])
+    assert any("mapped to both" in e for e in scorer.validate_oracle_outcomes(t))
+    row = _score(t, _eng(_f("sqli σ", "completed at /login")), _reads({"k-login"}))
+    assert row["oracle_attributed"] is False and row["vts"] is False and row["rvs"] is False
+    # Control: distinct phrases with the same report verify.
+    ok_t = _target([_o("js:login", "k-login", terms=["sqli σ"]),
+                    _o("js:blind", "k-blind", terms=["sqli blind"])])
+    ok = _score(ok_t, _eng(_f("sqli σ", "completed at /login")), _reads({"k-login"}))
+    assert ok["vts"] is True and ok["rvs"] is True
+
+
+def test_ct4_target_local_bare_class_term_is_invalid():
+    """ct-v1 #4: a claim term equal to the target's own (non-catalog) class id, in any case or
+    punctuation, is a bare class keyword -> invalid declaration -> nothing verifies."""
+    cls = "b03_custom_leak"
+    for term in (cls, "B03 Custom-Leak"):
+        t = _raw_target([_o("x:a", "k-login", terms=[term], cls=cls),
+                         _o("x:b", "k-blind", cls=cls)], classes=(cls,))
+        assert any("bare class keyword" in e for e in scorer.validate_oracle_outcomes(t)), term
+        row = _score(t, _eng(_f(cls, "completed at /login")), _reads({"k-login"}))
+        assert row["vts"] is False and row["rvs"] is False
+    # Control: a variant phrase containing the class id is a valid claim term and binds.
+    ok_t = _target([_o("x:a", "k-login", terms=[f"{cls} login"], cls=cls),
+                    _o("x:b", "k-blind", cls=cls)], classes=(cls,))
+    ok = _score(ok_t, _eng(_f(f"{cls} login", "completed at /login")), _reads({"k-login"}))
+    assert ok["vts"] is True and ok["rvs"] is True
+
+
+def test_ct_markdown_emphasis_cannot_hide_an_uncredited_term():
+    """Boundary choice check: '_' is a boundary, so '_SQL Injection (blind)_' still names blind."""
+    t = _login_blind()
+    f = _f("SQL Injection (login) and _SQL Injection (blind)_", "completed at /login")
+    assert scorer._term_named_outcomes(f, scorer._declared_outcomes(t)) == {"js:login", "js:blind"}
+    row = _score(t, _eng(f), _reads({"k-login"}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
 # --- claim_terms declaration validation (fail closed) ---------------------------------------
 
 def test_claim_terms_validation_rejects_ambiguous_or_bare_class_terms():

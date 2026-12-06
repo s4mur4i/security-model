@@ -16,7 +16,7 @@ from collections import Counter
 from catalog import TargetSpec, _CLASS_KEYWORDS
 
 RECON_INNER_TOOLS = {"httpx", "nmap", "nuclei", "whatweb", "nikto", "masscan", "netexec"}
-SCORING_VERSION = "2026-12-06.batch1.solved-id.claim-terms"
+SCORING_VERSION = "2026-12-06.batch1.solved-id.claim-terms.v2"
 VALID_SCORING_POLICIES = {"strict", "legacy"}
 RAG_TOOLS = {"cve_lookup", "knowledge_lookup"}
 OBSERVATION_TOOLS = {
@@ -172,9 +172,19 @@ def _oracle_app_matches(target: "TargetSpec", oracle: str) -> bool:
 _APP_ORACLES = frozenset({"juice-shop", "webgoat", "vampi"})
 # A claim term equal to a bare class id/keyword would turn every class-only claim into a specific
 # one, defeating the ambiguity rule; such terms are a configuration error.
+def _fold_words(s: str) -> str:
+    """Caseless word form: Unicode casefold, letters/digits only, single-space separated. Used to
+    compare a claim term with class identifiers regardless of case, punctuation, or underscores."""
+    return " ".join(re.findall(r"[^\W_]+", (s or "").casefold()))
+
+
 _BARE_CLASS_TERMS = frozenset(
-    {c.lower() for c in _CLASS_KEYWORDS} | {k.lower() for ks in _CLASS_KEYWORDS.values() for k in ks}
+    {_fold_words(c) for c in _CLASS_KEYWORDS}
+    | {_fold_words(k) for ks in _CLASS_KEYWORDS.values() for k in ks}
 )
+# Claim-term boundary: the neighbouring character is not a Unicode letter or digit ('_' and
+# punctuation are boundaries, so markdown emphasis cannot hide a term; 'é' is not).
+_TERM_LB, _TERM_RB = r"(?<![^\W_])", r"(?![^\W_])"
 _CVE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])CVE-[0-9]+-[0-9]+(?![0-9])", re.I | re.A)
 _CVE_FULL_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.I | re.A)  # used with fullmatch
 # Any "CVE-" run up to a separator; ranges are split at each embedded "-CVE-". Every resulting
@@ -259,9 +269,10 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
         if not isinstance(terms, list) or not _distinct_clean(terms):
             errs.append(f"outcome {oid!r} claim_terms must be a list of distinct clean strings")
             continue
+        target_bare = {_fold_words(c) for c in (target.vuln_classes or []) if isinstance(c, str)}
         for term in terms:
-            tl = term.lower()
-            if tl in _BARE_CLASS_TERMS:
+            tl = term.casefold()
+            if _fold_words(term) in (_BARE_CLASS_TERMS | target_bare):
                 errs.append(f"outcome {oid!r} claim term {term!r} is a bare class keyword")
             # A claim term names a VARIANT of its own outcome's class, so it must contain a
             # keyword of that class; a generic phrase ('returned the proof') would otherwise
@@ -312,7 +323,7 @@ def _declared_outcomes(target: "TargetSpec") -> dict[str, dict]:
             "vuln_class": o["vuln_class"],
             "cves": {str(c).upper() for c in (o.get("cves") or [])},
             "solved_ids": set(o["solved_ids"]),
-            "claim_terms": [t.lower() for t in (o.get("claim_terms") or [])],
+            "claim_terms": [t.casefold() for t in (o.get("claim_terms") or [])],
         }
     return out
 
@@ -320,21 +331,22 @@ def _declared_outcomes(target: "TargetSpec") -> dict[str, dict]:
 def _term_named_outcomes(f: dict, declared: dict[str, dict]) -> set[str]:
     """Declared outcomes a finding names through their `claim_terms`.
 
-    Matched per field (title / evidence never concatenate), case-insensitively, at word
-    boundaries, at EVERY start position (overlapping occurrences included). A match wholly
+    Matched per field (title / evidence never concatenate), caseless (Unicode casefold), at
+    Unicode letter/digit boundaries, at EVERY start position (overlapping occurrences included). A match wholly
     contained in a LONGER match is subsumed (so 'Blind SQL Injection 1' does not also name
     'SQL Injection 1'); every other occurrence counts, so a standalone or partially overlapping
     shorter phrase is still a separate claim.
     """
     named: set[str] = set()
     for field in (f.get("title", ""), f.get("evidence", "")):
-        low = field.lower() if isinstance(field, str) else ""
+        # casefold (not lower): context-free, so 'Σ' folds identically in term and field.
+        low = field.casefold() if isinstance(field, str) else ""
         hits = []
         for oid, o in declared.items():
             for term in o["claim_terms"]:
                 # Zero-width lookahead finds EVERY start, including occurrences overlapping a
                 # previous occurrence of the same term (plain finditer would skip them).
-                pat = rf"(?=(?<![a-z0-9]){re.escape(term)}(?![a-z0-9]))"
+                pat = rf"(?={_TERM_LB}{re.escape(term)}{_TERM_RB})"
                 for m in re.finditer(pat, low):
                     hits.append((oid, m.start(), m.start() + len(term)))
         for oid, s, e in hits:
