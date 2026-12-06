@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from urllib.parse import urlparse
 
@@ -25,23 +26,68 @@ LAB_TCP_PORTS = "80,3000,4000,5000,8080,18081:18091,18100,18101"
 CHAIN = "SECBENCH_FILTER"
 
 
+def _err(msg: str) -> None:
+    print(f"[fail_closed] {msg}", file=sys.stderr)
+
+
 def _vm(cmd: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
-         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd,
-        capture_output=True, text=True, timeout=120,
-    )
+    """Run a command inside the daemon VM (privileged, host netns). Never raises: a timeout or
+    launch failure (e.g. docker daemon down) is returned as a nonzero CompletedProcess so callers
+    fail closed instead of propagating an exception."""
+    argv = (["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
+             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd)
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess(cmd, 124, e.stdout or "", e.stderr or "")
+    except OSError as e:
+        return subprocess.CompletedProcess(cmd, 127, "", str(e))
 
 
 def _docker_available() -> bool:
     return shutil.which("docker") is not None
 
 
+def _decode(raw) -> str:
+    return raw.decode("utf-8", "replace").strip() if isinstance(raw, bytes) else str(raw or "").strip()
+
+
+def _pid_alive(pid: int) -> bool:
+    """True iff `pid` is a live process.
+
+    `os.kill(pid, 0)` is the canonical existence probe on POSIX, but on Windows it TERMINATES the
+    target (verified: child process died with exit 0xC0000142). Use `OpenProcess` on Windows."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            kernel32 = ctypes.windll.kernel32
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return False
+            kernel32.CloseHandle(handle)
+            return True
+        except Exception:
+            return False  # cannot prove alive -> treat as dead (safe: may reclaim a live lock)
+    try:
+        os.kill(pid, 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 class _Lock:
     """Host-side exclusive lock (atomic mkdir + lease) serializing mutations, with stale-lease
-    recovery so a hard process death does not permanently wedge the policy manager."""
+    recovery so a hard process death does not permanently wedge the policy manager.
 
-    LOCK_TIMEOUT = 300.0  # seconds after which an owner-less lease is treated as stale
+    Correctness notes (per critic v6):
+    * a LIVE owner always holds the lock regardless of lease age (we never reclaim an active
+      mutation); only a dead or missing owner is reclaimed, and only after LOCK_TIMEOUT;
+    * a missing owner file is NOT treated as stale while the lockdir is young — that window is the
+      winner's `mkdir`-to-`owner` write, and treating it as stale would admit two concurrent
+      owners (TOCTOU)."""
+
+    LOCK_TIMEOUT = 300.0  # seconds a dead/missing owner's lockdir must age before reclaim
 
     def __init__(self):
         self.path = os.path.join(tempfile.gettempdir(), "secbench-failclosed.lock")
@@ -55,27 +101,37 @@ class _Lock:
                     f.write(f"{os.getpid()} {time.time()}")
                 return self
             except FileExistsError:
-                if self._stale(time.time()):
+                if self._stale():
                     self._force_remove()
                     continue
                 raise RuntimeError("another policy mutation is in progress")
         raise RuntimeError("another policy mutation is in progress")
 
-    def _stale(self, now: float) -> bool:
+    def _owner_alive(self):
+        """True if a live pid owns the lock; False if dead/unparseable; None if no owner file yet."""
         try:
             with open(os.path.join(self.path, "owner"), encoding="utf-8") as f:
-                pid_s, ts_s = f.read().split()
-            age = now - float(ts_s)
-            if age > self.LOCK_TIMEOUT:
-                return True
-            # best-effort liveness: on POSIX, a dead pid is detectable
-            try:
-                os.kill(int(pid_s), 0)
-                return False  # owner alive -> not stale
-            except (OSError, ValueError):
-                return True
-        except Exception:
-            return True  # unreadable owner -> treat as stale
+                parts = f.read().split()
+            if not parts:
+                return False
+            return _pid_alive(int(parts[0]))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            return False
+
+    def _stale(self) -> bool:
+        import time
+        try:
+            age = time.time() - os.stat(self.path).st_mtime
+        except OSError:
+            return True  # lockdir vanished mid-check -> nothing to contend with
+        alive = self._owner_alive()
+        if alive is True:
+            return False  # a live owner holds the lock, even past LOCK_TIMEOUT
+        # dead or missing owner: reclaim only after the grace period (a missing owner file on a
+        # young lockdir is the winner's mkdir->write window, so it must NOT be reclaimed yet).
+        return age > self.LOCK_TIMEOUT
 
     def _force_remove(self):
         shutil.rmtree(self.path, ignore_errors=True)
@@ -220,12 +276,18 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
 
     stdin is written in BINARY mode: on a Windows host, `text=True` applies universal-newline
     translation and turns `\\n` into `\\r\\n`, which makes `iptables-restore` reject the table
-    (``table name 'filter\n' invalid``)."""
-    return subprocess.run(
-        ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
-         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
-        input=table.encode("utf-8"), capture_output=True, timeout=120,
-    )
+    (``table name 'filter\n' invalid``). Never raises: a timeout or launch failure is returned as
+    a nonzero CompletedProcess so the caller fails closed."""
+    try:
+        return subprocess.run(
+            ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
+             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
+            input=table.encode("utf-8"), capture_output=True, timeout=120,
+        )
+    except subprocess.TimeoutExpired as e:
+        return subprocess.CompletedProcess([], 124, e.stdout or b"", e.stderr or b"")
+    except OSError as e:
+        return subprocess.CompletedProcess([], 127, b"", str(e).encode("utf-8", "replace"))
 
 
 def _rewrite_table(table: str, rules: list[str]) -> str:
@@ -254,22 +316,38 @@ def _rewrite_table(table: str, rules: list[str]) -> str:
     return "\n".join(["*filter"] + decls + hooks + arules + rules + ["COMMIT"]) + "\n"
 
 
+def _has_decl(table: str, chain: str) -> bool:
+    """True iff the snapshot contains an exact chain DECLARATION line `:CHAIN …` (not a substring
+    match, so `:DOCKER-USER-FOO` does not satisfy `DOCKER-USER`)."""
+    return any(ln.strip().startswith(f":{chain} ") for ln in table.splitlines())
+
+
 def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
     """Atomic install via `iptables-restore`: capture the filter table, rewrite it, and load it
-    atomically. On any failure the previous policy (or a closed gate) remains."""
+    atomically. On any failure the previous policy (or a closed gate) remains; every failure path
+    surfaces a diagnostic to stderr and returns False (never raises)."""
     rules = build_rules(gateway, proxy_ip, proxy_port)
     save_res = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
     if save_res.returncode != 0 or not (save_res.stdout or "").strip():
+        _err(f"iptables-save failed (rc={save_res.returncode}): {_decode(save_res.stderr)}")
         return False
     save_text = save_res.stdout or ""
-    # Reject a snapshot missing the chains the policy must hook into (otherwise the rewrite
-    # would silently omit a hook and report failure only after an already-committed restore).
-    for required in (":DOCKER-USER", ":INPUT", ":FORWARD"):
-        if required not in save_text:
+    # Reject a snapshot missing an EXACT declaration for the chains the policy must hook into
+    # (otherwise the rewrite would silently omit a hook and report failure only after an
+    # already-committed restore).
+    for required in ("DOCKER-USER", "INPUT", "FORWARD"):
+        if not _has_decl(save_text, required):
+            _err(f"snapshot missing :{required} chain declaration; refusing restore")
             return False
     new_table = _rewrite_table(save_text, rules)
     restore_res = _vm_restore(new_table)
-    return restore_res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
+    if restore_res.returncode != 0:
+        _err(f"iptables-restore failed (rc={restore_res.returncode}): {_decode(restore_res.stderr)}")
+        return False
+    if not _verify_resolved(gateway, proxy_ip, proxy_port):
+        _err("post-restore verify failed")
+        return False
+    return True
 
 
 def fail_closed_ready() -> bool:
@@ -335,8 +413,33 @@ def replace(host_gateway: str = "", proxy: str = "") -> bool:
     return install(host_gateway, proxy)
 
 
+def _iptables_absent() -> bool:
+    """True only if the MANAGED iptables objects are provably gone: the chain is not declared
+    (not merely empty), the DOCKER-USER jump is absent, and both INPUT DROPs are absent."""
+    res = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
+    if res.returncode != 0:
+        return False  # cannot prove absence
+    txt = res.stdout or ""
+    if _has_decl(txt, CHAIN):
+        return False
+    chains = _parse_chains(txt)
+    if any(ln == f"-A DOCKER-USER -j {CHAIN}" for ln in (chains.get("DOCKER-USER") or [])):
+        return False
+    inp = chains.get("INPUT") or []
+    for d in (f"-A INPUT -s {SCOPED_SUBNET} -j DROP", f"-A INPUT -s {EXT_SUBNET} -j DROP"):
+        if d in inp:
+            return False
+    return True
+
+
+def _network_present(net: str) -> bool:
+    chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
+    return chk.returncode == 0
+
+
 def cleanup() -> bool:
-    """Remove the managed hooks, chains, and networks; report success only if no residue."""
+    """Remove the managed hooks, chain, and networks; report success only if every managed object
+    is provably gone (not merely "the policy is no longer effective")."""
     if not _docker_available():
         return True
     try:
@@ -349,13 +452,19 @@ def cleanup() -> bool:
                 f"iptables -X {CHAIN} 2>/dev/null || true"
             )])
             if res.returncode != 0:
+                _err(f"iptables cleanup failed (rc={res.returncode}): {_decode(res.stderr)}")
                 return False
-            if verify():
-                return False  # still present -> not cleaned
+            if not _iptables_absent():
+                _err("managed iptables objects still present after cleanup")
+                return False
+            nets_ok = True
             for net in (os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"),
                         os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")):
                 subprocess.run(["docker", "network", "rm", net], capture_output=True, text=True)
-            return not fail_closed_ready()
+                if _network_present(net):
+                    _err(f"network {net} still present after cleanup")
+                    nets_ok = False
+            return nets_ok
     except RuntimeError:
         return False
 

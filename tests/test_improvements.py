@@ -1628,6 +1628,82 @@ def test_fail_closed_platform_fixes(monkeypatch):
     assert captured["text"] is False
 
 
+def test_fail_closed_lock_race_and_failure_paths(monkeypatch, tmp_path):
+    """Critic v6 fixes: (1) _Lock must not reclaim a live owner or a young missing-owner lockdir
+    (TOCTOU); (2) _vm/_vm_restore never raise; (3) _has_decl is exact; (4) _install_atomic fails
+    closed and surfaces the restore error; (5) _iptables_absent proves managed residue is gone."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+    import subprocess as _sp
+
+    # (1a) missing owner file on a YOUNG lockdir is NOT stale (mkdir->write race must not admit
+    # a second owner).
+    lock = fail_closed._Lock()
+    lock.path = str(tmp_path / "l1")
+    os.mkdir(lock.path)  # winner has mkdir'd but not yet written owner
+    assert lock._stale() is False
+    assert lock._owner_alive() is None
+
+    # (1b) a LIVE owner is never reclaimed, even past LOCK_TIMEOUT.
+    lock2 = fail_closed._Lock()
+    lock2.path = str(tmp_path / "l2")
+    os.mkdir(lock2.path)
+    with open(os.path.join(lock2.path, "owner"), "w", encoding="utf-8") as f:
+        f.write(f"{os.getpid()} {0.0}")  # timestamp far in the past, but pid is alive
+    assert lock2._owner_alive() is True
+    assert lock2._stale() is False
+
+    # (1c) a DEAD owner is reclaimed after the grace period (age the lockdir mtime, not a global
+    # os.stat patch, which would corrupt pytest's own pathlib/traceback machinery).
+    lock3 = fail_closed._Lock()
+    lock3.path = str(tmp_path / "l3")
+    os.mkdir(lock3.path)
+    with open(os.path.join(lock3.path, "owner"), "w", encoding="utf-8") as f:
+        f.write("999999999 0.0")  # impossible pid, ancient timestamp
+    os.utime(lock3.path, (0, 0))  # age the lockdir past LOCK_TIMEOUT
+    assert lock3._owner_alive() is False
+    assert lock3._stale() is True
+
+    # (2) _vm / _vm_restore never raise on OSError or timeout.
+    def raise_oserror(cmd, *a, **k):
+        raise OSError("docker not running")
+    monkeypatch.setattr(fail_closed.subprocess, "run", raise_oserror)
+    assert fail_closed._vm(["true"]).returncode != 0
+    assert fail_closed._vm_restore("*filter\nCOMMIT\n").returncode != 0
+
+    # (3) _has_decl is exact: a substring-like declaration does not satisfy the chain name.
+    assert fail_closed._has_decl(":DOCKER-USER - [0:0]\n", "DOCKER-USER") is True
+    assert fail_closed._has_decl(":DOCKER-USER-FOO - [0:0]\n", "DOCKER-USER") is False
+
+    # (4) _install_atomic returns False and surfaces the restore failure (no verify-success path).
+    good_save = (
+        "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:DOCKER-USER - [0:0]\nCOMMIT\n"
+    )
+    def fake_vm(cmd):
+        return _sp.CompletedProcess(cmd, 0, good_save, "")
+    def fake_restore(table):
+        return _sp.CompletedProcess([], 2, b"", b"iptables-restore: line 1 bad")
+    monkeypatch.setattr(fail_closed, "_vm", fake_vm)
+    monkeypatch.setattr(fail_closed, "_vm_restore", fake_restore)
+    monkeypatch.setattr(fail_closed, "_verify_resolved", lambda *a: (_ for _ in ()).throw(AssertionError("verify must not run on failed restore")))
+    assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
+
+    # (4b) missing exact declaration is rejected BEFORE restore.
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n", ""))
+    monkeypatch.setattr(fail_closed, "_vm_restore", lambda table: (_ for _ in ()).throw(AssertionError("restore must not run on missing decl")))
+    assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
+
+    # (5) _iptables_absent: a still-declared chain (even empty) is NOT absent; hooks are detected.
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:SECBENCH_FILTER - [0:0]\nCOMMIT\n", ""))
+    assert fail_closed._iptables_absent() is False
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n-A DOCKER-USER -j SECBENCH_FILTER\nCOMMIT\n", ""))
+    assert fail_closed._iptables_absent() is False
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n-A INPUT -s 172.28.0.0/24 -j DROP\nCOMMIT\n", ""))
+    assert fail_closed._iptables_absent() is False
+    monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n", ""))
+    assert fail_closed._iptables_absent() is True
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog
