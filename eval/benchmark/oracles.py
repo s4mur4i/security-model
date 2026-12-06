@@ -145,7 +145,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         if not isinstance(items, list) or any(not isinstance(c, dict) for c in items):
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
-        solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
+        solved_items = [c for c in items if isinstance(c, dict) and c.get("solved") is True]
         names = [str(c.get("name") or c.get("key") or "") for c in solved_items[:20]]
         # Structured channel: EVERY solved challenge's native key (never truncated, so a baseline
         # diff cannot drop a newly solved ID). A solved item without a string key makes the ID
@@ -176,7 +176,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data
-        solved = [x for x in items if isinstance(x, dict) and x.get("solved")]
+        solved = [x for x in items if isinstance(x, dict) and x.get("solved") is True]
         names = [str((x.get("assignment") or {}).get("name") or x.get("name") or "") for x in solved[:20]]
 
         def _wg_id(x):

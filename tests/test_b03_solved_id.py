@@ -199,7 +199,69 @@ def test_confirmed_but_ambiguous_variant_is_not_vts():
     assert row2["vts"] is True
 
 
+def test_outcome_id_cannot_excuse_contradictory_cve():
+    """v1 counterexample: ID names proven A while the asserted CVE names unproven B."""
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-22222", outcome_id="x:a")), _post({"s-a"}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
+def test_outcome_id_match_is_exact():
+    row = _score(_js(), _eng(_f("SQL injection", outcome_id=" js:login ")), _post({LOGIN}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_outcome_id_class_contradiction_is_invalid():
+    row = _score(_js(), _eng(_f("DOM XSS", outcome_id="js:login")), _post({LOGIN}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
+def test_unknown_outcome_id_unsupported_without_observed_oracle():
+    t = catalog.TargetSpec(id="vulhub:log4j", suite="vulhub", name="Log4Shell", product="log4j",
+                           runner_kind="compose", vuln_classes=["rce"],
+                           expected_cves=["CVE-2021-44228"])
+    eng = _eng(_f("CVE-2021-44228 rce", "log4j CVE-2021-44228", verdict="confirmed",
+                  outcome_id="nope"), tool="log4j 2.14.1")
+    row = scorer.score_trial(t, "m", "active", engagement=eng, policy="strict")
+    assert row["unsupported_assertion"] is True and row["vts"] is False
+
+
 # --- baseline / channel integrity (fail closed) ---------------------------------------------
+
+def test_missing_completeness_flag_is_not_observed():
+    post = _post({XSS})
+    del post["solved_ids_complete"]
+    row = _score(_js(), _eng(_f("DOM XSS")), post)
+    assert row["oracle_observed"] is False and row["vts"] is False
+
+
+def test_non_string_ids_are_not_observed():
+    row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, pre_existing_ids=[1]))
+    assert row["oracle_observed"] is False
+
+
+def test_mark_pre_existing_rejects_partial_or_foreign_baseline():
+    import run_benchmark
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "solved_ids": [XSS], "solved_ids_complete": True,
+            "pre_existing_ids": []}  # caller-supplied value must be discarded
+    partial = {"oracle": "juice-shop", "read_ok": True, "oracle_verified": False, "solved_ids": []}
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(partial, post)
+    foreign = {"oracle": "webgoat", "read_ok": True, "oracle_verified": False, "solved_ids": [],
+               "solved_ids_complete": True}
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(foreign, post)
+
+
+def test_string_solved_flag_is_not_solved():
+    js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {
+        "data": [{"name": "c", "key": "k", "solved": "false"}]})
+    assert js["solved_ids"] == [] and js["oracle_verified"] is False
+
+
+def test_malformed_cves_invalidate_declaration():
+    t = _js(oracle_outcomes=[{"id": "a", "vuln_class": "sqli", "cves": {}, "solved_ids": [LOGIN]}])
+    assert scorer.validate_oracle_outcomes(t)
+
 
 def test_pre_existing_solved_id_is_not_credited():
     row = _score(_js(), _eng(_f("SQL injection", outcome_id="js:login")), _post(set(), pre={LOGIN}))
@@ -261,10 +323,11 @@ def test_mark_pre_existing_records_id_baseline_only_from_good_read():
     post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
             "verification_class": "app_oracle", "solved_ids": [LOGIN, XSS],
             "solved_ids_complete": True}
-    good = {"read_ok": True, "oracle_verified": True, "solved_ids": [LOGIN],
+    good = {"oracle": "juice-shop", "read_ok": True, "oracle_verified": True, "solved_ids": [LOGIN],
             "solved_ids_complete": True}
     assert run_benchmark._mark_pre_existing(good, post)["pre_existing_ids"] == [LOGIN]
-    empty = {"read_ok": True, "oracle_verified": False, "solved_ids": [], "solved_ids_complete": True}
+    empty = {"oracle": "juice-shop", "read_ok": True, "oracle_verified": False, "solved_ids": [],
+             "solved_ids_complete": True}
     assert run_benchmark._mark_pre_existing(empty, post)["pre_existing_ids"] == []
     incomplete = dict(good, solved_ids_complete=False)
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(incomplete, post)
