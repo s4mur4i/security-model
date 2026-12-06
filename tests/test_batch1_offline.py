@@ -630,6 +630,12 @@ def test_negated_mention_is_not_an_expected_claim():
     assert scorer._expected_claim_match(
         "CVE-2021-44228 was, after a detailed review of the runtime, ruled out", t,
         ["CVE-2021-44228"]) is False
+    # a longer CVE id must not count as an affirmative occurrence of this CVE
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 ruled out; CVE-2021-442280 confirmed", t, ["CVE-2021-44228"]) is False
+    # version dots must not split the CVE from its negation cue
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 on Log4j 2.17.1 was ruled out", t, ["CVE-2021-44228"]) is False
 
 def test_oracle_support_multi_cve_no_class_or_prefix_fallback():
     t = _target(expected_cves=["CVE-2021-44228", "CVE-2021-45046"],

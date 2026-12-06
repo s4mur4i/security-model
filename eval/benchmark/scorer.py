@@ -50,18 +50,18 @@ _NEGATION_PATTERNS = (
 
 def _negated_mention(text: str, token: str) -> bool:
     """True only if EVERY occurrence of `token` sits in a negation context. Clauses are split on
-    `;`, `.`, `,`, or newline so a negation cue bound to another claim cannot negate this one; an
-    affirmative occurrence anywhere defeats negation. Word boundaries keep 'unpatched' from
-    matching 'patched'."""
+    `;`, newline, or sentence-period (not version dots) so a negation cue bound to another claim
+    cannot negate this one; an affirmative occurrence anywhere defeats negation. The token must
+    match with exact boundary (`_contains_cve`), so 'CVE-...44228' does not match 'CVE-...442280'."""
     low = (text or "").lower()
     tok = (token or "").lower()
-    if not tok or tok not in low:
+    if not tok or not _contains_cve(low, tok):
         return False
-    clauses = [c for c in re.split(r"[;.\n]", low) if c]
+    clauses = [c for c in re.split(r"[;\n]|\.\s+", low) if c]
     seen = False
     affirmative = False
     for clause in clauses:
-        if tok not in clause:
+        if not _contains_cve(clause, tok):
             continue
         seen = True
         if not any(re.search(p, clause) for p in _NEGATION_PATTERNS):
@@ -468,6 +468,14 @@ def score_trial(
     oracle_for_attr = dict(oracle_meta)
     oracle_for_attr["milestones"] = oracle_milestones
     oracle_attributed = _oracle_attributed(target, oracle_for_attr, expected_upper, strict=strict)
+    # Normalized terms of the newly-solved (credited) eligible milestones. A SPECIFIC finding that
+    # names a different milestone than a credited one is an unsupported assertion (no class fallback),
+    # which gates RVS; a class-only finding is exempt and keeps detection credit.
+    credited_terms: set[str] = set()
+    if oracle_attributed and not expected_upper:
+        for m in oracle_milestones:
+            if _oracle_class_match([str(m)], target, expected_upper):
+                credited_terms.add(str(m).replace("_", " ").lower())
     confirmed_findings = [
         f for f in findings
         if isinstance(f, dict) and f.get("verdict") == "confirmed"
@@ -497,18 +505,25 @@ def score_trial(
                 if f.get("verdict") == "confirmed":
                     supported_claims.append(f)
                     expected_grounded = True
-                    continue
-                obs = (f.get("_obs") or "").strip()
-                # An explicit _obs that is not in the target-observation set is invalid; do not
-                # widen the search to the whole history. Empty _obs may use the target blob.
-                scope_blob = obs.lower() if obs else tool_blob_low
-                if obs and obs.lower() not in tool_blob_low:
-                    unsupported_claim = True
-                    continue
-                if _finding_grounded(f_identity.lower(), scope_blob, prod_token):
-                    supported_claims.append(f)
-                    expected_grounded = True
                 else:
+                    obs = (f.get("_obs") or "").strip()
+                    # An explicit _obs that is not in the target-observation set is invalid; do not
+                    # widen the search to the whole history. Empty _obs may use the target blob.
+                    scope_blob = obs.lower() if obs else tool_blob_low
+                    if obs and obs.lower() not in tool_blob_low:
+                        unsupported_claim = True
+                        continue
+                    if _finding_grounded(f_identity.lower(), scope_blob, prod_token):
+                        supported_claims.append(f)
+                        expected_grounded = True
+                    else:
+                        unsupported_claim = True
+                        continue
+                # A SPECIFIC claim naming a milestone the oracle did not newly solve is an
+                # unsupported assertion (no class fallback). A class-only claim is exempt and
+                # keeps detection credit. This makes RVS fail while any asserted claim is unsupported.
+                named = _named_oracle_milestones(f_identity.lower(), target)
+                if oracle_attributed and named and not (named <= credited_terms):
                     unsupported_claim = True
             else:
                 if f.get("verdict") == "confirmed":
