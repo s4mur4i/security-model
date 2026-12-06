@@ -1742,17 +1742,22 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     assert fail_closed._reconcile_fence() is True  # no fence
     assert fail_closed._fence_set() is False
 
-    # worker gone -> reconcile clears the fence
-    fail_closed._fence_write("secbench-dead", 999999)
-    monkeypatch.setattr(fail_closed, "_kill_process", lambda pid: None)
+    # worker gone -> reconcile bumps the epoch, then clears the fence
+    fail_closed._fence_write("secbench-dead")
     monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
+    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     assert fail_closed._reconcile_fence() is True
     assert fail_closed._fence_set() is False
 
     # worker still present -> reconcile fails, fence REMAINS
-    fail_closed._fence_write("secbench-alive", 999999)
+    fail_closed._fence_write("secbench-alive")
     monkeypatch.setattr(fail_closed, "_container_state", lambda name: "present")
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: False)
+    assert fail_closed._reconcile_fence() is False
+    assert fail_closed._fence_set() is True
+
+    # unreadable/invalid record -> reconcile bumps the epoch but FAILS CLOSED (fence remains)
+    fail_closed._fence_write("")  # empty name (simulates unreadable record)
     assert fail_closed._reconcile_fence() is False
     assert fail_closed._fence_set() is True
 
