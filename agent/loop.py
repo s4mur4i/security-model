@@ -350,6 +350,8 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
     steps_used = 0
     stop_reason = "max_steps"
     findings = []          # write_report calls made this engagement -> verified below
+    report_attempts = 0    # every write_report dispatch
+    report_rejected = 0    # write_report dispatches whose result was an error/rejection
     typed = [{"role": "user", "text": brief}]
     tool_counts = Counter()  # resource accounting: every tool dispatch (main loop + probes)
     last_observation = ""   # most recent tool result, linked to the next write_report
@@ -465,6 +467,10 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
             break
         result = disp(name, call_args, ctx)
         tool_counts[name] += 1
+        if name == "write_report":
+            report_attempts += 1
+            if result.startswith("["):
+                report_rejected += 1
         if name == "write_report" and not result.startswith("["):
             rec = {k: call_args.get(k) for k in ("title", "severity", "evidence", "remediation")}
             rec["target"] = ctx.target_host
@@ -575,6 +581,8 @@ def run_engagement(target_host, url, mode="safe", max_steps=12, use_adapter=True
         "malformed": malformed,
         "tool_errors": tool_errors,
         "tool_counts": dict(tool_counts),
+        "report_attempts": report_attempts,
+        "report_rejected": report_rejected,
         "elapsed_sec": round(_t.time() - t0, 2),
         "run_path": run_path,
         "oob_tokens": oob_tokens,

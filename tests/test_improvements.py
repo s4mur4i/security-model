@@ -468,6 +468,51 @@ def test_loop_obs_flows_to_scoped_grounding():
     assert sc["unsupported_assertion"] is False
 
 
+def test_loop_counts_report_attempts_and_rejections():
+    """B13: the loop counts every write_report dispatch and its rejections, so the scorer's
+    report_attempts / report_rejected fields are populated rather than always zero."""
+    import loop
+
+    class _FakeLLM:
+        backend = "fake"
+        model_name = "fake"
+
+        def __init__(self, script):
+            self.script = script
+            self.turn = 0
+
+        def generate(self, prompt, max_tokens=900, temp=0.0):
+            self.turn += 1
+            return self.script[self.turn - 1] if self.turn <= len(self.script) else "done"
+
+    def _fake_disp(name, args, ctx):
+        if name == "write_report":
+            sev = args.get("severity", "")
+            if sev not in ("critical", "high", "medium", "low", "info"):
+                return "[write_report: invalid severity]"
+            return "Finding recorded"
+        if name == "run_tool":
+            return "log4j 2.14.1 vulnerable"
+        return f"[ok] {name}"
+
+    llm = _FakeLLM([
+        # rejected (invalid severity)
+        '<tool_call>{"name":"write_report","arguments":{"title":"x","severity":"N/A",'
+        '"evidence":"e","remediation":"r"}}</tool_call>',
+        # accepted
+        '<tool_call>{"name":"write_report","arguments":{"title":"RCE","severity":"high",'
+        '"evidence":"log4j 2.14.1 vulnerable","remediation":"upgrade"}}</tool_call>',
+    ])
+    eng = loop.run_engagement(
+        "127.0.0.1", "http://127.0.0.1:8080", mode="safe", max_steps=4,
+        use_adapter=False, llm=llm, dispatch_fn=_fake_disp,
+        persist_report=False, persist_run=False, quiet=True,
+    )
+    assert eng["report_attempts"] == 2
+    assert eng["report_rejected"] == 1
+    assert len(eng["report"]["findings"]) == 1  # only the accepted one is recorded
+
+
 def test_run_engagement_nonconsecutive_repeat_guard():
     import loop
 
