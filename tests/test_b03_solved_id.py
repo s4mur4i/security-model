@@ -288,6 +288,39 @@ def test_malformed_cves_type_does_not_raise():
     assert scorer.validate_oracle_outcomes(t)
 
 
+def test_declared_but_not_expected_cve_in_same_finding_blocks_binding():
+    """v4: a credited expected CVE plus an uncredited declared CVE in ONE finding."""
+    t = _cve_target()
+    t.expected_cves = ["CVE-2024-11111"]
+    assert scorer.validate_oracle_outcomes(t)   # declared CVE outside expected -> invalid config
+    t2 = _cve_target()
+    row = _score(t2, _eng(_f("SQLi CVE-2024-11111 and CVE-2024-22222 confirmed")), _post({"s-a"}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+
+
+def test_unrelated_cve_token_leaves_claim_unresolved():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111 (see also CVE-2019-99999)")), _post({"s-a"}))
+    assert row["vts"] is False
+
+
+def test_denial_phrases_deny_affirmative_identity():
+    t = _cve_target()
+    for text in ("SQLi CVE-2024-11111 is absent", "CVE-2024-11111 not exploitable",
+                 "no evidence of CVE-2024-11111", "failed to exploit CVE-2024-11111"):
+        row = _score(t, _eng(_f(text)), _post({"s-a"}))
+        assert row["vts"] is False, text
+
+
+def test_duplicate_native_ids_make_read_incomplete():
+    js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {"data": [
+        {"name": "a", "key": XSS, "solved": False}, {"name": "b", "key": XSS, "solved": True}]})
+    assert js["solved_ids_complete"] is False
+    wg = oracles.verify_webgoat("http://x", fetch_json=lambda u: [
+        {"solved": False, "assignment": {"path": "p"}}, {"solved": True, "assignment": {"path": "p"}}])
+    assert wg["solved_ids_complete"] is False
+
+
 # --- baseline / channel integrity (fail closed) ---------------------------------------------
 
 def test_pre_read_with_execution_unverified_or_omitted_inventory_is_rejected():

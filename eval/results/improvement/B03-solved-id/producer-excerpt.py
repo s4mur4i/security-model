@@ -24,6 +24,11 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             and str(pre_oracle.get("oracle") or "") == str(post_oracle.get("oracle") or "")
             and pre_oracle.get("verification_class") == "app_oracle"
             and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
+            and pre_oracle.get("execution_verified") is not False
+            # Same non-empty challenge inventory on both reads: a pre-read that omits challenges
+            # cannot certify their prior state.
+            and isinstance(pre_oracle.get("item_ids"), list) and pre_oracle.get("item_ids")
+            and pre_oracle.get("item_ids") == post_oracle.get("item_ids")
             and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)):
         out["pre_existing_ids"] = sorted(set(pre_ids))
     if not pre_oracle.get("oracle_verified"):
@@ -60,8 +65,11 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         ids = sorted({c["key"] for c in solved_items if isinstance(c.get("key"), str) and c["key"]})
         # Complete only if EVERY item states its solved state as a boolean (an item with a missing
         # or non-boolean flag has unknown state) and every solved item carries a string key.
-        complete = (all(isinstance(c.get("solved"), bool) for c in items)
-                    and all(isinstance(c.get("key"), str) and c["key"] for c in solved_items))
+        complete = (bool(items) and all(isinstance(c.get("solved"), bool) for c in items)
+                    and all(isinstance(c.get("key"), str) and c["key"] for c in items))
+        # The full challenge inventory, so a baseline read that silently omits challenges can be
+        # detected (pre and post inventories must match exactly).
+        item_ids = sorted({c["key"] for c in items if isinstance(c.get("key"), str) and c["key"]})
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
@@ -72,6 +80,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             "milestones": names,
             "solved_ids": ids,
             "solved_ids_complete": complete,
+            "item_ids": item_ids,
         }
     except Exception:
         return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
@@ -100,7 +109,10 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
 
         raw_ids = [_wg_id(x) for x in solved]
         ids = sorted({i for i in raw_ids if i})
-        complete = all(isinstance(x.get("solved"), bool) for x in items) and all(raw_ids)
+        all_paths = [_wg_id(x) for x in items]
+        complete = (bool(items) and all(isinstance(x.get("solved"), bool) for x in items)
+                    and all(all_paths))
+        item_ids = sorted({p for p in all_paths if p})
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
@@ -111,6 +123,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "milestones": names,
             "solved_ids": ids,
             "solved_ids_complete": complete,
+            "item_ids": item_ids,
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
