@@ -1,0 +1,9 @@
+{"at": "2026-12-06T19:38:57+0300", "cmd": "pytest tests/test_batch1_offline.py -q -p no:cacheprovider"}
+{"at": "2026-12-06T19:38:57+0300", "cmd": "pytest tests -q -p no:cacheprovider"}
+{"at": "2026-12-06T19:38:57+0300", "cmd": "python scripts/offline_batch1/build_leakage_manifest.py"}
+{"at": "2026-12-06T19:38:57+0300", "cmd": "python scripts/offline_batch1/rescore.py"}
+{"at": "2026-12-06T19:38:57+0300", "cmd": "python -m compileall -q eval/benchmark/scorer.py eval/benchmark/oracles.py eval/benchmark/catalog.py eval/benchmark/run_benchmark.py scripts/offline_batch1 tests/test_batch1_offline.py"}
+{"at": "2026-12-06T19:50:31+0300", "cmd": "pytest tests/test_batch1_offline.py -q -p no:cacheprovider"}
+{"at": "2026-12-06T19:50:31+0300", "cmd": "pytest tests -q -p no:cacheprovider"}
+{"at": "2026-12-06T19:50:31+0300", "cmd": "python scripts/offline_batch1/build_leakage_manifest.py"}
+{"at": "2026-12-06T19:50:31+0300", "cmd": "python scripts/offline_batch1/rescore.py"}

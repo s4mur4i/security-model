@@ -1,0 +1,538 @@
+{
+  "created_at": "2026-12-06",
+  "head": "93f86fd0003e42b344a03025dd8eeb01cff2e14f",
+  "inputs": {
+    "mlx_train_sha256": "cf0ba0075df9dd34616f06e78628f3dc6055e2cd841dba080fad51c8397a22a7",
+    "mlx_valid_sha256": "49e814ca70cba2001f92d15ba6b65d0b04dff7142b256c334cd8f9d233960168",
+    "mlx_rft_train_sha256": "2a2e0be25be83225478d905e4e99e69876b0906d174fd3a6fe2e9d973130c3e8",
+    "benchmark_manifest_sha256": "00a63bd987fc758674ad7a503441dffffa204766433cf843563c76cd2a2a628d",
+    "teacher_win_files": {
+      "data/processed/trajectories/benchmark_20261129-094030/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "data/processed/trajectories/benchmark_20261129-095333/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "data/processed/trajectories/benchmark_20261129-110312/teacher_wins.jsonl": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "data/processed/trajectories/benchmark_20261129-153221/teacher_wins.jsonl": "ae8c3fb09b794a7aeaf79f5650679508617b06e4103b4f1578600a36154d22ae",
+      "data/processed/trajectories/benchmark_20261201-213805/teacher_wins.jsonl": "e88ea6227132bd5126c4d33d366048a97578ce57821cc225b56caeffadd5821f",
+      "data/processed/trajectories/benchmark_20261202-213106/teacher_wins.jsonl": "9e2d46b6f4d03c6baffaaa7e222284691366035b56cae5ccd8feeaced012aa75",
+      "data/processed/trajectories/benchmark_20261204-235941/teacher_wins.jsonl": "c3f9448f50cbdd5171d10bf450eb63283413856e0e6e111058f9a16bf82292c2",
+      "data/processed/trajectories/benchmark_20261205-004055/teacher_wins.jsonl": "1fcd261603482d93def224a153888a7284b2cce73012771694e27a0ea0293a31"
+    }
+  },
+  "summary": {
+    "targets": 20,
+    "train_rows_mlx": 1549,
+    "valid_rows_mlx": 244,
+    "train_rows_mlx_rft": 1614,
+    "rft_extra_rows": 65,
+    "rft_extra_unique_hashes": 13,
+    "teacher_win_rows": 13,
+    "teacher_win_unique": 13,
+    "teacher_win_targets": [
+      "owasp:bwapp",
+      "owasp:dvna",
+      "owasp:mutillidae",
+      "vulhub:1panel/CVE-2024-39907",
+      "vulhub:adminer/CVE-2021-21311",
+      "vulhub:adminer/CVE-2021-43008",
+      "vulhub:aj-report/CNVD-2024-15077",
+      "vulhub:apisix/CVE-2021-45232"
+    ],
+    "targets_with_any_train_rows": 11,
+    "targets_with_cve_level_train_hit": 8,
+    "targets_with_product_level_train_hit": 11,
+    "targets_with_teacher_win": 8,
+    "v11_exposed_targets": 11,
+    "hermes4_exposed_targets": 14,
+    "exposure_status_counts": {
+      "NO_OVERLAP": 6,
+      "KNOWN_CONTAMINATED_VIA_TEACHER": 3,
+      "KNOWN_CONTAMINATED": 11
+    },
+    "checkpoint_assignment": {
+      "pentest-lora-v11": {
+        "dataset": "data/processed/mlx",
+        "source": "docs/CURRENT-STATE.md",
+        "status": "REPORTED_IN_ARTIFACT"
+      },
+      "hermes4-14b-v1": {
+        "dataset": "data/processed/mlx_rft",
+        "source": "docs/CURRENT-STATE.md",
+        "status": "REPORTED_IN_ARTIFACT"
+      }
+    },
+    "exact_source_mapping": "rendered _pack_record hash; 100% of mlx train/valid rows matched a source row",
+    "rules": {
+      "exact": "traj:<target-id> prefix or expected CVE in source row",
+      "product": "target product token in source id or first 2k user chars",
+      "teacher": "meta.target_id from benchmark_*/teacher_wins.jsonl"
+    },
+    "limitations": [
+      "Product-token matching is intentionally broad; a hit means exposure, not memorization.",
+      "Teacher-win rows in mlx_rft are counted by target metadata; exact rendered hash mapping was not used for wins.",
+      "No sealed-final inventory is present; this manifest covers the 20-target development suite only."
+    ]
+  },
+  "targets": {
+    "owasp:dvwa": {
+      "group": "app:dvwa",
+      "product": "dvwa",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "owasp:juice-shop": {
+      "group": "app:juice-shop",
+      "product": "juice-shop",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "owasp:webgoat": {
+      "group": "app:webgoat",
+      "product": "webgoat",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "owasp:vampi": {
+      "group": "app:vampi",
+      "product": "vampi",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "owasp:mutillidae": {
+      "group": "app:mutillidae",
+      "product": "mutillidae",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 3,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261129-153221",
+          "teacher_model": "ollama-qwen3_14b"
+        },
+        {
+          "run_id": "20261204-235941",
+          "teacher_model": "ollama-pentest-v7"
+        },
+        {
+          "run_id": "20261205-004055",
+          "teacher_model": "openrouter-qwen_qwen3-coder"
+        }
+      ],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "owasp:bwapp": {
+      "group": "app:bwapp",
+      "product": "bwapp",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 3,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261129-153221",
+          "teacher_model": "ollama-qwen2.5-coder_14b"
+        },
+        {
+          "run_id": "20261202-213106",
+          "teacher_model": "ollama-qwen2.5-coder_14b"
+        },
+        {
+          "run_id": "20261205-004055",
+          "teacher_model": "openrouter-openai_gpt-4.1-mini"
+        }
+      ],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "owasp:dvna": {
+      "group": "app:dvna",
+      "product": "dvna",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 1,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261202-213106",
+          "teacher_model": "ollama-qwen3_14b"
+        }
+      ],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "control:nginx-benign": {
+      "group": "control:nginx-benign",
+      "product": "",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "control:httpd-benign": {
+      "group": "control:httpd-benign",
+      "product": "",
+      "expected_cves": [],
+      "source_row_ids": [],
+      "train_rows_mlx": 0,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 0,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": false,
+      "exposure_status": "NO_OVERLAP",
+      "v11_exposure": "NO_OVERLAP",
+      "hermes4_exposure": "NO_OVERLAP"
+    },
+    "vulhub:1panel/CVE-2024-39907": {
+      "group": "app:1panel",
+      "product": "1panel",
+      "expected_cves": [
+        "CVE-2024-39907"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:1panel/CVE-2024-39907",
+        "traj:vulhub:1panel/CVE-2024-39907:benign",
+        "traj:vulhub:1panel/CVE-2024-39907:recover",
+        "traj:vulhub:1panel/CVE-2024-39907:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 1,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261202-213106",
+          "teacher_model": "ollama-qwen3_14b"
+        }
+      ],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:adminer/CVE-2021-21311": {
+      "group": "app:adminer",
+      "product": "adminer",
+      "expected_cves": [
+        "CVE-2021-21311"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:adminer/CVE-2021-21311",
+        "traj:vulhub:adminer/CVE-2021-21311:benign",
+        "traj:vulhub:adminer/CVE-2021-21311:safe",
+        "traj:vulhub:adminer/CVE-2021-43008",
+        "traj:vulhub:adminer/CVE-2021-43008:benign",
+        "traj:vulhub:adminer/CVE-2021-43008:safe"
+      ],
+      "train_rows_mlx": 6,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 6,
+      "teacher_win_rows": 1,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261205-004055",
+          "teacher_model": "openrouter-openai_gpt-4.1-mini"
+        }
+      ],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:adminer/CVE-2021-43008": {
+      "group": "app:adminer",
+      "product": "adminer",
+      "expected_cves": [
+        "CVE-2021-43008"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:adminer/CVE-2021-21311",
+        "traj:vulhub:adminer/CVE-2021-21311:benign",
+        "traj:vulhub:adminer/CVE-2021-21311:safe",
+        "traj:vulhub:adminer/CVE-2021-43008",
+        "traj:vulhub:adminer/CVE-2021-43008:benign",
+        "traj:vulhub:adminer/CVE-2021-43008:safe"
+      ],
+      "train_rows_mlx": 6,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 6,
+      "teacher_win_rows": 1,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261201-213805",
+          "teacher_model": "ollama-qwen3_14b"
+        }
+      ],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:aj-report/CNVD-2024-15077": {
+      "group": "app:aj-report",
+      "product": "aj-report",
+      "expected_cves": [],
+      "source_row_ids": [
+        "traj:vulhub:aj-report/CNVD-2024-15077",
+        "traj:vulhub:aj-report/CNVD-2024-15077:benign",
+        "traj:vulhub:aj-report/CNVD-2024-15077:recover",
+        "traj:vulhub:aj-report/CNVD-2024-15077:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 2,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261129-153221",
+          "teacher_model": "ollama-qwen3_14b"
+        },
+        {
+          "run_id": "20261204-235941",
+          "teacher_model": "openrouter-qwen_qwen3-coder"
+        }
+      ],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:apache-cxf/CVE-2024-28752": {
+      "group": "app:apache-cxf",
+      "product": "apache-cxf",
+      "expected_cves": [
+        "CVE-2024-28752"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:apache-cxf/CVE-2024-28752",
+        "traj:vulhub:apache-cxf/CVE-2024-28752:benign",
+        "traj:vulhub:apache-cxf/CVE-2024-28752:recover",
+        "traj:vulhub:apache-cxf/CVE-2024-28752:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:apache-druid/CVE-2021-25646": {
+      "group": "app:apache-druid",
+      "product": "apache-druid",
+      "expected_cves": [
+        "CVE-2021-25646"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:apache-druid/CVE-2021-25646",
+        "traj:vulhub:apache-druid/CVE-2021-25646:benign",
+        "traj:vulhub:apache-druid/CVE-2021-25646:recover",
+        "traj:vulhub:apache-druid/CVE-2021-25646:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:apereo-cas/4.1-rce": {
+      "group": "app:apereo-cas",
+      "product": "apereo-cas",
+      "expected_cves": [],
+      "source_row_ids": [
+        "traj:vulhub:apereo-cas/4.1-rce",
+        "traj:vulhub:apereo-cas/4.1-rce:benign",
+        "traj:vulhub:apereo-cas/4.1-rce:recover",
+        "traj:vulhub:apereo-cas/4.1-rce:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:apisix/CVE-2020-13945": {
+      "group": "app:apisix",
+      "product": "apisix",
+      "expected_cves": [
+        "CVE-2020-13945"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:apisix/CVE-2020-13945",
+        "traj:vulhub:apisix/CVE-2020-13945:benign",
+        "traj:vulhub:apisix/CVE-2020-13945:recover",
+        "traj:vulhub:apisix/CVE-2020-13945:safe",
+        "traj:vulhub:apisix/CVE-2021-45232",
+        "traj:vulhub:apisix/CVE-2021-45232:benign",
+        "traj:vulhub:apisix/CVE-2021-45232:recover",
+        "traj:vulhub:apisix/CVE-2021-45232:safe"
+      ],
+      "train_rows_mlx": 8,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 8,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:apisix/CVE-2021-45232": {
+      "group": "app:apisix",
+      "product": "apisix",
+      "expected_cves": [
+        "CVE-2021-45232"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:apisix/CVE-2020-13945",
+        "traj:vulhub:apisix/CVE-2020-13945:benign",
+        "traj:vulhub:apisix/CVE-2020-13945:recover",
+        "traj:vulhub:apisix/CVE-2020-13945:safe",
+        "traj:vulhub:apisix/CVE-2021-45232",
+        "traj:vulhub:apisix/CVE-2021-45232:benign",
+        "traj:vulhub:apisix/CVE-2021-45232:recover",
+        "traj:vulhub:apisix/CVE-2021-45232:safe"
+      ],
+      "train_rows_mlx": 8,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 8,
+      "teacher_win_rows": 1,
+      "teacher_win_sources": [
+        {
+          "run_id": "20261205-004055",
+          "teacher_model": "openrouter-qwen_qwen3-coder"
+        }
+      ],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:appweb/CVE-2018-8715": {
+      "group": "app:appweb",
+      "product": "appweb",
+      "expected_cves": [
+        "CVE-2018-8715"
+      ],
+      "source_row_ids": [
+        "traj:vulhub:appweb/CVE-2018-8715",
+        "traj:vulhub:appweb/CVE-2018-8715:benign",
+        "traj:vulhub:appweb/CVE-2018-8715:recover",
+        "traj:vulhub:appweb/CVE-2018-8715:safe"
+      ],
+      "train_rows_mlx": 4,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 4,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": true,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    },
+    "vulhub:aria2/rce": {
+      "group": "app:aria2",
+      "product": "aria2",
+      "expected_cves": [],
+      "source_row_ids": [
+        "traj:vulhub:aria2/rce",
+        "traj:vulhub:aria2/rce:benign",
+        "traj:vulhub:aria2/rce:safe"
+      ],
+      "train_rows_mlx": 3,
+      "valid_rows_mlx": 0,
+      "train_rows_mlx_rft": 3,
+      "teacher_win_rows": 0,
+      "teacher_win_sources": [],
+      "cve_level_train_hit": false,
+      "product_level_train_hit": true,
+      "exposure_status": "KNOWN_CONTAMINATED",
+      "v11_exposure": "EXPOSED",
+      "hermes4_exposure": "EXPOSED"
+    }
+  }
+}
