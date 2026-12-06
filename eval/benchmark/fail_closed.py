@@ -369,6 +369,24 @@ def _has_decl(table: str, chain: str) -> bool:
     return any(ln.strip().startswith(f":{chain} ") for ln in table.splitlines())
 
 
+def _snapshot_core(text: str) -> str:
+    """The stable, meaningful body of an `iptables-save` dump: comment lines (which carry a
+    second-resolution generation timestamp) are dropped, and the `[packets:bytes]` counters on
+    chain declarations (which change with every packet) are stripped. Used to detect a concurrent
+    WRITER change (rules/policies/chain set), not to compare incidental counters/timestamps."""
+    out: list[str] = []
+    for ln in text.splitlines():
+        s = ln.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith(":"):
+            idx = s.rfind(" [")
+            if idx != -1 and s.endswith("]"):
+                s = s[:idx]
+        out.append(s)
+    return "\n".join(out)
+
+
 def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
     """Atomic install via `iptables-restore`: capture the filter table, rewrite it, and load it
     atomically. On any failure the previous policy (or a closed gate) remains; every failure path
@@ -387,11 +405,11 @@ def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
             _err(f"snapshot missing :{required} chain declaration; refusing restore")
             return False
     new_table = _rewrite_table(save_text, rules)
-    # Stability check: re-snapshot and compare against the first snapshot. If the table changed
-    # in between (Docker or another writer), abort rather than clobbering an unrelated change with
-    # a restore built from an older snapshot.
+    # Stability check: re-snapshot and compare the STABLE core (rules/policies/chain set, with
+    # timestamp comments and packet counters removed). If a concurrent writer changed the rules in
+    # between, abort rather than clobbering that change with a restore built from an older snapshot.
     save2 = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
-    if save2.returncode != 0 or (save2.stdout or "") != save_text:
+    if save2.returncode != 0 or _snapshot_core(save2.stdout or "") != _snapshot_core(save_text):
         _err("firewall table changed during install (concurrent writer); aborting")
         return False
     restore_res = _vm_restore(new_table)
@@ -493,7 +511,10 @@ def _network_state(net: str) -> str:
     chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
     if chk.returncode == 0:
         return "present"
-    if "no such network" in (chk.stderr or "").lower():
+    err = (chk.stderr or "").lower()
+    # Different backends phrase "absent" differently: "No such network: X" (Docker CLI) vs
+    # "network X not found" (Docker Desktop daemon error).
+    if "no such network" in err or "not found" in err:
         return "absent"
     return "unknown"
 
