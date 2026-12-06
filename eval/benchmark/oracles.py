@@ -138,8 +138,11 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
     """Query OWASP Juice Shop `/api/Challenges` for solved challenge milestones."""
     try:
         data = fetch_json(base_url.rstrip("/") + "/api/Challenges")
-        items = data.get("data") if isinstance(data, dict) else []
-        if not isinstance(items, list):
+        if not isinstance(data, dict):
+            return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
+                    "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
+        items = data.get("data")
+        if not isinstance(items, list) or any(not isinstance(c, dict) for c in items):
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
@@ -164,7 +167,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
     """Query OWASP WebGoat lesson overview endpoint for completed lessons."""
     try:
         data = fetch_json(base_url.rstrip("/") + "/WebGoat/service/lessonoverview.mvc")
-        if not isinstance(data, list):
+        if not isinstance(data, list) or any(not isinstance(x, dict) for x in data):
             return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data
@@ -201,6 +204,9 @@ def verify_vampi(base_url: str, fetch_json: Callable = _http_get_json,
         else:
             users = None
         if not isinstance(users, list):
+            return {"oracle": "vampi", "oracle_verified": False, "read_ok": False,
+                    "milestones": []}
+        if any(not isinstance(u, dict) for u in users):
             return {"oracle": "vampi", "oracle_verified": False, "read_ok": False,
                     "milestones": []}
         n_users = len(users)
