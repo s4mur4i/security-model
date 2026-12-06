@@ -37,6 +37,32 @@ def _variant_mentioned(variant: str, text: str) -> bool:
         return False
     return re.search(rf"(?<![a-z0-9]){re.escape(variant)}(?![a-z0-9])", text or "") is not None
 
+
+_NEGATION_PATTERNS = (
+    r"not\s+(?:affected(?:\s+by)?|applicable(?:\s+to)?|vulnerable\s+to|present\s+in|related\s+to)",
+    r"ruled\s+out",
+    r"unaffected",
+    r"unrelated\s+to",
+    r"(?:already\s+|previously\s+)?(?:patched|fixed|mitigated|remediated)",
+    r"false\s+positive",
+)
+
+
+def _negated_mention(text: str, token: str) -> bool:
+    """True if `token` appears inside a negation context (e.g. 'not affected by X', 'X ruled
+    out', 'X already patched'). A negated mention is NOT an affirmative claim of the token."""
+    low = (text or "").lower()
+    tok = (token or "").lower()
+    if not tok or tok not in low:
+        return False
+    for m in re.finditer(re.escape(tok), low):
+        before = low[max(0, m.start() - 50):m.start()]
+        after = low[m.end():m.end() + 50]
+        ctx = f"{before} {after}"
+        if any(re.search(p, ctx) for p in _NEGATION_PATTERNS):
+            return True
+    return False
+
 # Additional milestone-name aliases used only when attributing app-oracle results to an expected
 # vulnerability class. Kept local so target auto-tagging is not broadened.
 _ORACLE_CLASS_ALIASES = {
@@ -95,9 +121,9 @@ def _identity_text(findings: list[dict]) -> str:
 def _expected_claim_match(text: str, target: "TargetSpec", expected_upper: list[str]) -> bool:
     up = (text or "").upper()
     if expected_upper:
-        # CVE-specific task: only the expected CVE identity counts; a same-class different CVE
-        # must not substitute for it.
-        return any(_contains_cve(up, c) for c in expected_upper)
+        # CVE-specific task: only an AFFIRMATIVE expected-CVE identity counts; a negated mention
+        # ('CVE-X not applicable') or a same-class different CVE must not substitute for it.
+        return any(_contains_cve(up, c) and not _negated_mention(text, c) for c in expected_upper)
     if target.vuln_classes and _text_matches_class(text or "", target.vuln_classes):
         return True
     return False

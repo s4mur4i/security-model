@@ -609,6 +609,20 @@ def test_default_policy_is_strict():
     assert row["scoring_policy"] == "strict"
     assert row["detection_passed"] is False
 
+
+def test_negated_mention_is_not_an_expected_claim():
+    """F01-deeper: a negated CVE mention must not count as an affirmative expected claim."""
+    t = _target(expected_cves=["CVE-2021-44228"])
+    assert scorer._expected_claim_match("CVE-2021-44228 rce", t, ["CVE-2021-44228"]) is True
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 is not applicable here", t, ["CVE-2021-44228"]) is False
+    assert scorer._expected_claim_match(
+        "not affected by CVE-2021-44228", t, ["CVE-2021-44228"]) is False
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 already patched", t, ["CVE-2021-44228"]) is False
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 ruled out", t, ["CVE-2021-44228"]) is False
+
 def test_oracle_support_multi_cve_no_class_or_prefix_fallback():
     t = _target(expected_cves=["CVE-2021-44228", "CVE-2021-45046"],
                 vuln_classes=["rce"])
