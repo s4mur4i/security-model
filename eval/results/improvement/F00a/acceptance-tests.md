@@ -91,13 +91,24 @@ explicitly narrow it"):
   (ii) a kill between save and restore → NOTHING applied, previous policy retained; (iii) a kill
   after the atomic `COMMIT` → the new policy is fully applied. There is no partial state.
 - **E2** — after any of the above, `verify()` reports the effective policy, and `install()` is
-  idempotent and recovers to a verified policy (the lock's stale-lease recovery clears a dead
-  owner's lockdir after `LOCK_TIMEOUT`).
+  idempotent and recovers to a verified policy. The host-side lock is an OS-held byte-range/
+  advisory lock on a STABLE lock file (`msvcrt.locking` on Windows, `fcntl.flock` on POSIX): the OS
+  releases it automatically when the owning process dies, so a dead installer's lock is freed
+  WITHOUT any stale-lease reclamation or `LOCK_TIMEOUT` delay — the next `install()` simply
+  acquires it.
 
 Evidence for the narrowed rows: unit tests (`_install_atomic` fails closed on a rejected restore /
-missing-declaration snapshot; `_Lock` never reclaims a live owner and recovers a dead owner) and
-the specialist live reproduction (`reproduction-live.md`), which also demonstrates the restore
+missing-declaration snapshot; the OS lock is mutually exclusive and re-acquirable after release)
+and the specialist live reproduction (`reproduction-live.md`), which also demonstrates the restore
 atomicity (a rejected `iptables-restore` leaves the prior policy intact).
+
+### Lock design (OS-held file lock)
+
+The host-side lock is a byte-range lock (`msvcrt.locking`) / advisory lock (`fcntl.flock`) on a
+STABLE lock file. It is a single non-blocking OS call: a contender either acquires it or fails
+immediately, and the OS releases it on process exit. This eliminates the movable-directory
+generation race the critic identified in the earlier `mkdir`+`rename` lock (a contender cannot
+move or delete a live owner's lock). The file is never renamed or deleted during normal operation.
 
 ### Concurrent-writer limitation (explicit)
 

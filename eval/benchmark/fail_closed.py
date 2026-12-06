@@ -30,18 +30,47 @@ def _err(msg: str) -> None:
     print(f"[fail_closed] {msg}", file=sys.stderr)
 
 
-def _vm(cmd: list[str]) -> subprocess.CompletedProcess:
-    """Run a command inside the daemon VM (privileged, host netns). Never raises: a timeout or
-    launch failure (e.g. docker daemon down) is returned as a nonzero CompletedProcess so callers
-    fail closed instead of propagating an exception."""
-    argv = (["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
-             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd)
+def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120) -> subprocess.CompletedProcess:
+    """Run a `docker run` command with a unique container name and a COMPLETION FENCE.
+
+    If the client times out, the daemon-side container may still be running (and a late commit
+    could clobber later changes). We therefore `docker wait` (bounded) for the container's real
+    exit code, and if it is still running, force-remove it — so when this returns, the daemon-side
+    operation is KNOWN to have finished (committed, rejected, or killed). Never raises."""
+    import time
+    name = f"secbench-{os.getpid()}-{time.time_ns()}"
+    full = ["docker", "run", "--name", name] + argv
+    text = input_bytes is None
     try:
-        return subprocess.run(argv, capture_output=True, text=True, timeout=120)
+        res = subprocess.run(full, input=input_bytes, capture_output=True, text=text, timeout=timeout)
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return res
     except subprocess.TimeoutExpired as e:
-        return subprocess.CompletedProcess(cmd, 124, e.stdout or "", e.stderr or "")
+        rc = 124
+        try:
+            w = subprocess.run(["docker", "wait", name], capture_output=True, text=True, timeout=30)
+            if w.returncode == 0 and (w.stdout or "").strip().isdigit():
+                rc = int((w.stdout or "").strip())
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        try:
+            subprocess.run(["docker", "rm", "-f", name], capture_output=True, text=True, timeout=30)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        return subprocess.CompletedProcess(argv, rc, e.stdout or ("" if text else b""), e.stderr or ("" if text else b""))
     except OSError as e:
-        return subprocess.CompletedProcess(cmd, 127, "", str(e))
+        return subprocess.CompletedProcess(argv, 127, "" if text else b"", str(e) if text else str(e).encode("utf-8", "replace"))
+
+
+def _vm(cmd: list[str]) -> subprocess.CompletedProcess:
+    """Run a command inside the daemon VM (privileged, host netns) with a completion fence. Never
+    raises: a timeout or launch failure is returned as a nonzero CompletedProcess."""
+    argv = ["--privileged", "--pid=host", "--network=host",
+            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--"] + cmd
+    return _docker_run(argv, timeout=120)
 
 
 def _docker_available() -> bool:
@@ -235,22 +264,15 @@ def verify(host_gateway: str = "", proxy: str = "") -> bool:
 
 
 def _vm_restore(table: str) -> subprocess.CompletedProcess:
-    """Atomically load a full filter table via `iptables-restore` (stdin).
+    """Atomically load a full filter table via `iptables-restore` (stdin), with a completion fence.
 
     stdin is written in BINARY mode: on a Windows host, `text=True` applies universal-newline
     translation and turns `\\n` into `\\r\\n`, which makes `iptables-restore` reject the table
-    (``table name 'filter\n' invalid``). Never raises: a timeout or launch failure is returned as
-    a nonzero CompletedProcess so the caller fails closed."""
-    try:
-        return subprocess.run(
-            ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
-             "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
-            input=table.encode("utf-8"), capture_output=True, timeout=120,
-        )
-    except subprocess.TimeoutExpired as e:
-        return subprocess.CompletedProcess([], 124, e.stdout or b"", e.stderr or b"")
-    except OSError as e:
-        return subprocess.CompletedProcess([], 127, b"", str(e).encode("utf-8", "replace"))
+    (``table name 'filter\n' invalid``). A timeout is fenced (wait-then-kill) by `_docker_run`, so
+    a late commit cannot outlive this call. Never raises."""
+    argv = ["-i", "--privileged", "--pid=host", "--network=host",
+            "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
+    return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120)
 
 
 def _rewrite_table(table: str, rules: list[str]) -> str:
@@ -360,15 +382,20 @@ def _network_profile(net: str, subnet: str) -> str:
         info = json.loads(chk.stdout or "[]")[0]
     except Exception:
         return "unknown"
-    opts = info.get("Options") or {}
-    config = info.get("IPAM", {}).get("Config") or []
-    if (info.get("Driver") == "bridge"
-            and info.get("Internal") is False
-            and len(config) == 1                       # exactly one IPAM entry
-            and config[0].get("Subnet") == subnet      # that one entry is the expected subnet
-            and info.get("EnableIPv6") is False        # explicitly false
-            and opts.get("com.docker.network.bridge.enable_icc") == "false"):
-        return "managed"
+    # Guard against unexpected-but-valid JSON shapes (e.g. IPAM: null, Options: null) without
+    # raising: any field we cannot read makes the profile UNKNOWN, not "managed".
+    try:
+        opts = info.get("Options") or {}
+        config = (info.get("IPAM") or {}).get("Config") or []
+        if (info.get("Driver") == "bridge"
+                and info.get("Internal") is False
+                and len(config) == 1                       # exactly one IPAM entry
+                and config[0].get("Subnet") == subnet      # that one entry is the expected subnet
+                and info.get("EnableIPv6") is False        # explicitly false
+                and opts.get("com.docker.network.bridge.enable_icc") == "false"):
+            return "managed"
+    except (AttributeError, TypeError, KeyError):
+        return "unknown"
     return "foreign"
 
 
@@ -386,22 +413,32 @@ def fail_closed_ready() -> bool:
 
 def ensure_networks() -> bool:
     """Create the two isolated tool networks idempotently (fail closed on profile mismatch). Runs
-    under the same host-side lock as install/cleanup so it cannot recreate a network mid-cleanup."""
+    under the same host-side lock as install/cleanup so it cannot recreate a network mid-cleanup.
+    Creation is attempted ONLY on a CONFIRMED absence (an unknown inspection fails closed)."""
     if not _docker_available():
         return False
     try:
         with _Lock():
             for net, subnet in ((os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped"), SCOPED_SUBNET),
                                 (os.environ.get("AGENT_EXT_NETWORK", "secbench-ext"), EXT_SUBNET)):
-                chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
-                if chk.returncode != 0:
-                    res = subprocess.run([
-                        "docker", "network", "create", net,
-                        "-o", "com.docker.network.bridge.enable_icc=false",
-                        "--subnet", subnet,
-                    ], capture_output=True, text=True)
-                    if res.returncode != 0:
-                        return False
+                p = _network_profile(net, subnet)
+                if p == "managed":
+                    continue  # already present and correct
+                if p == "unknown":
+                    _err(f"cannot inspect network {net}; refusing to create")
+                    return False
+                if p == "foreign":
+                    _err(f"network {net} exists with a non-managed profile; refusing to touch it")
+                    return False
+                # p == "absent": confirmed missing -> create
+                res = subprocess.run([
+                    "docker", "network", "create", net,
+                    "-o", "com.docker.network.bridge.enable_icc=false",
+                    "--subnet", subnet,
+                ], capture_output=True, text=True)
+                if res.returncode != 0:
+                    _err(f"network create {net} failed: {_decode(res.stderr)}")
+                    return False
             return fail_closed_ready()
     except RuntimeError:
         return False

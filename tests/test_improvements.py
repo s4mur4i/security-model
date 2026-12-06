@@ -1614,18 +1614,20 @@ def test_fail_closed_platform_fixes(monkeypatch):
         "-A SECBENCH_FILTER -s 172.28.0.0/24 -p tcp -m tcp -m multiport --dports 80 -j ACCEPT"
     )
 
-    # (3) _vm_restore must pass bytes (binary) stdin, never str+text (CRLF corruption).
-    captured = {}
+    # (3) _vm_restore must pass bytes (binary) stdin, never str+text (CRLF corruption). The first
+    # subprocess.run call is the docker run (which carries the bytes input); the second is the
+    # completion-fence `docker rm -f`.
+    calls = []
     def fake_restore(cmd, *a, **k):
-        captured["cmd"] = cmd
-        captured["input"] = k.get("input")
-        captured["text"] = k.get("text", False)
+        calls.append((cmd, k.get("input"), k.get("text", False)))
         return _sp.CompletedProcess(cmd, 0, b"", b"")
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_restore)
     fail_closed._vm_restore("*filter\nCOMMIT\n")
-    assert isinstance(captured["input"], bytes)
-    assert captured["input"] == b"*filter\nCOMMIT\n"
-    assert captured["text"] is False
+    assert len(calls) >= 1
+    run_cmd, run_input, run_text = calls[0]
+    assert isinstance(run_input, bytes)
+    assert run_input == b"*filter\nCOMMIT\n"
+    assert run_text is False
 
 
 def test_fail_closed_os_lock(monkeypatch, tmp_path):
@@ -1776,6 +1778,51 @@ def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "managed")
     assert fail_closed.cleanup() is False  # managed network "still present" -> keep firewall
     assert vm_called["n"] == 0
+
+
+def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
+    """Critic v10: (1) _docker_run fences a client timeout by docker-wait-then-rm so the daemon-side
+    outcome is known; (2) _network_profile does not raise on IPAM:null; (3) ensure_networks creates
+    only on CONFIRMED absence."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+    import subprocess as _sp
+
+    # (1) _docker_run: on client timeout, docker wait returns the real daemon-side exit code.
+    calls = []
+    def fake_run(cmd, *a, **k):
+        calls.append(list(cmd))
+        if len(calls) == 1:
+            raise _sp.TimeoutExpired(cmd, 120, "", "")
+        if "wait" in cmd:
+            return _sp.CompletedProcess(cmd, 0, "2\n", "")
+        return _sp.CompletedProcess(cmd, 0, "", "")  # docker rm -f
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_run)
+    r = fail_closed._docker_run(["--privileged", "alpine:latest"], timeout=120)
+    assert r.returncode == 2  # the real exit code surfaced after fencing
+    assert any("wait" in c for c in calls)
+    assert any("rm" in c for c in calls)
+
+    # (2) _network_profile does not raise on IPAM: null (returns a non-managed classification).
+    def fake_inspect(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, '[{"Name":"x","Driver":"bridge","IPAM":null}]', "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect)
+    assert fail_closed._network_profile("x", "172.28.0.0/24") in ("foreign", "unknown")
+
+    # (3) ensure_networks creates only on CONFIRMED absence; "unknown" fails closed (no create).
+    created = {"n": 0}
+    def fake_create(cmd, *a, **k):
+        if "create" in cmd:
+            created["n"] += 1
+        return _sp.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_create)
+    monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
+    monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "unknown")
+    assert fail_closed.ensure_networks() is False
+    assert created["n"] == 0  # no create on an unknown inspection
+    monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "managed")
+    assert fail_closed.ensure_networks() is True  # already managed -> no create needed
+    assert created["n"] == 0
 
 
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
