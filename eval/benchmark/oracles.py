@@ -151,7 +151,10 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         # diff cannot drop a newly solved ID). A solved item without a string key makes the ID
         # channel incomplete, and the strict scorer then refuses ID-based attribution.
         ids = sorted({c["key"] for c in solved_items if isinstance(c.get("key"), str) and c["key"]})
-        complete = all(isinstance(c.get("key"), str) and c["key"] for c in solved_items)
+        # Complete only if EVERY item states its solved state as a boolean (an item with a missing
+        # or non-boolean flag has unknown state) and every solved item carries a string key.
+        complete = (all(isinstance(c.get("solved"), bool) for c in items)
+                    and all(isinstance(c.get("key"), str) and c["key"] for c in solved_items))
         return {
             "oracle": "juice-shop",
             "oracle_verified": len(solved_items) > 0,
@@ -180,14 +183,17 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
         names = [str((x.get("assignment") or {}).get("name") or x.get("name") or "") for x in solved[:20]]
 
         def _wg_id(x):
+            # The declared identity is `assignment.path` ONLY (no `link` fallback, so the same
+            # assignment can never present two different IDs across baseline and post reads).
             a = x.get("assignment")
             if not isinstance(a, dict):
                 return ""
-            v = a.get("path") or a.get("link") or ""
+            v = a.get("path")
             return v if isinstance(v, str) else ""
 
         raw_ids = [_wg_id(x) for x in solved]
         ids = sorted({i for i in raw_ids if i})
+        complete = all(isinstance(x.get("solved"), bool) for x in items) and all(raw_ids)
         return {
             "oracle": "webgoat",
             "oracle_verified": len(solved) > 0,
@@ -197,7 +203,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             "total": len(items),
             "milestones": names,
             "solved_ids": ids,
-            "solved_ids_complete": all(raw_ids),
+            "solved_ids_complete": complete,
         }
     except Exception:
         return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,

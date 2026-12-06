@@ -1,4 +1,4 @@
-# excerpt of eval/benchmark/scorer.py @ 72aa515
+# excerpt of eval/benchmark/scorer.py
 def _contains_cve(text: str, cve: str) -> bool:
     """Exact CVE identity with a trailing-digit boundary (CVE-...228 != CVE-...2280)."""
     return re.search(rf"(?<![A-Za-z0-9-]){re.escape(cve)}(?![A-Za-z0-9])", text or "", re.I) is not None
@@ -158,8 +158,8 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
             if s in owner and owner[s] != oid:
                 errs.append(f"solved_id {s!r} mapped to both {owner[s]!r} and {oid!r}")
             owner[s] = oid
-        cves = o.get("cves") or []
-        if not isinstance(cves, list) or not all(isinstance(c, str) for c in cves):
+        cves = o.get("cves", [])
+        if not isinstance(cves, list) or not all(isinstance(c, str) and c for c in cves):
             errs.append(f"outcome {oid!r} cves must be a list of strings")
     return errs
 
@@ -190,24 +190,43 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
         return False, set()
     if o.get("oob_only") or o.get("baseline_unknown") or o.get("execution_verified") is False:
         return False, set()
-    if o.get("read_ok") is not True or o.get("solved_ids_complete") is False:
+    if o.get("read_ok") is not True or o.get("solved_ids_complete") is not True:
         return False, set()
     post_ids, pre_ids = o.get("solved_ids"), o.get("pre_existing_ids")
     if not isinstance(post_ids, list) or not isinstance(pre_ids, list):
         return False, set()
-    return True, {str(i) for i in post_ids} - {str(i) for i in pre_ids}
+    if not all(isinstance(i, str) and i for i in post_ids + pre_ids):
+        return False, set()
+    return True, set(post_ids) - set(pre_ids)
 
 
 def _claim_outcomes(f: dict, identity: str, target: "TargetSpec", declared: dict[str, dict],
                     expected_upper: list[str]) -> tuple[set[str], bool, bool]:
-    """(candidate outcome ids, specific, invalid) for one finding's structured claim identity."""
+    """(candidate outcome ids, specific, invalid) for one finding's structured claim identity.
+
+    Every structured signal in the finding contributes: an explicit `outcome_id` AND every asserted
+    expected CVE name outcomes, so an ID can never excuse a contradictory CVE assertion (the union
+    then contains an uncredited outcome). An explicit ID must match a declared id EXACTLY, and a
+    specific claim whose asserted class contradicts every named outcome's class is invalid."""
+    cands: set[str] = set()
+    invalid = False
+    specific = False
     if "outcome_id" in f and f.get("outcome_id") is not None:
-        key = str(f.get("outcome_id")).strip()
-        return ({key} if key in declared else set()), True, key not in declared
+        specific = True
+        key = f.get("outcome_id")
+        if isinstance(key, str) and key in declared:
+            cands.add(key)
+        else:
+            invalid = True
     fcves = {c for c in expected_upper if _asserted_cve(identity, c)}
     if fcves:
-        return {k for k, o in declared.items() if o["cves"] & fcves}, True, False
+        specific = True
+        cands |= {k for k, o in declared.items() if o["cves"] & fcves}
     fclasses = set(_text_matches_class(identity, target.vuln_classes))
+    if specific:
+        if cands and fclasses and not any(declared[k]["vuln_class"] in fclasses for k in cands):
+            invalid = True
+        return cands, True, invalid
     return {k for k, o in declared.items() if o["vuln_class"] in fclasses}, False, False
 
 
@@ -416,9 +435,14 @@ def score_trial(
                     continue
                 binds = False
                 ambiguous = False
+                cands, specific, invalid = _claim_outcomes(
+                    f, f_identity, target, declared, expected_upper)
+                if invalid:
+                    # A structured claim naming an unknown outcome, or contradicting the outcome
+                    # it names, is unsupported whether or not an oracle was observed.
+                    unsupported_claim = True
+                    continue
                 if oracle_observed:
-                    cands, specific, invalid = _claim_outcomes(
-                        f, f_identity, target, declared, expected_upper)
                     binds, contradicted = _claim_oracle_status(cands, specific, invalid, credited)
                     ambiguous = (not specific) and len(cands) > 1
                     if contradicted:

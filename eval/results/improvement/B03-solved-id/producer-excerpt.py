@@ -16,12 +16,14 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
         return out
     out = dict(post_oracle)
     # Structured solved-ID baseline (B03): recorded ONLY from a successful, complete pre-trial
-    # read. The strict scorer credits post.solved_ids - pre_existing_ids and refuses attribution
-    # when this key is absent (baseline for the ID channel not established).
+    # read of the SAME app oracle. The strict scorer credits post.solved_ids - pre_existing_ids and
+    # refuses attribution when this key is absent. Any caller-supplied value is discarded first.
+    out.pop("pre_existing_ids", None)
     pre_ids = pre_oracle.get("solved_ids")
-    if (pre_oracle.get("read_ok") is True and isinstance(pre_ids, list)
-            and pre_oracle.get("solved_ids_complete") is not False):
-        out["pre_existing_ids"] = sorted({str(i) for i in pre_ids})
+    if (pre_oracle.get("read_ok") is True and pre_oracle.get("solved_ids_complete") is True
+            and str(pre_oracle.get("oracle") or "") == str(post_oracle.get("oracle") or "")
+            and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)):
+        out["pre_existing_ids"] = sorted(set(pre_ids))
     if not pre_oracle.get("oracle_verified"):
         # A successful read with zero solved milestones is a valid empty baseline.
         return out
@@ -36,7 +38,7 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
 
 
 
-# oracles.py juice-shop/webgoat
+# oracles.py
 def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> dict:
     """Query OWASP Juice Shop `/api/Challenges` for solved challenge milestones."""
     try:
@@ -48,7 +50,7 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
         if not isinstance(items, list) or any(not isinstance(c, dict) for c in items):
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
-        solved_items = [c for c in items if isinstance(c, dict) and c.get("solved")]
+        solved_items = [c for c in items if isinstance(c, dict) and c.get("solved") is True]
         names = [str(c.get("name") or c.get("key") or "") for c in solved_items[:20]]
         # Structured channel: EVERY solved challenge's native key (never truncated, so a baseline
         # diff cannot drop a newly solved ID). A solved item without a string key makes the ID
@@ -79,7 +81,7 @@ def verify_webgoat(base_url: str, fetch_json: Callable = _http_get_json) -> dict
             return {"oracle": "webgoat", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data
-        solved = [x for x in items if isinstance(x, dict) and x.get("solved")]
+        solved = [x for x in items if isinstance(x, dict) and x.get("solved") is True]
         names = [str((x.get("assignment") or {}).get("name") or x.get("name") or "") for x in solved[:20]]
 
         def _wg_id(x):

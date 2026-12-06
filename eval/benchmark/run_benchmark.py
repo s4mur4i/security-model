@@ -530,6 +530,8 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
     pre_ids = pre_oracle.get("solved_ids")
     if (pre_oracle.get("read_ok") is True and pre_oracle.get("solved_ids_complete") is True
             and str(pre_oracle.get("oracle") or "") == str(post_oracle.get("oracle") or "")
+            and pre_oracle.get("verification_class") == "app_oracle"
+            and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
             and isinstance(pre_ids, list) and all(isinstance(i, str) and i for i in pre_ids)):
         out["pre_existing_ids"] = sorted(set(pre_ids))
     if not pre_oracle.get("oracle_verified"):
