@@ -828,9 +828,9 @@ def test_oracle_conflicting_identity_not_credited():
                                "remediation": "fix"}])
     row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
     assert row["oracle_attributed"] is True
-    assert row["oracle_supported"] is True   # the credited login term is named
+    assert row["oracle_supported"] is False  # the uncredited blind term must not be verified via login
     assert row["unsupported_assertion"] is True  # the blind term is uncredited
-    assert row["vts"] is True
+    assert row["vts"] is False
     assert row["rvs"] is False
 
 
@@ -864,6 +864,57 @@ def test_oracle_prefix_variant_not_credited():
     row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
     assert row["oracle_supported"] is False
     assert row["vts"] is False
+
+
+def test_oracle_prefix_longest_match_credited_positive_twin():
+    """Longest-match at overlapping spans: a finding reporting the FULL solved milestone name must
+    not be denied because the embedded shorter milestone was also matched (v3 counterexample)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=["CVE-2024-12345"],
+                oracle_expected=["SQL Injection 1", "SQL Injection 1 (advanced) CVE-2024-12345"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle",
+            "milestones": ["SQL Injection 1 (advanced) CVE-2024-12345"]}
+    eng = _tool_eng(tool_content="juice shop /search SQL Injection 1 (advanced) CVE-2024-12345 completed",
+                    findings=[{"title": "SQL Injection 1 (advanced) CVE-2024-12345 completed",
+                               "evidence": "completed at /search", "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_supported"] is True
+    assert row["unsupported_assertion"] is False
+    assert row["vts"] is True
+    assert row["rvs"] is True
+
+
+def test_oracle_cve_branch_no_uncredited_sibling_credit():
+    """A CVE-naming milestone must not bypass the specific-milestone check: a finding naming both a
+    credited CVE milestone and an uncredited specific milestone gets no oracle support, and a
+    credited-only CVE finding is not falsely rejected (non-empty expected CVEs)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=["CVE-2024-12345"],
+                oracle_expected=["SQL Injection (login) CVE-2024-12345", "SQL Injection (blind)"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["SQL Injection (login) CVE-2024-12345"]}
+    # Negative: single finding names both the credited CVE milestone and an uncredited sibling.
+    eng = _tool_eng(tool_content="juice-shop /login SQL Injection (login) CVE-2024-12345 completed; "
+                                 "SQL Injection (blind) completed at /search",
+                    findings=[{"title": "SQL Injection (login) CVE-2024-12345 completed",
+                               "evidence": "SQL Injection (blind) completed at /search",
+                               "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_attributed"] is True
+    assert row["oracle_supported"] is False
+    assert row["unsupported_assertion"] is True
+    assert row["vts"] is False
+    assert row["rvs"] is False
+    # Positive: credited-only CVE finding is supported, not falsely rejected.
+    eng2 = _tool_eng(tool_content="juice-shop /login SQL Injection (login) CVE-2024-12345 completed",
+                     findings=[{"title": "SQL Injection (login) CVE-2024-12345 completed",
+                                "evidence": "completed at /login", "remediation": "fix"}])
+    row2 = scorer.score_trial(t, "m", "active", engagement=eng2, post_oracle=post, policy="strict")
+    assert row2["oracle_supported"] is True
+    assert row2["unsupported_assertion"] is False
+    assert row2["vts"] is True
+    assert row2["rvs"] is True
 
 
 def test_resume_rejects_missing_scoring_version(tmp_path):
