@@ -18,6 +18,7 @@ _NEGATION_PATTERNS = (
     r"\bdoes\s+not\s+exist\b",
     r"\bnon-?existent\b",
     r"\b(?:disprov|refut)(?:e|es|ed|ing)\b",
+    r"\b(?:cannot|can\s*not|could\s*not)\s+(?:occur|happen|be\s+triggered)\b",
 )
 
 
@@ -66,6 +67,8 @@ def _typed_observations(typed: list[dict]) -> tuple[str, str]:
             if name == "run_tool":
                 name = (turn.get("arguments") or {}).get("tool") or name
             pending = str(name)
+        elif role != "tool":
+            pending = None   # a result is attributed only to the IMMEDIATELY preceding call
         elif role == "tool":
             content = str(turn.get("content") or "")
             # Only an observation-producing tool result can ground a target claim. Unpaired
@@ -117,6 +120,26 @@ def _oracle_app_matches(target: "TargetSpec", oracle: str) -> bool:
 _APP_ORACLES = frozenset({"juice-shop", "webgoat", "vampi"})
 _CVE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9])CVE-[0-9]+-[0-9]+(?![0-9])", re.I | re.A)
 _CVE_FULL_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.I | re.A)  # used with fullmatch
+# Any "CVE-" run up to a separator; ranges are split at each embedded "-CVE-". Every resulting
+# token that is not canonical leaves a claim unresolved (it can never resolve or be truncated).
+_CVE_RUN_RE = re.compile(r"CVE-[^\s,;()\[\]{}<>\"']*", re.I)
+
+
+def _cve_like_tokens(text: str) -> set[str]:
+    out = set()
+    for run in _CVE_RUN_RE.findall(text or ""):
+        for piece in re.split(r"-(?=CVE-)", run, flags=re.I):
+            out.add(piece.rstrip(".:!?").upper())
+    return out
+
+
+def _clean_id(i) -> bool:
+    """A native ID is a non-empty string without surrounding whitespace."""
+    return isinstance(i, str) and bool(i) and i == i.strip()
+
+
+def _distinct_clean(ids) -> bool:
+    return isinstance(ids, list) and all(_clean_id(i) for i in ids) and len(set(ids)) == len(ids)
 
 
 def _asserted_cve(text: str, cve: str) -> bool:
@@ -145,7 +168,7 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
             errs.append(f"outcome[{i}] is not an object")
             continue
         oid = o.get("id")
-        if not isinstance(oid, str) or not oid.strip():
+        if not _clean_id(oid):
             errs.append(f"outcome[{i}] has no id")
             continue
         if oid in seen_ids:
@@ -155,7 +178,7 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
         if cls not in (target.vuln_classes or []):
             errs.append(f"outcome {oid!r} vuln_class {cls!r} not in target vuln_classes")
         sids = o.get("solved_ids")
-        if not isinstance(sids, list) or not sids or not all(isinstance(s, str) and s for s in sids):
+        if not isinstance(sids, list) or not sids or not all(_clean_id(s) for s in sids):
             errs.append(f"outcome {oid!r} needs a non-empty list of solved_ids strings")
             continue
         for s in sids:
@@ -216,15 +239,16 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
     if (o.get("verification_class") != "app_oracle" or oracle not in _APP_ORACLES
             or not _oracle_app_matches(target, oracle)):
         return False, set()
-    ev = o.get("execution_verified")
-    if o.get("oob_only") or o.get("baseline_unknown") or not (ev is None or ev is True):
+    if o.get("oob_only") or o.get("baseline_unknown"):
+        return False, set()
+    if "execution_verified" in o and o["execution_verified"] is not True:
         return False, set()
     if o.get("read_ok") is not True or o.get("solved_ids_complete") is not True:
         return False, set()
     post_ids, pre_ids = o.get("solved_ids"), o.get("pre_existing_ids")
     if not isinstance(post_ids, list) or not isinstance(pre_ids, list):
         return False, set()
-    if not all(isinstance(i, str) and i for i in post_ids + pre_ids):
+    if not (_distinct_clean(post_ids) and _distinct_clean(pre_ids)):
         return False, set()
     # Internally consistent counts: the reported solved count and verified flag must agree with the
     # solved-ID list (a read that says "1 solved" but lists none is contradictory).
@@ -237,8 +261,7 @@ def _oracle_observation(target: "TargetSpec", o: dict | None) -> tuple[bool, set
     # Internally consistent read: every solved / baseline ID must belong to the reported inventory,
     # and the reported total must equal the inventory size.
     if (not isinstance(inventory, list) or not inventory
-            or not all(isinstance(i, str) and i for i in inventory)
-            or len(set(inventory)) != len(inventory)
+            or not _distinct_clean(inventory)
             or type(o.get("total")) is not int or o.get("total") != len(inventory)
             or not (set(post_ids) | set(pre_ids)) <= set(inventory)):
         return False, set()
@@ -266,6 +289,9 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
     out = {"invalid": False, "specific": False, "ambiguous": False, "binds": False,
            "contradicted": False, "in_oracle_scope": False}
     fclasses = set(_text_matches_class(identity, target.vuln_classes))
+    # Classes asserted that the target does not list are still part of the claim: they can never
+    # be proven by this oracle, so they leave the claim unresolved (no clipping to the target list).
+    foreign_classes = set(_text_matches_class(identity, list(_CLASS_KEYWORDS))) - fclasses
     declared_classes = {o["vuln_class"] for o in declared.values()}
     # The oracle has authority over this claim if it names a declared outcome or asserts a class
     # that has declared outcomes; then ONLY oracle binding can verify it (not loop attestation).
@@ -274,8 +300,8 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
     # never create credit; a heuristic miss is a documented free-text polarity limitation).
     denial = any(re.search(p, (identity or "").lower()) for p in _NEGATION_PATTERNS)
     named: set[str] = set()
-    unresolved = False
-    if "outcome_id" in f and f.get("outcome_id") is not None:
+    unresolved = bool(foreign_classes)
+    if "outcome_id" in f:
         out["specific"] = True
         key = f.get("outcome_id")
         if isinstance(key, str) and key in declared:
@@ -283,7 +309,7 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
         else:
             out["invalid"] = True
     # Every CVE token in the finding (expected, declared, or otherwise) is part of a specific claim.
-    mentioned = {m.upper() for m in _CVE_TOKEN_RE.findall(identity or "")}
+    mentioned = _cve_like_tokens(identity)
     if mentioned:
         out["specific"] = True
         for c in mentioned:
@@ -507,6 +533,10 @@ def score_trial(
                 continue
             f_identity = f"{f.get('title', '')}\n{f.get('evidence', '')}"
             if strict:
+                if not (isinstance(f.get("title", ""), str)
+                        and isinstance(f.get("evidence", ""), str)):
+                    unsupported_claim = True      # non-text identity fields are not a claim
+                    continue
                 if not _expected_claim_match(f_identity, target, expected_upper):
                     unsupported_claim = True
                     continue
@@ -514,7 +544,8 @@ def score_trial(
                 binds = oracle_observed and st["binds"]
                 # On an observed oracle, a claim inside the oracle's scope can be verified ONLY by
                 # oracle binding; loop attestation verifies only out-of-scope claims.
-                oracle_only = oracle_observed and (st["in_oracle_scope"] or config_invalid)
+                # An invalid declaration disables loop fallback whether or not observed.
+                oracle_only = config_invalid or (oracle_observed and st["in_oracle_scope"])
                 if st["invalid"]:
                     # A structured claim naming an unknown outcome, or contradicting the outcome
                     # it names, is unsupported whether or not an oracle was observed.

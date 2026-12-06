@@ -505,6 +505,49 @@ def test_v10_whitespace_ids_and_caller_baseline_rejected():
     assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(dup, dict(post, item_ids=INV + [XSS]))
 
 
+def test_v11_slash_separated_dual_cve_classless_confirmed():
+    t = _cve_target()
+    row = _score(t, _eng(_f("CVE-2024-11111/CVE-2024-22222", "juice shop /search note",
+                            verdict="confirmed")), _post({"s-a"}))
+    assert row["unsupported_assertion"] is True and row["vts"] is False and row["rvs"] is False
+    row2 = _score(t, _eng(_f("SQLi CVE-2024-11111"),
+                          _f("SQLi CVE-2024-11111; CVE-2024-11111/CVE-2024-22222")), _post({"s-a"}))
+    assert row2["vts"] is True and row2["rvs"] is False
+
+
+def test_v11_duplicate_ids_within_outcome_and_empty_class_invalid():
+    assert scorer.validate_oracle_outcomes(
+        _js(oracle_outcomes=[{"id": "a", "vuln_class": "xss", "solved_ids": [XSS, XSS]}]))
+    assert scorer.validate_oracle_outcomes(
+        _js(vuln_classes=["", "xss"], oracle_outcomes=[{"id": "a", "vuln_class": "", "solved_ids": [XSS]}]))
+
+
+def test_v11_non_false_negative_flags_fail_closed():
+    import run_benchmark
+    for flag, val in (("baseline_unknown", None), ("oob_only", [])):
+        row = _score(_js(), _eng(_f("DOM XSS")), _post({XSS}, **{flag: val}))
+        assert row["oracle_observed"] is False, flag
+    post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,
+            "oracle_verified": True, "solved_ids": [XSS], "solved_ids_complete": True,
+            "item_ids": INV, "solved": 1, "total": len(INV), "base_url": "http://x"}
+    pre = dict(post, oracle_verified=False, solved_ids=[], solved=0, baseline_unknown=None)
+    assert "pre_existing_ids" not in run_benchmark._mark_pre_existing(pre, post)
+
+
+def test_v11_non_text_tool_output_and_cross_result_obs_do_not_ground():
+    eng = _eng(_f("DOM XSS", _obs="juice shop endpoint /search /login returned the proof"))
+    eng["typed"][1]["content"] = ["juice shop endpoint /search /login returned the proof"]
+    assert _score(_js(), eng, _post({XSS}))["vts"] is False
+    eng2 = _eng(_f("DOM XSS", _obs="part one\npart two"))
+    eng2["typed"] = [
+        {"role": "assistant", "thought": "", "tool": "run_tool", "arguments": {"tool": "httpx"}},
+        {"role": "tool", "content": "juice shop part one"},
+        {"role": "assistant", "thought": "", "tool": "run_tool", "arguments": {"tool": "httpx"}},
+        {"role": "tool", "content": "part two /search"},
+    ]
+    assert _score(_js(), eng2, _post({XSS}))["vts"] is False
+
+
 def test_cross_instance_baseline_is_rejected():
     import run_benchmark
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,

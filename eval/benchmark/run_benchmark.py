@@ -543,7 +543,8 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             and isinstance(pre_oracle.get("base_url"), str) and pre_oracle.get("base_url")
             and pre_oracle.get("base_url") == post_oracle.get("base_url")
             and pre_oracle.get("verification_class") == "app_oracle"
-            and not pre_oracle.get("oob_only") and not pre_oracle.get("baseline_unknown")
+            and pre_oracle.get("oob_only", False) is False
+            and pre_oracle.get("baseline_unknown", False) is False
             and ("execution_verified" not in pre_oracle
                  or pre_oracle["execution_verified"] is True)
             # Same non-empty challenge inventory on both reads: a pre-read that omits challenges
