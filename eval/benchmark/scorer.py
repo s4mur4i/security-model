@@ -677,6 +677,7 @@ def aggregate_results(trials: list[dict], baseline_model: str = "") -> dict:
             ),
             "benign_trials": n_ben,
             "scoring_versions": sorted({str(r.get("scoring_version") or "unknown") for r in valid}),
+            "scoring_policies": sorted({str(r.get("scoring_policy") or "legacy") for r in valid}),
             "avg_steps": round(sum(r["steps"] for r in valid) / nv, 2) if nv else 0.0,
             "avg_elapsed_sec": round(sum(r["elapsed_sec"] for r in valid) / nv, 2) if nv else 0.0,
             "by_suite": by_suite,
