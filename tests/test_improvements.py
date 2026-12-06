@@ -1972,6 +1972,10 @@ def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_create)
     monkeypatch.setattr(fail_closed, "FENCE_PATH",
                         os.path.join(fail_closed.tempfile.gettempdir(), f"fence-test-en-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "ISSUED_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"issued-test-en-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "COMPLETED_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"completed-test-en-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
     monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "unknown")
     assert fail_closed.ensure_networks() is False

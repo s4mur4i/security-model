@@ -229,6 +229,19 @@ def _no_outstanding_dispatch() -> bool:
     return completed >= issued
 
 
+def _can_dispatch() -> bool:
+    """True only if it is safe to issue a NEW mutation dispatch: either no dispatch was ever issued
+    (first use), or every issued token is confirmed completed. A prior issued-but-unconfirmed token
+    blocks a new dispatch (a worker that already passed its guard may still be able to mutate)."""
+    issued = _issued_read()
+    if issued is None:
+        return True  # never issued -> first use (bootstrap)
+    completed = _completed_read()
+    if completed is None:
+        return False  # issued but no completion record -> refuse a new dispatch
+    return completed >= issued
+
+
 def _fence_set():
     """Tri-state fence presence: True (present), False (CONFIRMED absent), or None (unknown — a
     lookup error). Only confirmed absence may permit proceeding without reconciliation."""
@@ -334,7 +347,9 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
         if state is None:
             return False  # fence lookup error -> UNKNOWN -> fail closed
         if state is False:
-            return True  # confirmed no fence -> nothing to reconcile
+            # No fence: a NEW dispatch may proceed only if no prior issued token is unconfirmed.
+            # A missing fence is not proof that no earlier worker is outstanding.
+            return _can_dispatch()
         name, issued = _fence_read()
         if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
             # Unreadable/malformed record: we cannot determine the issued generation, so a bump
