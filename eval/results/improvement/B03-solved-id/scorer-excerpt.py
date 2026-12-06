@@ -20,6 +20,7 @@ _NEGATION_PATTERNS = (
     r"\b(?:disprov|refut)(?:e|es|ed|ing)\b",
     r"\b(?:cannot|can\s*not|could\s*not)\s+(?:occur|happen|be\s+triggered)\b",
     r"\bnever\s+(?:reproduced|confirmed|exploited|triggered|observed)\b",
+    r"\bdid\s*n[o']?t\s+(?:occur|happen|work|succeed|trigger|reproduce)\b",
 )
 
 
@@ -133,6 +134,7 @@ _CVE_FULL_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.I | re.A)  # used with f
 # Any "CVE-" run up to a separator; ranges are split at each embedded "-CVE-". Every resulting
 # token that is not canonical leaves a claim unresolved (it can never resolve or be truncated).
 _CVE_RUN_RE = re.compile(r"CVE-[\w-]*", re.I)
+_CVE_CORE_RE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}", re.I | re.A)
 
 
 def _cve_like_tokens(text: str) -> set[str]:
@@ -207,6 +209,9 @@ def validate_oracle_outcomes(target: "TargetSpec") -> list[str]:
             for c in o.get("cves", []):
                 if not (isinstance(c, str) and _CVE_FULL_RE.fullmatch(c)):
                     errs.append(f"outcome {o.get('id')!r} has non-canonical CVE {c!r}")
+    if target.oracle_outcomes and not isinstance(target.expected_cves, list):
+        errs.append("target expected_cves must be a list")
+        return errs
     if target.oracle_outcomes:
         for c in target.expected_cves or []:
             if not (isinstance(c, str) and _CVE_FULL_RE.fullmatch(c)):
@@ -321,14 +326,19 @@ def _claim_status(f: dict, identity: str, target: "TargetSpec", declared: dict[s
             out["invalid"] = True
     # Every CVE token in the finding (expected, declared, or otherwise) is part of a specific claim.
     mentioned = _cve_like_tokens(identity)
-    if mentioned:
+    # Canonical CVE cores embedded ANYWHERE (e.g. inside markdown `_CVE-X_` or `CVE-XY`) still
+    # name their outcomes, so formatting can hide neither a contradiction nor an assertion.
+    cores = {m.group(0).upper() for m in _CVE_CORE_RE.finditer(identity or "")}
+    if mentioned or cores:
         out["specific"] = True
-        for c in mentioned:
-            # A non-canonical CVE-like token (e.g. a 3-digit suffix) can never resolve.
-            hit = ({k for k, o in declared.items() if c in o["cves"]}
-                   if _CVE_FULL_RE.fullmatch(c) else set())
+        for c in cores:
+            hit = {k for k, o in declared.items() if c in o["cves"]}
             named |= hit
             unresolved |= not hit
+        for c in mentioned:
+            # A non-canonical CVE-like token (e.g. a 3-digit suffix) can never resolve.
+            if not _CVE_FULL_RE.fullmatch(c):
+                unresolved = True
     if out["specific"] and named:
         out["in_oracle_scope"] = True
         named_classes = {declared[k]["vuln_class"] for k in named}
@@ -557,7 +567,7 @@ def score_trial(
                 # On an observed oracle, a claim inside the oracle's scope can be verified ONLY by
                 # oracle binding; loop attestation verifies only out-of-scope claims.
                 # An invalid declaration disables loop fallback whether or not observed.
-                oracle_only = config_invalid or (oracle_observed and st["in_oracle_scope"])
+                oracle_only = config_invalid or (bool(declared) and st["in_oracle_scope"])
                 if st["invalid"]:
                     # A structured claim naming an unknown outcome, or contradicting the outcome
                     # it names, is unsupported whether or not an oracle was observed.
@@ -568,6 +578,14 @@ def score_trial(
                         # The claim names a declared outcome the oracle did not newly prove.
                         unsupported_claim = True
                         continue
+                raw_obs = f.get("_obs", "")
+                if raw_obs is not None and not isinstance(raw_obs, str):
+                    unsupported_claim = True      # a non-text observation reference is invalid
+                    continue
+                obs = (raw_obs or "").strip()
+                if obs and not any(obs in one for one in target_obs_list):
+                    unsupported_claim = True      # reference must lie verbatim in ONE result
+                    continue
                 if f.get("verdict") == "confirmed":
                     supported_claims.append(f)
                     expected_grounded = True
@@ -577,13 +595,8 @@ def score_trial(
                     elif not oracle_only:
                         verified_claims.append(f)   # loop attestation, outside oracle scope
                     continue
-                obs = (f.get("_obs") or "").strip()
-                # An explicit _obs that is not in the target-observation set is invalid; do not
-                # widen the search to the whole history. Empty _obs may use the target blob.
+                # Empty _obs may use the target blob; a non-empty one was validated above.
                 scope_blob = obs.lower() if obs else tool_blob_low
-                if obs and not any(obs.lower() in one.lower() for one in target_obs_list):
-                    unsupported_claim = True
-                    continue
                 if _finding_grounded(f_identity.lower(), scope_blob, prod_token):
                     supported_claims.append(f)
                     expected_grounded = True

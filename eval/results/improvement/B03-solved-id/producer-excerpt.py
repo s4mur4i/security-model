@@ -33,6 +33,7 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             # Same instance: both reads come from the same LabSession base URL (the runner takes
             # the pre and post reads from one session; this rejects cross-instance pairing).
             and isinstance(pre_oracle.get("base_url"), str) and pre_oracle.get("base_url")
+            and pre_oracle.get("base_url") == pre_oracle.get("base_url").strip()
             and pre_oracle.get("base_url") == post_oracle.get("base_url")
             and pre_oracle.get("verification_class") == "app_oracle"
             and pre_oracle.get("oob_only", False) is False
@@ -77,6 +78,8 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data.get("data")
+        if "status" in data and data["status"] != "success":   # explicit failure -> failed read
+            items = None
         if not isinstance(items, list) or any(not isinstance(c, dict) for c in items):
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}

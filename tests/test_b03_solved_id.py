@@ -791,3 +791,29 @@ def test_labsession_gate_precedes_any_lab_start():
                            side_effect=AssertionError("lab started despite closed gate")):
         with run_benchmark.LabSession(t) as sess:
             assert "containment not verified" in sess.error
+
+
+def test_v13_unobserved_mixed_report_blocks_rvs_but_keeps_out_of_scope_vts():
+    t = _js(vuln_classes=["sqli", "xss", "rce"])
+    post = _post(set())
+    del post["pre_existing_ids"]
+    row = _score(t, _eng(_f("remote code execution", verdict="confirmed"),
+                         _f("DOM XSS", outcome_id="js:xss", verdict="confirmed")), post)
+    assert row["vts"] is True and row["unsupported_assertion"] is True and row["rvs"] is False
+
+
+def test_v13_obs_reference_values_validated():
+    for obs in (" proof ", None, "   "):
+        f = _f("DOM XSS", "juice shop /search proof", verdict="confirmed", _obs=obs)
+        row = _score(_js(), _eng(f, tool="proof"), _post({XSS}))
+        assert row["vts"] is False and row["rvs"] is False, repr(obs)
+
+
+def test_v13_container_types_validated():
+    assert scorer.validate_oracle_outcomes(_js(oracle_outcomes=[], expected_cves={}))
+    t = _cve_target()
+    t.vuln_classes = {"sqli": False}
+    assert scorer.validate_oracle_outcomes(t)
+    row = _score(_js(oracle_outcomes=[], expected_cves={}),
+                 _eng(_f("DOM XSS", verdict="confirmed")), _post(set()))
+    assert row["vts"] is False
