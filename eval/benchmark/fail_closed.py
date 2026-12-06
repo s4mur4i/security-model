@@ -37,36 +37,66 @@ def _fence_set() -> bool:
     return os.path.exists(FENCE_PATH)
 
 
-def _fence_write(name: str) -> None:
+def _fence_write(name: str, pid: int) -> bool:
+    """Record a mutation's container name and dispatcher PID. Returns False if the record could not
+    be written (the caller must then FAIL CLOSED rather than dispatch)."""
     try:
         with open(FENCE_PATH, "w", encoding="utf-8") as f:
-            f.write(name)
+            f.write(f"{name} {pid}")
+        return True
     except OSError:
-        pass
+        return False
 
 
-def _fence_read() -> str:
+def _fence_read():
+    """Return (name, pid) from the fence, or ("", 0) if unreadable."""
     try:
         with open(FENCE_PATH, encoding="utf-8") as f:
-            return f.read().strip()
+            parts = f.read().split()
     except OSError:
-        return ""
+        return "", 0
+    name = parts[0] if parts else ""
+    pid = 0
+    if len(parts) > 1 and parts[1].isdigit():
+        pid = int(parts[1])
+    return name, pid
 
 
-def _fence_clear() -> None:
+def _fence_clear() -> bool:
     try:
         os.remove(FENCE_PATH)
+        return True
     except OSError:
+        return not os.path.exists(FENCE_PATH)  # already gone counts as clear
+
+
+def _kill_process(pid: int) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"], capture_output=True, timeout=30)
+        else:
+            os.kill(pid, 9)
+    except Exception:
         pass
+
+
+def _container_state(name: str) -> str:
+    """Tri-state: "present" (exists), "gone" (provably no such container), or "unknown" (daemon
+    unreachable / inspection error — NOT assumed to mean absent)."""
+    try:
+        chk = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=30)
+    except (subprocess.TimeoutExpired, OSError):
+        return "unknown"
+    if chk.returncode == 0:
+        return "present"
+    err = (chk.stderr or "").lower()
+    if "no such" in err or "not found" in err:
+        return "gone"
+    return "unknown"
 
 
 def _container_gone(name: str) -> bool:
-    """True only if the named container provably no longer exists."""
-    try:
-        chk = subprocess.run(["docker", "inspect", name], capture_output=True, text=True, timeout=30)
-        return chk.returncode != 0
-    except (subprocess.TimeoutExpired, OSError):
-        return False  # cannot confirm gone -> treat as present (fail closed)
+    return _container_state(name) == "gone"
 
 
 def _container_cleanup(name: str) -> bool:
@@ -78,72 +108,88 @@ def _container_cleanup(name: str) -> bool:
 
 
 def _reconcile_fence() -> bool:
-    """If a fence is set (a prior mutation's daemon worker may still be running), stop that worker
-    and clear the fence. Returns True iff the fence is now clear (the worker is provably gone)."""
+    """If a fence is set (a prior mutation's daemon worker or its dispatcher may still be active),
+    stop BOTH and clear the fence. Returns True iff the fence is now clear (worker provably gone).
+
+    Steps: kill the recorded dispatcher PID (so it cannot create the container "later"), force-
+    remove the container, then poll (bounded) until the container is provably gone — a not-yet-
+    materialized dispatch will appear and be removed within the window."""
     if not _fence_set():
         return True
-    name = _fence_read()
+    name, pid = _fence_read()
     if not name:
-        _fence_clear()
-        return True
-    if _container_gone(name):
-        _fence_clear()
-        return True
+        return _fence_clear()
+    if pid:
+        _kill_process(pid)
     _container_cleanup(name)
-    if _container_gone(name):
-        _fence_clear()
-        return True
-    return False  # worker still present -> fence remains
+    import time
+    deadline = time.time() + 5.0
+    while True:
+        st = _container_state(name)
+        if st == "gone":
+            return _fence_clear()
+        if st == "present":
+            _container_cleanup(name)
+        if time.time() >= deadline:
+            return False  # still not provably gone -> fence remains (fail closed)
+        time.sleep(0.2)
 
 
 def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: bool = False) -> subprocess.CompletedProcess:
     """Run a `docker run` command with a unique name, cleaning up the container afterward.
 
-    MUTATING operations (`mutate=True`) additionally manage a PERSISTENT completion fence: the
-    fence is written BEFORE dispatch and cleared only when the worker is provably finished (normal
-    exit, `docker wait` confirming exit, or force-removed and confirmed gone). If the worker cannot
-    be confirmed stopped, the fence REMAINS so later mutations and the live gate stay closed until
-    `_reconcile_fence` proves the worker is gone — even if this process dies. Read-only operations
-    (`mutate=False`, e.g. `iptables-save`) do NOT touch the fence, so a concurrent verify() cannot
-    clear a mutation's fence. Never raises."""
+    MUTATING operations (`mutate=True`) manage a PERSISTENT completion fence with WRITE-AHEAD
+    intent recording: the fence is written BEFORE dispatch (fail closed if it cannot be recorded),
+    updated with the dispatcher PID, and cleared only when the worker is provably finished. If the
+    worker cannot be confirmed stopped, the fence REMAINS so later mutations and the live gate stay
+    closed until `_reconcile_fence` stops the orphaned dispatcher + worker — even if this process
+    dies. Read-only operations (`mutate=False`, e.g. `iptables-save`) never touch the fence, so a
+    concurrent verify() cannot clear a mutation's fence. Never raises."""
     import time
     name = f"secbench-{os.getpid()}-{time.time_ns()}"
     full = ["docker", "run", "--name", name] + argv
     text = input_bytes is None
-    if mutate:
-        _fence_write(name)
+
+    def _result(rc, out, err):
+        out = out or ("" if text else b"")
+        err = err or ("" if text else b"")
+        if text and isinstance(out, bytes):
+            out = out.decode("utf-8", "replace")
+        if text and isinstance(err, bytes):
+            err = err.decode("utf-8", "replace")
+        return subprocess.CompletedProcess(argv, rc, out, err)
+
+    if mutate and not _fence_write(name, 0):
+        return _result(127, None, "cannot record mutation fence (write-ahead failed)")
     try:
-        res = subprocess.run(full, input=input_bytes, capture_output=True, text=text, timeout=timeout)
-    except subprocess.TimeoutExpired as e:
-        rc = 124
-        confirmed = False
-        try:
-            w = subprocess.run(["docker", "wait", name], capture_output=True, text=True, timeout=30)
-            if w.returncode == 0 and (w.stdout or "").strip().isdigit():
-                rc = int((w.stdout or "").strip())
-                confirmed = True  # daemon-side worker exited; its code is known
-        except (subprocess.TimeoutExpired, OSError):
-            confirmed = False
-        if not confirmed:
-            if not _container_cleanup(name):
-                # worker still present -> UNCONFIRMED; leave a mutation fence set (fail closed)
-                return subprocess.CompletedProcess(argv, 124, e.stdout or ("" if text else b""),
-                                                  e.stderr or ("" if text else b""))
-        else:
-            _container_cleanup(name)
-        if mutate:
-            _fence_clear()
-        return subprocess.CompletedProcess(argv, rc, e.stdout or ("" if text else b""),
-                                           e.stderr or ("" if text else b""))
+        proc = subprocess.Popen(
+            full,
+            stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
     except OSError as e:
-        # docker unavailable: a mutating worker may still be running daemon-side -> leave the fence.
-        return subprocess.CompletedProcess(argv, 127, "" if text else b"",
-                                           str(e) if text else str(e).encode("utf-8", "replace"))
-    # normal path: a foreground `docker run` returning means the worker exited (or never started).
+        if mutate:
+            _fence_clear()  # no worker was spawned -> nothing to fence
+        return _result(127, None, str(e))
+    if mutate:
+        _fence_write(name, proc.pid)  # record the dispatcher PID for orphan-kill
+    try:
+        out, err = proc.communicate(input=input_bytes, timeout=timeout)
+        rc = proc.returncode if proc.returncode is not None else 1
+    except subprocess.TimeoutExpired as e:
+        out, err = e.stdout, e.stderr
+        _kill_process(proc.pid)  # stop the dispatcher CLI (it can no longer create the container)
+        try:
+            proc.communicate(timeout=30)
+        except Exception:
+            pass
+        rc = 124
     _container_cleanup(name)
     if mutate:
-        _fence_clear()
-    return res
+        # clear the fence only on CONFIRMED absence; otherwise leave it (fail closed).
+        if _container_gone(name):
+            _fence_clear()
+    return _result(rc, out, err)
 
 
 def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
@@ -477,13 +523,17 @@ def _network_profile(net: str, subnet: str) -> str:
             or not isinstance(opts, dict) or not isinstance(ipam, dict)):
         return "unknown"
     config = ipam.get("Config")
-    if not isinstance(config, list):
+    # Exactly one readable subnet entry is required; anything else (0, 2+, a null/empty entry, or
+    # a missing Subnet) is UNKNOWN, not "foreign" — so cleanup retains the firewall on it.
+    if not isinstance(config, list) or len(config) != 1:
+        return "unknown"
+    entry = config[0]
+    if not isinstance(entry, dict) or entry.get("Subnet") is None:
         return "unknown"
     if (driver == "bridge"
             and internal is False
             and enable_ipv6 is False
-            and len(config) == 1                       # exactly one IPAM entry
-            and config[0].get("Subnet") == subnet      # that one entry is the expected subnet
+            and entry["Subnet"] == subnet
             and opts.get("com.docker.network.bridge.enable_icc") == "false"):
         return "managed"
     return "foreign"
@@ -569,8 +619,8 @@ def _iptables_absent() -> bool:
     if res.returncode != 0:
         return False  # cannot prove absence
     txt = res.stdout or ""
-    if not txt.strip():
-        return False  # an empty/partial snapshot cannot prove absence
+    if not txt.strip() or "COMMIT" not in txt:
+        return False  # an empty/truncated snapshot (no COMMIT) cannot prove absence
     if _has_decl(txt, CHAIN):
         return False
     chains = _parse_chains(txt)
@@ -648,7 +698,12 @@ def cleanup() -> bool:
 
 
 def live_gate_open() -> bool:
-    """The unconditional live-execution gate: OPEN only when no unconfirmed Docker mutation is in
-    flight (no fence), the networks match, AND the effective policy verifies. No env flag or
-    fallback bypasses this."""
-    return (not _fence_set()) and fail_closed_ready() and verify()
+    """The unconditional live-execution gate: OPEN only when, under the host-side lock (so the
+    check is serialized against any in-flight mutation), there is no unconfirmed Docker mutation
+    (no fence), the networks match, AND the effective policy verifies. If the lock is contended (a
+    mutation is running), the gate is CLOSED. No env flag or fallback bypasses this."""
+    try:
+        with _Lock():
+            return (not _fence_set()) and fail_closed_ready() and verify()
+    except RuntimeError:
+        return False  # a mutation is in progress -> gate closed

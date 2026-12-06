@@ -1614,20 +1614,24 @@ def test_fail_closed_platform_fixes(monkeypatch):
         "-A SECBENCH_FILTER -s 172.28.0.0/24 -p tcp -m tcp -m multiport --dports 80 -j ACCEPT"
     )
 
-    # (3) _vm_restore must pass bytes (binary) stdin, never str+text (CRLF corruption). The first
-    # subprocess.run call is the docker run (which carries the bytes input); the second is the
-    # completion-fence `docker rm -f`.
-    calls = []
-    def fake_restore(cmd, *a, **k):
-        calls.append((cmd, k.get("input"), k.get("text", False)))
-        return _sp.CompletedProcess(cmd, 0, b"", b"")
-    monkeypatch.setattr(fail_closed.subprocess, "run", fake_restore)
+    # (3) _vm_restore must pass bytes (binary) stdin, never str+text (CRLF corruption). The input
+    # now travels through Popen.communicate; capture it there. Fence/container helpers are stubbed
+    # so no real Docker or host fence file is touched.
+    monkeypatch.setattr(fail_closed, "FENCE_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"fence-test-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
+    monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
+    inputs = []
+    class FakeProc:
+        pid = 12345
+        returncode = 0
+        def communicate(self, input=None, timeout=None):
+            inputs.append(input)
+            return b"", b""
+    fp = FakeProc()
+    monkeypatch.setattr(fail_closed.subprocess, "Popen", lambda *a, **k: fp)
     fail_closed._vm_restore("*filter\nCOMMIT\n")
-    assert len(calls) >= 1
-    run_cmd, run_input, run_text = calls[0]
-    assert isinstance(run_input, bytes)
-    assert run_input == b"*filter\nCOMMIT\n"
-    assert run_text is False
+    assert inputs and inputs[0] == b"*filter\nCOMMIT\n"
 
 
 def test_fail_closed_os_lock(monkeypatch, tmp_path):
@@ -1663,10 +1667,12 @@ def test_fail_closed_failure_paths(monkeypatch, tmp_path):
     import fail_closed
     import subprocess as _sp
 
-    # _vm / _vm_restore never raise on OSError or timeout.
-    def raise_oserror(cmd, *a, **k):
+    # _vm / _vm_restore never raise on OSError or timeout (dispatch uses Popen now).
+    monkeypatch.setattr(fail_closed, "FENCE_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"fence-test-fp-{os.getpid()}"))
+    def raise_oserror(*a, **k):
         raise OSError("docker not running")
-    monkeypatch.setattr(fail_closed.subprocess, "run", raise_oserror)
+    monkeypatch.setattr(fail_closed.subprocess, "Popen", raise_oserror)
     assert fail_closed._vm(["true"]).returncode != 0
     assert fail_closed._vm_restore("*filter\nCOMMIT\n").returncode != 0
 
@@ -1735,14 +1741,15 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     assert fail_closed._fence_set() is False
 
     # worker gone -> reconcile clears the fence
-    fail_closed._fence_write("secbench-dead")
-    monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
+    fail_closed._fence_write("secbench-dead", 999999)
+    monkeypatch.setattr(fail_closed, "_kill_process", lambda pid: None)
+    monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
     assert fail_closed._reconcile_fence() is True
     assert fail_closed._fence_set() is False
 
     # worker still present -> reconcile fails, fence REMAINS
-    fail_closed._fence_write("secbench-alive")
-    monkeypatch.setattr(fail_closed, "_container_gone", lambda name: False)
+    fail_closed._fence_write("secbench-alive", 999999)
+    monkeypatch.setattr(fail_closed, "_container_state", lambda name: "present")
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: False)
     assert fail_closed._reconcile_fence() is False
     assert fail_closed._fence_set() is True
@@ -1817,33 +1824,40 @@ def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
 
 
 def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
-    """Critic v10: (1) _docker_run fences a client timeout by docker-wait-then-rm so the daemon-side
-    outcome is known; (2) _network_profile does not raise on IPAM:null; (3) ensure_networks creates
-    only on CONFIRMED absence."""
+    """Critic v10/v12: (1) _container_state is tri-state (a daemon error is not 'gone'); (2)
+    _network_profile returns 'unknown' (no raise) for null/unreadable IPAM; (3) ensure_networks
+    creates only on CONFIRMED absence."""
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import fail_closed
     import subprocess as _sp
 
-    # (1) _docker_run: on client timeout, docker wait returns the real daemon-side exit code.
-    calls = []
-    def fake_run(cmd, *a, **k):
-        calls.append(list(cmd))
-        if len(calls) == 1:
-            raise _sp.TimeoutExpired(cmd, 120, "", "")
-        if "wait" in cmd:
-            return _sp.CompletedProcess(cmd, 0, "2\n", "")
-        return _sp.CompletedProcess(cmd, 0, "", "")  # docker rm -f
-    monkeypatch.setattr(fail_closed.subprocess, "run", fake_run)
-    r = fail_closed._docker_run(["--privileged", "alpine:latest"], timeout=120)
-    assert r.returncode == 2  # the real exit code surfaced after fencing
-    assert any("wait" in c for c in calls)
-    assert any("rm" in c for c in calls)
+    # (1) _container_state: present / gone / unknown (a daemon error is NOT "gone").
+    def fake_present(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, "", "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_present)
+    assert fail_closed._container_state("x") == "present"
+    def fake_gone(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 1, "", "Error: No such object: x")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_gone)
+    assert fail_closed._container_state("x") == "gone"
+    def fake_daemon_down(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 1, "", "Cannot connect to the Docker daemon")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_daemon_down)
+    assert fail_closed._container_state("x") == "unknown"
 
-    # (2) _network_profile does not raise on IPAM: null (returns a non-managed classification).
-    def fake_inspect(cmd, *a, **k):
+    # (2) _network_profile: IPAM null / Config [{}] / Config [null] -> "unknown" (no raise).
+    def fake_ipam_null(cmd, *a, **k):
         return _sp.CompletedProcess(cmd, 0, '[{"Name":"x","Driver":"bridge","IPAM":null}]', "")
-    monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect)
-    assert fail_closed._network_profile("x", "172.28.0.0/24") in ("foreign", "unknown")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_ipam_null)
+    assert fail_closed._network_profile("x", "172.28.0.0/24") == "unknown"
+    def fake_cfg_empty(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, '[{"Driver":"bridge","Internal":false,"EnableIPv6":false,"Options":{},"IPAM":{"Config":[{}]}}]', "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_cfg_empty)
+    assert fail_closed._network_profile("x", "172.28.0.0/24") == "unknown"
+    def fake_cfg_null(cmd, *a, **k):
+        return _sp.CompletedProcess(cmd, 0, '[{"Driver":"bridge","Internal":false,"EnableIPv6":false,"Options":{},"IPAM":{"Config":[null]}}]', "")
+    monkeypatch.setattr(fail_closed.subprocess, "run", fake_cfg_null)
+    assert fail_closed._network_profile("x", "172.28.0.0/24") == "unknown"
 
     # (3) ensure_networks creates only on CONFIRMED absence; "unknown" fails closed (no create).
     created = {"n": 0}
@@ -1852,6 +1866,8 @@ def test_fail_closed_docker_run_fence_and_network_hardening(monkeypatch):
             created["n"] += 1
         return _sp.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_create)
+    monkeypatch.setattr(fail_closed, "FENCE_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"fence-test-en-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
     monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "unknown")
     assert fail_closed.ensure_networks() is False
