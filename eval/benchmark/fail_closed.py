@@ -67,25 +67,36 @@ def _epoch_ensure():
     On a genuine first bootstrap, the `initialized` marker is created exclusively and THEN the epoch
     is published, so a VALID epoch always implies the marker exists."""
     os.makedirs(FENCE_DIR, exist_ok=True)
+    cur = _epoch_read()
+    if cur is not None:
+        # A readable epoch is valid ONLY if the marker also exists. Check the marker WITHOUT
+        # creating it, so a surviving epoch (marker lost) is refused on every call — no marker is
+        # ever created in this branch, so there is nothing to unlink if the installer dies.
+        try:
+            os.stat(EPOCH_INIT_PATH)
+            return cur
+        except FileNotFoundError:
+            return None  # marker lost but epoch survives -> inconsistent -> refuse
+        except OSError:
+            return None  # marker lookup unknown -> refuse
+    # Epoch absent/unreadable: determine first use via EXCLUSIVE marker creation.
     try:
         fd = os.open(EPOCH_INIT_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
     except FileExistsError:
-        # already initialized: the epoch must be present and readable.
-        return _epoch_read()
+        return None  # marker exists but epoch absent/unreadable -> loss/partial -> refuse
     except OSError:
         return None  # cannot examine/create the marker -> UNKNOWN (fail closed)
-    # We exclusively created the marker (first use). Publish epoch 0 with a NO-OVERWRITE create:
-    # if a (surviving) epoch already exists, that is an inconsistent state, not first use.
+    # We exclusively created the marker. Publish epoch 0 with a NO-OVERWRITE create.
     try:
         fd = os.open(EPOCH_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.write(fd, b"0")
         os.close(fd)
     except FileExistsError:
-        _remove_path(EPOCH_INIT_PATH)  # undo our marker so the refusal is PERSISTENT on retry
+        _remove_path(EPOCH_INIT_PATH)  # a concurrent creator won -> undo our marker
         return None
     except OSError:
-        _remove_path(EPOCH_INIT_PATH)  # undo our marker (partial bootstrap) -> refuse on retry
+        _remove_path(EPOCH_INIT_PATH)  # partial bootstrap -> refuse on retry
         return None
     return _epoch_read()
 
@@ -227,10 +238,10 @@ def _reconcile_fence() -> bool:
         return False
     if not _epoch_bump():
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
-    # PROVE the issued generation was actually and PERMANENTLY revoked: the new token must differ
-    # from the issued one AND be determinable (not None).
+    # PROVE the issued generation was actually and PERMANENTLY revoked: recovery must have ADVANCED
+    # past the issued epoch (new > issued), so the issued token can never become reachable again.
     new = _epoch_read()
-    if new is None or new == issued:
+    if new is None or new <= issued:
         return False
     _container_cleanup(name)
     import time
