@@ -131,6 +131,19 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
             if "CVE-" in str(milestone).upper():
                 # Malformed/hardened CVE token that did not match the expected set: no fallback.
                 continue
+            # A finding that names a DIFFERENT expected milestone in the SAME class is a
+            # wrong-variant claim: class-level credit must not bind it to THIS milestone.
+            wrong_variant = False
+            for other in (target.oracle_expected or []):
+                other_low = str(other).replace("_", " ").lower()
+                if not other_low or other_low == term:
+                    continue
+                other_classes = _oracle_credited_classes([str(other)], target)
+                if (other_classes & credited_classes) and other_low in low:
+                    wrong_variant = True
+                    break
+            if wrong_variant:
+                continue
             if credited_classes and any(
                 cls in credited_classes for cls in _text_matches_class(identity, target.vuln_classes)
             ):
