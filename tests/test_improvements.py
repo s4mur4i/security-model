@@ -1424,11 +1424,12 @@ def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
         runner.sqlmap("http://127.0.0.1:8080/item?id=1", cookie="PHPSESSID=abc")
         assert "http://host.docker.internal:8080/item?id=1" in captured[-1][1]
         assert "--cookie" in captured[-1][1]
-        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
+        assert "--add-host" in captured[-1][3] and "host.docker.internal:host-gateway" in captured[-1][3]
+        assert "--dns" not in captured[-1][3]  # fail-closed gate off -> no DNS blackhole
 
         runner.metasploit("auxiliary/scanner/http/title", "127.0.0.1", rport=8080)
         assert "set RHOSTS host.docker.internal" in captured[-1][1][2]
-        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
+        assert "--add-host" in captured[-1][3] and "host.docker.internal:host-gateway" in captured[-1][3]
 
 
 def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
@@ -1454,6 +1455,7 @@ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
     monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
     monkeypatch.setenv("AGENT_EXT_NETWORK", "secbench-ext")
     monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
+    monkeypatch.setenv("AGENT_FAIL_CLOSED", "1")
     with mock.patch.object(runner, "run_in_container", side_effect=_fake_ric):
         # External tool: isolated network + allowlist proxy env, no --add-host.
         runner.run_tool("trivy", "docker.io/alpine:latest")
@@ -1463,12 +1465,13 @@ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
         assert "HTTPS_PROXY=http://172.29.0.2:3128" in ext_extra
         assert "--add-host" not in ext_extra
 
-        # Scoped tool: scoped network + host-gateway add-host (loopback path).
+        # Scoped tool: scoped network + host-gateway add-host + DNS blackhole (gate on).
         runner.run_tool("nikto", "http://127.0.0.1:8080")
         _, scoped_argv, scoped_net, scoped_extra = captured[-1]
         assert scoped_net == "secbench-scoped"
         assert "http://host.docker.internal:8080" in scoped_argv
         assert "--add-host" in scoped_extra and "host.docker.internal:host-gateway" in scoped_extra
+        assert "--dns" in scoped_extra and "192.0.2.1" in scoped_extra
         assert "HTTP_PROXY=" not in scoped_extra
 
 
@@ -1494,8 +1497,11 @@ def test_fail_closed_rules_construction(monkeypatch):
     assert "172.28.0.0/24 -d 192.168.65.254/32 -p tcp" in script
     assert "--dports 80,3000,4000,5000,8080,18081:18091,18100,18101" in script
     assert "172.29.0.0/24 -d 172.29.0.2/32 -p tcp --dport 3128" in script
-    assert script.count("-j DROP") == 2
+    assert "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP" in script
+    assert "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP" in script
+    assert "-d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED" in script  # return direction
     assert "-I DOCKER-USER 1 -j SECBENCH_FILTER" in script
+    assert "iptables -C DOCKER-USER -j SECBENCH_FILTER" in script  # verify before reporting success
 
 
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):

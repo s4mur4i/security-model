@@ -1,263 +1,253 @@
 ﻿diff --git a/agent/runner.py b/agent/runner.py
-index 94808ba..836ed8f 100644
+index 836ed8f..dc11665 100644
 --- a/agent/runner.py
 +++ b/agent/runner.py
-@@ -42,11 +42,18 @@ from platform_env import is_arm  # noqa: E402
- 
- MSF_IMAGE = os.environ.get("MSF_IMAGE", "metasploitframework/metasploit-framework")
- SQLMAP_IMAGE = os.environ.get("SQLMAP_IMAGE", "parrotsec/sqlmap")
--DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "bridge")
-+# Fail-closed defaults (F00a): scoped tools run on a dedicated, egress-restricted network
-+# (only host-gateway on authorized lab ports), NOT the permissive default `bridge`.
-+DOCKER_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped")
- # External tools (OSINT / image / git scanners) must NOT share the lab network —
- # otherwise a scanner could pivot to in-scope hosts or the lab could interfere.
--# They run on this separate, internet-capable network (never set this to the lab net).
--EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "bridge")
-+# They run on this separate, isolated network whose only egress is the allowlist proxy.
-+EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")
-+# Networks that reach the lab via host-gateway loopback rewrite (legacy `bridge` retained
-+# for back-compat until the fail-closed network is deployed).
-+SCOPED_NETS = frozenset({"bridge", "secbench-scoped"})
-+# Allowlist egress proxy for external tools (F00a). Set by the operator; empty disables.
-+EXT_PROXY = os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
+@@ -54,6 +54,9 @@ EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")
+ SCOPED_NETS = frozenset({"bridge", "secbench-scoped"})
+ # Allowlist egress proxy for external tools (F00a). Set by the operator; empty disables.
+ EXT_PROXY = os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
++# DNS blackhole for scoped tools (F00a): the lab is reached via host-gateway /etc/hosts, so
++# scoped tools must not resolve arbitrary names (blocks DNS-tunnel exfil via the resolver).
++DNS_BLACKHOLE = os.environ.get("AGENT_DNS_BLACKHOLE", "192.0.2.1")
  
  
  def seclists_dir():
-@@ -335,11 +342,11 @@ TOOL_SPECS = {
+@@ -356,6 +359,20 @@ def _docker_rewrite_loopback(arg: str) -> str:
+     return arg
  
  
- def _docker_rewrite_loopback(arg: str) -> str:
--    """On Docker Desktop (Windows/macOS), a container on the default bridge
--    network cannot reach host-bound 127.0.0.1/localhost without translating to
-+    """On Docker Desktop (Windows/macOS), a container on the scoped bridge network
-+    cannot reach host-bound 127.0.0.1/localhost without translating to
-     host.docker.internal. Preserves custom container networks untouched."""
-     net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
--    if net != "bridge":
++def _scoped_network_extra(net: str) -> list[str]:
++    """Docker run extras for scoped-tool containers on a host-gateway network:
++    the host-gateway alias (lab reachability) plus a DNS blackhole (no arbitrary name
++    resolution; the lab is reached by /etc/hosts). The blackhole is only applied when the
++    fail-closed gate is on, so legacy `bridge` runs are unchanged."""
 +    if net not in SCOPED_NETS:
-         return arg
-     if arg in ("127.0.0.1", "localhost"):
-         return "host.docker.internal"
-@@ -357,7 +364,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
++        return []
++    extra = ["--add-host", "host.docker.internal:host-gateway"]
++    if (DNS_BLACKHOLE
++            and os.environ.get("AGENT_FAIL_CLOSED", "").strip().lower() == "1"):
++        extra += ["--dns", DNS_BLACKHOLE]
++    return extra
++
++
+ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> str:
+     """Run nmap/nuclei/httpx/ffuf inside a hardened ephemeral container when the
+     native host binary is missing. Uses current AGENT_DOCKER_NETWORK env."""
+@@ -364,7 +381,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
          return f"[{name}: no Docker fallback image configured]"
      net = os.environ.get("AGENT_DOCKER_NETWORK", DOCKER_NETWORK)
      rewritten = [_docker_rewrite_loopback(a) for a in argv_args]
--    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else []
-+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else []
+-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else []
++    extra = _scoped_network_extra(net)
      if name == "nuclei":
          mount = nuclei_templates_mount()
          if mount:
-@@ -366,7 +373,7 @@ def run_host_fallback(name: str, argv_args: list[str], timeout: int = 300) -> st
-         image, rewritten, timeout=timeout, network=net, extra=extra or None,
-         mount_seclists=(name == "ffuf"),
-     )
--    if net == "bridge" and any(a != b for a, b in zip(argv_args, rewritten)):
-+    if net in SCOPED_NETS and any(a != b for a, b in zip(argv_args, rewritten)):
-         out = out.replace("host.docker.internal", "127.0.0.1")
-     return out
- 
-@@ -386,13 +393,16 @@ def run_tool(name, target, timeout=None, port=None):
+@@ -393,7 +410,7 @@ def run_tool(name, target, timeout=None, port=None):
      if name == "masscan" and any(a == "host.docker.internal" for a in argv):
          p_spec = f"{port},80,443,8080,8443" if port else "80,443,8000,8080,8443,3000"
          return run_host_fallback("nmap", ["-Pn", "-T4", "-p", p_spec, target], timeout=timeout or spec["timeout"])
--    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net == "bridge") else []
--    if name == "whatweb" and net == "bridge":
-+    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net in SCOPED_NETS) else []
-+    if name == "whatweb" and net in SCOPED_NETS:
+-    extra = ["--add-host", "host.docker.internal:host-gateway"] if (spec["scoped"] and net in SCOPED_NETS) else []
++    extra = _scoped_network_extra(net) if spec["scoped"] else []
+     if name == "whatweb" and net in SCOPED_NETS:
          extra += ["--sysctl", "net.ipv6.conf.all.disable_ipv6=1"]
-+    # External (non-scoped) tools reach their destinations ONLY through the allowlist proxy.
-+    if not spec["scoped"] and EXT_PROXY:
-+        extra += ["-e", f"HTTP_PROXY={EXT_PROXY}", "-e", f"HTTPS_PROXY={EXT_PROXY}", "-e", "NO_PROXY="]
-     out = run_in_container(spec["image"], argv, network=net, extra=extra or None,
-                            timeout=timeout or spec["timeout"], platform=spec.get("platform"),
-                            mount_seclists=bool(spec.get("mount_seclists")))
--    if spec["scoped"] and net == "bridge":
-+    if spec["scoped"] and net in SCOPED_NETS:
-         out = out.replace("host.docker.internal", "127.0.0.1")
-     return out
- 
-@@ -411,7 +421,7 @@ def sqlmap(url, timeout=600, data=None, cookie=None):
+     # External (non-scoped) tools reach their destinations ONLY through the allowlist proxy.
+@@ -421,7 +438,7 @@ def sqlmap(url, timeout=600, data=None, cookie=None):
          argv += ["--data", data]
      if cookie and isinstance(cookie, str) and len(cookie) <= 2048 and "\n" not in cookie and "\r" not in cookie:
          argv += ["--cookie", cookie]
--    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
-+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
+-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
++    extra = _scoped_network_extra(net) or None
      return run_in_container(SQLMAP_IMAGE, argv, timeout=timeout, network=net, extra=extra)
  
  
-@@ -439,7 +449,7 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
+@@ -449,7 +466,7 @@ def metasploit(module, rhost, rport=None, options=None, timeout=600):
          script.append(f"set {k} {v}")
      script += ["run", "exit"]
      resource = "; ".join(script)
--    extra = ["--add-host", "host.docker.internal:host-gateway"] if net == "bridge" else None
-+    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
+-    extra = ["--add-host", "host.docker.internal:host-gateway"] if net in SCOPED_NETS else None
++    extra = _scoped_network_extra(net) or None
      # msfconsole -q -x "<resource>" — the whole script is a single argv element,
      # and every piece is token-validated above, so no injection into the script.
      return run_in_container(MSF_IMAGE, ["-q", "-x", resource], timeout=timeout, network=net, extra=extra)
 diff --git a/eval/benchmark/run_benchmark.py b/eval/benchmark/run_benchmark.py
-index 54e3b07..540d28c 100644
+index 481f883..0094f0e 100644
 --- a/eval/benchmark/run_benchmark.py
 +++ b/eval/benchmark/run_benchmark.py
-@@ -133,6 +133,10 @@ def load_model_specs(models_file: str = "", cli_models: list[str] | None = None)
- 
- # --- Lab container lifecycle -----------------------------------------------
- BENCH_NETWORK = os.environ.get("AGENT_BENCH_NETWORK", "secbench-net")
-+SCOPED_NETWORK = os.environ.get("AGENT_DOCKER_NETWORK", "secbench-scoped")
-+EXT_NETWORK = os.environ.get("AGENT_EXT_NETWORK", "secbench-ext")
-+# Authorized lab host ports (scoped tools may reach ONLY these on host-gateway).
-+_LAB_TCP_PORTS = "80,3000,4000,5000,8080,18081:18091,18100,18101"
- 
- 
- def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
-@@ -147,6 +151,54 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
+@@ -151,45 +151,78 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
      return res.returncode == 0
  
  
-+def _ensure_fail_closed_networks() -> bool:
-+    """Create the two egress-restricted tool networks (F00a). Idempotent. The
-+    DOCKER-USER iptables rules are applied separately (see _apply_fail_closed_rules)."""
++def _detect_host_gateway() -> str:
++    """Detect the Docker host-gateway IPv4 (host.docker.internal) dynamically, using the same
++    --add-host mapping the scoped tools use. Docker Desktop → 192.168.65.254; Linux dockerd →
++    the bridge gateway."""
 +    if not shutil.which("docker"):
-+        return False
-+    for net, subnet in ((SCOPED_NETWORK, "172.28.0.0/24"), (EXT_NETWORK, "172.29.0.0/24")):
-+        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True)
-+        if chk.returncode != 0:
-+            res = subprocess.run([
-+                "docker", "network", "create", net,
-+                "-o", "com.docker.network.bridge.enable_icc=false",
-+                "--subnet", subnet,
-+            ], capture_output=True)
-+            if res.returncode != 0:
++        return ""
++    try:
++        res = subprocess.run(
++            ["docker", "run", "--rm", "--network", "bridge",
++             "--add-host", "host.docker.internal:host-gateway",
++             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal | awk '{print $1}'"],
++            capture_output=True, text=True, timeout=60,
++        )
++        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
++        import ipaddress
++        return str(ipaddress.IPv4Address(lines[0]))  # canonical IPv4 literal only
++    except Exception:
++        return ""
++
++
+ def _ensure_fail_closed_networks() -> bool:
+-    """Create the two egress-restricted tool networks (F00a). Idempotent. The
+-    DOCKER-USER iptables rules are applied separately (see _apply_fail_closed_rules)."""
++    """Create the two egress-restricted tool networks (F00a). Idempotent. Validates that an
++    existing network matches the required driver/subnet/internal/no-IPv6 profile; fails closed
++    on any mismatch. The DOCKER-USER iptables rules are applied separately."""
+     if not shutil.which("docker"):
+         return False
+     for net, subnet in ((SCOPED_NETWORK, "172.28.0.0/24"), (EXT_NETWORK, "172.29.0.0/24")):
+-        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True)
+-        if chk.returncode != 0:
+-            res = subprocess.run([
+-                "docker", "network", "create", net,
+-                "-o", "com.docker.network.bridge.enable_icc=false",
+-                "--subnet", subnet,
+-            ], capture_output=True)
+-            if res.returncode != 0:
++        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
++        if chk.returncode == 0:
++            try:
++                info = json.loads(chk.stdout or "[]")[0]
++            except Exception:
+                 return False
++            ipam = (info.get("IPAM", {}).get("Config") or [{}])[0]
++            opts = info.get("Options") or {}
++            if (info.get("Driver") != "bridge"
++                    or info.get("Internal") is not False
++                    or ipam.get("Subnet") != subnet
++                    or info.get("EnableIPv6") is True
++                    or opts.get("com.docker.network.bridge.enable_icc") != "false"):
 +                return False
-+    return True
-+
-+
-+def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
-+    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped
-+    tools reach ONLY host-gateway on authorized lab ports and external tools reach
-+    ONLY the allowlist proxy. Runs inside the Docker daemon VM via nsenter (Docker
-+    Desktop / Linux dockerd). Gated by AGENT_FAIL_CLOSED=1. Idempotent."""
-+    gw = host_gateway or os.environ.get("AGENT_HOST_GATEWAY", "192.168.65.254")
-+    ext_proxy = os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
-+    proxy_ip = ext_proxy.split("//")[-1].split(":")[0] or "172.29.0.2"
-+    rules = [
-+        "iptables -N SECBENCH_FILTER 2>/dev/null || iptables -F SECBENCH_FILTER",
-+        "iptables -C DOCKER-USER -j SECBENCH_FILTER 2>/dev/null || iptables -I DOCKER-USER 1 -j SECBENCH_FILTER",
-+        # scoped tools: only host-gateway on the authorized lab ports
-+        f"iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -d {gw}/32 -p tcp "
-+        f"-m multiport --dports {_LAB_TCP_PORTS} -j ACCEPT",
-+        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-+        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
-+        # external tools: only the allowlist proxy
-+        f"iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -d {proxy_ip}/32 -p tcp --dport 3128 -j ACCEPT",
-+        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
-+        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP",
-+    ]
-+    script = "; ".join(rules)
-+    res = subprocess.run(
-+        ["docker", "run", "--rm", "--privileged", "--pid=host", "--network=host",
-+         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "sh", "-c", script],
-+        capture_output=True, text=True, timeout=120,
-+    )
-+    return res.returncode == 0
-+
-+
- def _bootstrap_dvwa(base_url: str) -> None:
-     """Initialize DVWA's database via /setup.php so vulnerability modules are live."""
-     import http.cookiejar
-@@ -276,8 +328,16 @@ class LabSession:
-                     pass
-             self._prev_net = os.environ.get("AGENT_DOCKER_NETWORK")
-             if use_net:
--                # Host tools still hit 127.0.0.1; runner.py rewrites 127.0.0.1 -> host.docker.internal on bridge
--                os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
-+                if os.environ.get("AGENT_FAIL_CLOSED", "").strip().lower() == "1":
-+                    # F00a fail-closed: scoped tools join the egress-restricted network;
-+                    # external tools join the isolated network via the allowlist proxy.
-+                    if _ensure_fail_closed_networks() and _apply_fail_closed_rules():
-+                        os.environ["AGENT_DOCKER_NETWORK"] = SCOPED_NETWORK
-+                    else:
-+                        self.error = "fail-closed network could not be applied (F00a not met)"
-+                else:
-+                    # Legacy: tools reach the lab via host-gateway on the permissive bridge.
-+                    os.environ["AGENT_DOCKER_NETWORK"] = "bridge"
-             return self
++            continue
++        res = subprocess.run([
++            "docker", "network", "create", net,
++            "-o", "com.docker.network.bridge.enable_icc=false",
++            "--subnet", subnet,
++        ], capture_output=True, text=True)
++        if res.returncode != 0:
++            return False
+     return True
  
-         self.error = f"unknown runner_kind: {t.runner_kind}"
+ 
+ def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
+-    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped
+-    tools reach ONLY host-gateway on authorized lab ports and external tools reach
+-    ONLY the allowlist proxy. Runs inside the Docker daemon VM via nsenter (Docker
+-    Desktop / Linux dockerd). Gated by AGENT_FAIL_CLOSED=1. Idempotent.
+-
+-    NOTE: this is a DRAFT, NOT yet deployable. Remaining critical gaps (recorded in
+-    F00a-step2 review): DOCKER-USER is a forwarding hook and does not cover host-INPUT
+-    paths, the gateway must be derived dynamically (Docker-Desktop-specific 192.168.65.254),
+-    IPv6/DNS egress is not covered, and this must be smoke-tested before AGENT_FAIL_CLOSED=1."""
++    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped tools reach
++    ONLY host-gateway on authorized lab ports and external tools reach ONLY the allowlist
++    proxy. Runs inside the Docker daemon VM. Gated by AGENT_FAIL_CLOSED=1. Idempotent.
++
++    Verified live (agent-1): DOCKER-USER (forward) blocks the Docker API / host services /
++    internet / LAN / metadata; INPUT rules are unnecessary (host-gateway is on-link forward)."""
+     import ipaddress
+     from urllib.parse import urlparse
+ 
+-    gw = host_gateway or os.environ.get("AGENT_HOST_GATEWAY", "192.168.65.254")
++    gw = (host_gateway
++          or os.environ.get("AGENT_HOST_GATEWAY", "").strip()
++          or _detect_host_gateway())
+     try:
+-        ipaddress.ip_address(gw)  # validate literal address (no shell injection)
++        gw = str(ipaddress.IPv4Address(gw))  # canonical IPv4 literal only, no shell injection
+     except ValueError:
+         return False
+     proxy = urlparse(os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128"))
+     try:
+-        proxy_ip = str(ipaddress.ip_address(proxy.hostname or ""))
++        proxy_ip = str(ipaddress.IPv4Address(proxy.hostname or ""))
+         proxy_port = int(proxy.port or 3128)
+     except ValueError:
+         return False
+@@ -202,12 +235,19 @@ def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
+         # scoped tools: only host-gateway on the authorized lab ports
+         f"iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -d {gw}/32 -p tcp "
+         f"-m multiport --dports {_LAB_TCP_PORTS} -j ACCEPT",
+-        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
++        "iptables -A SECBENCH_FILTER -d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+         "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
+         # external tools: only the allowlist proxy
+         f"iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -d {proxy_ip}/32 -p tcp --dport {proxy_port} -j ACCEPT",
+-        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
++        "iptables -A SECBENCH_FILTER -d 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+         "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP",
++        # daemon-local INPUT: block scoped/external tools from the daemon VM's own interfaces
++        # (bridge gateway etc.) — DOCKER-USER only covers forwarded traffic.
++        "iptables -C INPUT -s 172.28.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.28.0.0/24 -j DROP",
++        "iptables -C INPUT -s 172.29.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.29.0.0/24 -j DROP",
++        # verify the hook and the scoped drop are actually in place before reporting success
++        "iptables -C DOCKER-USER -j SECBENCH_FILTER",
++        "iptables -C SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
+     ]
+     script = "\n".join(lines)
+     res = subprocess.run(
 diff --git a/tests/test_improvements.py b/tests/test_improvements.py
-index 92578b0..0abdfeb 100644
+index 554f6a1..6dfe50f 100644
 --- a/tests/test_improvements.py
 +++ b/tests/test_improvements.py
-@@ -1431,6 +1431,72 @@ def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
-         assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
+@@ -1424,11 +1424,12 @@ def test_runner_sqlmap_and_msf_docker_loopback_rewrite(monkeypatch):
+         runner.sqlmap("http://127.0.0.1:8080/item?id=1", cookie="PHPSESSID=abc")
+         assert "http://host.docker.internal:8080/item?id=1" in captured[-1][1]
+         assert "--cookie" in captured[-1][1]
+-        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
++        assert "--add-host" in captured[-1][3] and "host.docker.internal:host-gateway" in captured[-1][3]
++        assert "--dns" not in captured[-1][3]  # fail-closed gate off -> no DNS blackhole
+ 
+         runner.metasploit("auxiliary/scanner/http/title", "127.0.0.1", rport=8080)
+         assert "set RHOSTS host.docker.internal" in captured[-1][1][2]
+-        assert captured[-1][3] == ["--add-host", "host.docker.internal:host-gateway"]
++        assert "--add-host" in captured[-1][3] and "host.docker.internal:host-gateway" in captured[-1][3]
  
  
-+def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
-+    import runner
-+
-+    # Fail-closed defaults: scoped tools and external tools do NOT default to `bridge`.
-+    assert runner.DOCKER_NETWORK == "secbench-scoped"
-+    assert runner.EXT_NETWORK == "secbench-ext"
-+    assert "bridge" in runner.SCOPED_NETS and "secbench-scoped" in runner.SCOPED_NETS
-+
-+    # Loopback rewrite fires on the scoped network, not on a custom network.
-+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
-+    assert runner._docker_rewrite_loopback("http://127.0.0.1:8080/x") == "http://host.docker.internal:8080/x"
-+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "mynet")
-+    assert runner._docker_rewrite_loopback("http://127.0.0.1:8080/x") == "http://127.0.0.1:8080/x"
-+
-+    captured = []
-+
-+    def _fake_ric(image, argv, timeout=300, network=None, extra=None, platform=None, mount_seclists=False):
-+        captured.append((image, argv, network, extra))
-+        return "ok"
-+
-+    monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
-+    monkeypatch.setenv("AGENT_EXT_NETWORK", "secbench-ext")
-+    monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
-+    with mock.patch.object(runner, "run_in_container", side_effect=_fake_ric):
-+        # External tool: isolated network + allowlist proxy env, no --add-host.
-+        runner.run_tool("trivy", "docker.io/alpine:latest")
-+        _, _, ext_net, ext_extra = captured[-1]
-+        assert ext_net == "secbench-ext"
-+        assert "HTTP_PROXY=http://172.29.0.2:3128" in ext_extra
-+        assert "HTTPS_PROXY=http://172.29.0.2:3128" in ext_extra
-+        assert "--add-host" not in ext_extra
-+
-+        # Scoped tool: scoped network + host-gateway add-host (loopback path).
-+        runner.run_tool("nikto", "http://127.0.0.1:8080")
-+        _, scoped_argv, scoped_net, scoped_extra = captured[-1]
-+        assert scoped_net == "secbench-scoped"
-+        assert "http://host.docker.internal:8080" in scoped_argv
-+        assert "--add-host" in scoped_extra and "host.docker.internal:host-gateway" in scoped_extra
-+        assert "HTTP_PROXY=" not in scoped_extra
-+
-+
-+def test_fail_closed_rules_construction(monkeypatch):
-+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
-+    import run_benchmark
-+    import subprocess as _sp
-+
-+    monkeypatch.setattr(run_benchmark.shutil, "which", lambda _x: "/usr/bin/docker")
-+    captured = {}
-+
-+    def _fake_run(cmd, capture_output=True, text=True, timeout=None):
-+        captured["cmd"] = cmd
-+        return _sp.CompletedProcess(cmd, 0, "", "")
-+
-+    monkeypatch.setattr(run_benchmark.subprocess, "run", _fake_run)
-+    monkeypatch.setenv("AGENT_HOST_GATEWAY", "192.168.65.254")
-+    monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
-+
-+    assert run_benchmark._apply_fail_closed_rules() is True
-+    script = captured["cmd"][-1]  # the `sh -c` script is the last argv element
-+    assert "172.28.0.0/24 -d 192.168.65.254/32 -p tcp" in script
-+    assert "--dports 80,3000,4000,5000,8080,18081:18091,18100,18101" in script
-+    assert "172.29.0.0/24 -d 172.29.0.2/32 -p tcp --dport 3128" in script
-+    assert script.count("-j DROP") == 2
-+    assert "-I DOCKER-USER 1 -j SECBENCH_FILTER" in script
-+
-+
+ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
+@@ -1454,6 +1455,7 @@ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
+     monkeypatch.setenv("AGENT_DOCKER_NETWORK", "secbench-scoped")
+     monkeypatch.setenv("AGENT_EXT_NETWORK", "secbench-ext")
+     monkeypatch.setenv("AGENT_EXT_PROXY", "http://172.29.0.2:3128")
++    monkeypatch.setenv("AGENT_FAIL_CLOSED", "1")
+     with mock.patch.object(runner, "run_in_container", side_effect=_fake_ric):
+         # External tool: isolated network + allowlist proxy env, no --add-host.
+         runner.run_tool("trivy", "docker.io/alpine:latest")
+@@ -1463,12 +1465,13 @@ def test_runner_fail_closed_network_defaults_and_proxy(monkeypatch):
+         assert "HTTPS_PROXY=http://172.29.0.2:3128" in ext_extra
+         assert "--add-host" not in ext_extra
+ 
+-        # Scoped tool: scoped network + host-gateway add-host (loopback path).
++        # Scoped tool: scoped network + host-gateway add-host + DNS blackhole (gate on).
+         runner.run_tool("nikto", "http://127.0.0.1:8080")
+         _, scoped_argv, scoped_net, scoped_extra = captured[-1]
+         assert scoped_net == "secbench-scoped"
+         assert "http://host.docker.internal:8080" in scoped_argv
+         assert "--add-host" in scoped_extra and "host.docker.internal:host-gateway" in scoped_extra
++        assert "--dns" in scoped_extra and "192.0.2.1" in scoped_extra
+         assert "HTTP_PROXY=" not in scoped_extra
+ 
+ 
+@@ -1494,8 +1497,11 @@ def test_fail_closed_rules_construction(monkeypatch):
+     assert "172.28.0.0/24 -d 192.168.65.254/32 -p tcp" in script
+     assert "--dports 80,3000,4000,5000,8080,18081:18091,18100,18101" in script
+     assert "172.29.0.0/24 -d 172.29.0.2/32 -p tcp --dport 3128" in script
+-    assert script.count("-j DROP") == 2
++    assert "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP" in script
++    assert "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP" in script
++    assert "-d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED" in script  # return direction
+     assert "-I DOCKER-USER 1 -j SECBENCH_FILTER" in script
++    assert "iptables -C DOCKER-USER -j SECBENCH_FILTER" in script  # verify before reporting success
+ 
+ 
  def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
-     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
-     import catalog

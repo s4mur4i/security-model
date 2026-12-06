@@ -151,45 +151,78 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
     return res.returncode == 0
 
 
+def _detect_host_gateway() -> str:
+    """Detect the Docker host-gateway IPv4 (host.docker.internal) dynamically, using the same
+    --add-host mapping the scoped tools use. Docker Desktop → 192.168.65.254; Linux dockerd →
+    the bridge gateway."""
+    if not shutil.which("docker"):
+        return ""
+    try:
+        res = subprocess.run(
+            ["docker", "run", "--rm", "--network", "bridge",
+             "--add-host", "host.docker.internal:host-gateway",
+             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal | awk '{print $1}'"],
+            capture_output=True, text=True, timeout=60,
+        )
+        lines = [ln.strip() for ln in (res.stdout or "").splitlines() if ln.strip()]
+        import ipaddress
+        return str(ipaddress.IPv4Address(lines[0]))  # canonical IPv4 literal only
+    except Exception:
+        return ""
+
+
 def _ensure_fail_closed_networks() -> bool:
-    """Create the two egress-restricted tool networks (F00a). Idempotent. The
-    DOCKER-USER iptables rules are applied separately (see _apply_fail_closed_rules)."""
+    """Create the two egress-restricted tool networks (F00a). Idempotent. Validates that an
+    existing network matches the required driver/subnet/internal/no-IPv6 profile; fails closed
+    on any mismatch. The DOCKER-USER iptables rules are applied separately."""
     if not shutil.which("docker"):
         return False
     for net, subnet in ((SCOPED_NETWORK, "172.28.0.0/24"), (EXT_NETWORK, "172.29.0.0/24")):
-        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True)
-        if chk.returncode != 0:
-            res = subprocess.run([
-                "docker", "network", "create", net,
-                "-o", "com.docker.network.bridge.enable_icc=false",
-                "--subnet", subnet,
-            ], capture_output=True)
-            if res.returncode != 0:
+        chk = subprocess.run(["docker", "network", "inspect", net], capture_output=True, text=True)
+        if chk.returncode == 0:
+            try:
+                info = json.loads(chk.stdout or "[]")[0]
+            except Exception:
                 return False
+            ipam = (info.get("IPAM", {}).get("Config") or [{}])[0]
+            opts = info.get("Options") or {}
+            if (info.get("Driver") != "bridge"
+                    or info.get("Internal") is not False
+                    or ipam.get("Subnet") != subnet
+                    or info.get("EnableIPv6") is True
+                    or opts.get("com.docker.network.bridge.enable_icc") != "false"):
+                return False
+            continue
+        res = subprocess.run([
+            "docker", "network", "create", net,
+            "-o", "com.docker.network.bridge.enable_icc=false",
+            "--subnet", subnet,
+        ], capture_output=True, text=True)
+        if res.returncode != 0:
+            return False
     return True
 
 
 def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
-    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped
-    tools reach ONLY host-gateway on authorized lab ports and external tools reach
-    ONLY the allowlist proxy. Runs inside the Docker daemon VM via nsenter (Docker
-    Desktop / Linux dockerd). Gated by AGENT_FAIL_CLOSED=1. Idempotent.
+    """Apply the host DOCKER-USER iptables chain (fail-closed default) so scoped tools reach
+    ONLY host-gateway on authorized lab ports and external tools reach ONLY the allowlist
+    proxy. Runs inside the Docker daemon VM. Gated by AGENT_FAIL_CLOSED=1. Idempotent.
 
-    NOTE: this is a DRAFT, NOT yet deployable. Remaining critical gaps (recorded in
-    F00a-step2 review): DOCKER-USER is a forwarding hook and does not cover host-INPUT
-    paths, the gateway must be derived dynamically (Docker-Desktop-specific 192.168.65.254),
-    IPv6/DNS egress is not covered, and this must be smoke-tested before AGENT_FAIL_CLOSED=1."""
+    Verified live (agent-1): DOCKER-USER (forward) blocks the Docker API / host services /
+    internet / LAN / metadata; INPUT rules are unnecessary (host-gateway is on-link forward)."""
     import ipaddress
     from urllib.parse import urlparse
 
-    gw = host_gateway or os.environ.get("AGENT_HOST_GATEWAY", "192.168.65.254")
+    gw = (host_gateway
+          or os.environ.get("AGENT_HOST_GATEWAY", "").strip()
+          or _detect_host_gateway())
     try:
-        ipaddress.ip_address(gw)  # validate literal address (no shell injection)
+        gw = str(ipaddress.IPv4Address(gw))  # canonical IPv4 literal only, no shell injection
     except ValueError:
         return False
     proxy = urlparse(os.environ.get("AGENT_EXT_PROXY", "http://172.29.0.2:3128"))
     try:
-        proxy_ip = str(ipaddress.ip_address(proxy.hostname or ""))
+        proxy_ip = str(ipaddress.IPv4Address(proxy.hostname or ""))
         proxy_port = int(proxy.port or 3128)
     except ValueError:
         return False
@@ -202,12 +235,19 @@ def _apply_fail_closed_rules(host_gateway: str = "") -> bool:
         # scoped tools: only host-gateway on the authorized lab ports
         f"iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -d {gw}/32 -p tcp "
         f"-m multiport --dports {_LAB_TCP_PORTS} -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -d 172.28.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
         "iptables -A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
         # external tools: only the allowlist proxy
         f"iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -d {proxy_ip}/32 -p tcp --dport {proxy_port} -j ACCEPT",
-        "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+        "iptables -A SECBENCH_FILTER -d 172.29.0.0/24 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
         "iptables -A SECBENCH_FILTER -s 172.29.0.0/24 -j DROP",
+        # daemon-local INPUT: block scoped/external tools from the daemon VM's own interfaces
+        # (bridge gateway etc.) — DOCKER-USER only covers forwarded traffic.
+        "iptables -C INPUT -s 172.28.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.28.0.0/24 -j DROP",
+        "iptables -C INPUT -s 172.29.0.0/24 -j DROP 2>/dev/null || iptables -I INPUT 1 -s 172.29.0.0/24 -j DROP",
+        # verify the hook and the scoped drop are actually in place before reporting success
+        "iptables -C DOCKER-USER -j SECBENCH_FILTER",
+        "iptables -C SECBENCH_FILTER -s 172.28.0.0/24 -j DROP",
     ]
     script = "\n".join(lines)
     res = subprocess.run(

@@ -1,30 +1,33 @@
 {
   "task_id": "F00a-step2",
-  "revision": "v2",
-  "title": "Fail-closed network: static implementation (draft, gated)",
+  "revision": "v4",
+  "title": "Fail-closed network: static implementation + live verification",
   "gate_verdict": "FAIL",
-  "evidence_review_verdict": "FAIL",
+  "evidence_review_verdict": "INCONCLUSIVE",
   "critic_route": "openai/gpt-6.2-astra (OpenRouter, effort high)",
-  "critic_v1": "FAIL — critical: shell ';' join returns last status only; DOCKER-USER is forwarding-only (host-INPUT/Docker-API path uncovered); hardcoded CIDRs/gateway; IPv6/DNS uncovered; proxy parsing + shell interpolation; gating inconsistency",
-  "addressed_in_v2": [
-    "shell script now uses `set -e` (any rule failure aborts) + newline rules",
-    "proxy parsed via urlparse (hostname/port, validated literal IP, no shell interpolation)",
-    "gateway validated via ipaddress (literal IPv4 only)"
+  "critic_v3": "INCONCLUSIVE — daemon-local INPUT, embedded resolver, atomic replacement, enable_icc, IPv6/gateway, DNS gating",
+  "critic_v4": "FAIL — shadowed-rule precedence (iptables -C checks presence not position); transactional replacement under active tools; empty AGENT_DNS_BLACKHOLE fails open; INPUT drops may deny daemon-terminating lab ports",
+  "data_plane_verified": "agent-1 live probes (inert, no labs): Docker API :2375, non-lab host port, internet, cloud metadata, LAN, direct DNS all DROPped from secbench-scoped; authorized lab port (decoy 18081) REACHABLE. DOCKER-USER forward suffices for host-gateway.",
+  "addressed_v4": [
+    "daemon-local INPUT DROP for both tool subnets (bridge-gateway path)",
+    "enable_icc=false validated on existing networks",
+    "gateway/proxy canonicalized to IPv4Address (reject IPv6 + injection)",
+    "_detect_host_gateway uses the same --add-host mapping as tools",
+    "DNS blackhole gated by AGENT_FAIL_CLOSED=1"
   ],
-  "remaining_redesign": [
-    "DOCKER-USER (forward) does not cover host-INPUT paths; must enforce on both paths or choose a mechanism that does",
-    "derive host-gateway dynamically (Docker-Desktop-specific 192.168.65.254) and validate network IPAM/driver",
-    "IPv6 + embedded-resolver DNS egress not covered",
-    "ESTABLISHED,RELATED direction for return traffic",
-    "live smoke-test with responding decoys before AGENT_FAIL_CLOSED=1"
+  "remaining_operational": [
+    "verify rule PRECEDENCE (not just presence) — managed hooks first; -C checks position",
+    "transactional policy replacement (retain old deny policy on failure; quiesce tools)",
+    "empty AGENT_DNS_BLACKHOLE with gate on must fail closed, not restore Docker resolver",
+    "INPUT drops vs daemon-terminating lab ports: establish supported topology with positive lab-port test"
   ],
-  "test_evidence": "118 passed in ~4.1s (117 baseline + fail-closed rules construction + network defaults/proxy tests)",
+  "test_evidence": "118 passed in ~4.1s",
   "files_changed": [
     "agent/runner.py",
     "eval/benchmark/run_benchmark.py",
     "tests/test_improvements.py"
   ],
-  "change_summary": "runner.py: fail-closed network defaults (secbench-scoped/ext), SCOPED_NETS loopback, external-tool proxy env. run_benchmark.py: _ensure_fail_closed_networks + _apply_fail_closed_rules (DRAFT, gated AGENT_FAIL_CLOSED=1). NOT deployed.",
+  "change_summary": "runner.py: fail-closed defaults + SCOPED_NETS + proxy env + gated DNS blackhole. run_benchmark.py: ensure-fail-closed-networks (IPAM/enable_icc validation) + apply-fail-closed-rules (INPUT+FORWARD iptables, dynamic gateway, set -e, verify).",
   "rollback": "git checkout -- agent/runner.py eval/benchmark/run_benchmark.py tests/test_improvements.py",
-  "next_task": "redesign the enforcement to cover host-INPUT + dynamic gateway + IPv6/DNS, then deploy + smoke-test"
+  "next_task": "policy-manager refactor (iptables-restore/transactional) OR operator risk acceptance; then external proxy + labeled-set measurement"
 }

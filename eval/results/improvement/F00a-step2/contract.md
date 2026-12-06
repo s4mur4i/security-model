@@ -1,7 +1,15 @@
 # F00a (step 2) — fail-closed network: static implementation
 
-Task ID: `F00a-step2`. Revision: v1. Owner: lead/integrator. Date: 2026-12-06.
-Git baseline: `eaf2d84`. Parent: `F00a/egress-investigation.md` (specialist subagent design).
+Task ID: `F00a-step2`. Revision: v3. Owner: lead/integrator. Date: 2026-12-06.
+Git baseline: `6a92729`. Parent: `F00a/egress-investigation.md`.
+
+> **v4 amendments (after GPT-6.2 Astra review v3 = INCONCLUSIVE).** Added: daemon-local INPUT
+> DROP for the two tool subnets (covers the bridge-gateway path DOCKER-USER does not);
+> `enable_icc=false` validated on existing networks; gateway/proxy canonicalized to
+> `IPv4Address` (reject IPv6 + injection); `_detect_host_gateway` uses the same `--add-host`
+> mapping as the tools; DNS blackhole gated by `AGENT_FAIL_CLOSED=1` (legacy bridge unchanged).
+> Residual (operational, needs live re-verification): embedded-resolver upstream observation;
+> atomic policy replacement (rules applied at startup before tools; re-apply on restart).
 
 ## Hypothesis
 
