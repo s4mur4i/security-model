@@ -42,11 +42,24 @@ APPROVED_DIGESTS = {
         "nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae",
 }
 CYCLES = 3
-LAB_NAME = re.compile(r"^secbench-[0-9a-f]{8}$")   # LabSession container names
+USED_DIR = HERE / "approvals-used"   # consumed approval ids; NOT removed by rollback
 
 
 class SmokeFailure(Exception):
     pass
+
+
+class _Entered:
+    """Context wrapper for an already-entered LabSession: always runs its teardown."""
+    def __init__(self, sess):
+        self.sess = sess
+
+    def __enter__(self):
+        return self.sess
+
+    def __exit__(self, *exc):
+        self.sess.__exit__(*exc)
+        return False
 
 
 def _require(cond, msg):
@@ -60,32 +73,41 @@ def _recorded_approval_id() -> str:
     return m.group(1) if m and not m.group(1).startswith("<") else ""
 
 
-def _approval_already_used(aid: str) -> bool:
-    for p in HERE.glob("run-*/results.json"):
-        try:
-            if json.loads(p.read_text(encoding="utf-8")).get("approval_id") == aid:
-                return True
-        except Exception:
-            return True   # unreadable prior report -> treat as used (fail closed)
-    return False
+def _consume_approval(aid: str):
+    """Atomically mark the approval id used BEFORE any live work (O_EXCL); a second or
+    concurrent invocation with the same id is refused. The marker is kept across rollback."""
+    USED_DIR.mkdir(exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", aid)
+    try:
+        fd = os.open(str(USED_DIR / safe), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError:
+        raise SystemExit("refused: this approval id was already used (single use)")
+    os.write(fd, datetime.datetime.now(datetime.timezone.utc).isoformat().encode())
+    os.close(fd)
 
 
-def _lab_containers() -> list[str]:
+def _secbench_containers() -> list[str]:
+    """Every container whose name starts with secbench- (any docker ps failure is a failure)."""
     p = subprocess.run(["docker", "ps", "-a", "--filter", "name=secbench-", "--format", "{{.Names}}"],
                        capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
         raise SmokeFailure(f"docker ps failed (rc={p.returncode}): {p.stderr.strip()[:200]}")
-    return [n for n in p.stdout.split() if LAB_NAME.match(n)]
+    return [n for n in p.stdout.split() if n.startswith("secbench-")]
 
 
-def _remove_lab_containers() -> list[str]:
-    try:
-        names = _lab_containers()
-    except Exception:
-        return ["<docker ps failed during cleanup>"]
-    for n in names:
-        subprocess.run(["docker", "rm", "-f", n], capture_output=True, text=True, timeout=60)
-    return names
+def _cleanup_owned(owned: list[str]) -> dict:
+    """Remove ONLY containers this invocation started, then verify each is gone."""
+    report = {"owned": list(owned), "failed": []}
+    for n in owned:
+        try:
+            subprocess.run(["docker", "rm", "-f", n], capture_output=True, text=True, timeout=60)
+            left = subprocess.run(["docker", "ps", "-a", "--filter", f"name=^{n}$", "-q"],
+                                  capture_output=True, text=True, timeout=60)
+            if left.returncode != 0 or left.stdout.strip():
+                report["failed"].append(n)
+        except Exception as e:
+            report["failed"].append(f"{n}: {type(e).__name__}")
+    return report
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -151,7 +173,7 @@ def _execute(targets, out_dir, aid):
     import scorer
     from run_benchmark import LabSession
     from oracles import evaluate_target_oracle
-    results, status = [], "PASS"
+    results, status, owned = [], "PASS", []
     try:
         _require(fail_closed.live_gate_open(), "F00a live gate closed")
         _preflight(targets)
@@ -161,9 +183,15 @@ def _execute(targets, out_dir, aid):
             for cycle in range(CYCLES):
                 rec = {"target": t.id, "cycle": cycle, "image": t.image}
                 results.append(rec)
-                _require(not _lab_containers(), "lab container present before start")
+                _require(not _secbench_containers(), "secbench-* container present before start")
                 _require(fail_closed.live_gate_open(), "F00a live gate closed")
-                with LabSession(t) as sess:
+                sess = LabSession(t)
+                try:
+                    sess.__enter__()
+                finally:
+                    if sess.container_name:
+                        owned.append(sess.container_name)
+                with _Entered(sess):
                     rec["ready_error"] = sess.error
                     _require(not sess.error, f"not ready: {sess.error}")
                     code = _strict_ready(sess.url)
@@ -174,11 +202,14 @@ def _execute(targets, out_dir, aid):
                                             scorer)
                         first_inv = first_inv if first_inv is not None else inv
                         _require(inv == first_inv, f"inventory changed on cycle {cycle}")
-                rec["leftover"] = _lab_containers()
+                rec["leftover"] = _secbench_containers()
                 _require(not rec["leftover"], f"leftover containers: {rec['leftover']}")
     except Exception as e:   # SmokeFailure, docker timeouts, anything: fail closed
         status = f"FAIL: {type(e).__name__}: {e}"
-        results.append({"cleanup_removed": _remove_lab_containers()})
+        try:
+            results.append({"cleanup": _cleanup_owned(owned)})
+        except Exception as ce:
+            results.append({"cleanup": f"cleanup raised {type(ce).__name__}"})
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.json").write_text(json.dumps(
         {"status": status, "approval_id": aid, "results": results}, indent=2), encoding="utf-8")
@@ -204,8 +235,7 @@ def main():
     if not recorded or given != recorded:
         raise SystemExit("refused: F04_SMOKE_APPROVED does not match the approval id recorded in "
                          "APPROVAL-REQUEST.md")
-    if _approval_already_used(recorded):
-        raise SystemExit("refused: this approval id was already used (single use)")
+    _consume_approval(recorded)
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     _execute(targets, HERE / f"run-{stamp}", recorded)
 

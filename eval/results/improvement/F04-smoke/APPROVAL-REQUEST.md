@@ -47,7 +47,10 @@ or any unexpected outbound connection â†’ stop, tear down, report.
   egress-filtered by `SECBENCH_FILTER`, and the driver has no outbound-connection monitor. For
   these two images (Juice Shop, stock nginx) no outbound traffic is expected. Alternative: run the
   smoke with the apps on a filtered network (a code change, separately reviewable).
-- The approval id is single use (a second run with the same id is refused).
+- The approval id is single use: it is consumed atomically (O_EXCL marker in
+  `F04-smoke/approvals-used/`) before any live work; the marker is NOT part of rollback.
+- On failure the driver removes ONLY containers this invocation started (and verifies removal);
+  a pre-existing `secbench-*` container causes a refusal and is left untouched.
 
 ## Preconditions already in place (offline)
 
