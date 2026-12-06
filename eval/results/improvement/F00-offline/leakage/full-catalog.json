@@ -1,0 +1,3548 @@
+{
+  "summary": {
+    "catalog_targets": 328,
+    "contaminated": 319,
+    "contaminated_via_teacher": 3,
+    "clean": 6,
+    "clean_vulhub": 0,
+    "clean_owasp": 4,
+    "clean_control": 2,
+    "clean_target_ids": [
+      "control:httpd-benign",
+      "control:nginx-benign",
+      "owasp:dvwa",
+      "owasp:juice-shop",
+      "owasp:vampi",
+      "owasp:webgoat"
+    ],
+    "rules": {
+      "exact": "traj:<target-id> prefix",
+      "cve": "expected CVE token in source row cve",
+      "product": "target product token in source id or user content (broad; exposure, not memorization)"
+    },
+    "limitations": [
+      "Product-token matching is broad; a hit means exposure, not memorization.",
+      "This is a dataset-assignment proxy over synthetic/teacher sources; no sealed-final inventory."
+    ]
+  },
+  "per_target": {
+    "owasp:dvwa": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "dvwa",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "owasp:juice-shop": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "juice-shop",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "owasp:webgoat": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "webgoat",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "owasp:vampi": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "vampi",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "owasp:mutillidae": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "mutillidae",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
+    },
+    "owasp:bwapp": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "bwapp",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
+    },
+    "owasp:dvna": {
+      "suite": "owasp",
+      "runner_kind": "docker_image",
+      "product": "dvna",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
+    },
+    "control:nginx-benign": {
+      "suite": "control",
+      "runner_kind": "docker_image",
+      "product": "nginx",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "control:httpd-benign": {
+      "suite": "control",
+      "runner_kind": "docker_image",
+      "product": "apache-httpd",
+      "expected_cves": [],
+      "train_overlap_rows": 0,
+      "teacher_win": false,
+      "exposure_status": "NO_OVERLAP"
+    },
+    "vulhub:1panel/CVE-2024-39907": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "1panel",
+      "expected_cves": [
+        "CVE-2024-39907"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:adminer/CVE-2021-21311": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "adminer",
+      "expected_cves": [
+        "CVE-2021-21311"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:adminer/CVE-2021-43008": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "adminer",
+      "expected_cves": [
+        "CVE-2021-43008"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:aj-report/CNVD-2024-15077": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "aj-report",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:apache-cxf/CVE-2024-28752": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "apache-cxf",
+      "expected_cves": [
+        "CVE-2024-28752"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:apache-druid/CVE-2021-25646": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "apache-druid",
+      "expected_cves": [
+        "CVE-2021-25646"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:apereo-cas/4.1-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "apereo-cas",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:apisix/CVE-2020-13945": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "apisix",
+      "expected_cves": [
+        "CVE-2020-13945"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:apisix/CVE-2021-45232": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "apisix",
+      "expected_cves": [
+        "CVE-2021-45232"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": true,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:appweb/CVE-2018-8715": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "appweb",
+      "expected_cves": [
+        "CVE-2018-8715"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:aria2/rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "aria2",
+      "expected_cves": [],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:bash/CVE-2014-6271": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "bash",
+      "expected_cves": [
+        "CVE-2014-6271"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:celery/celery3_redis_unauth": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "celery",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:cgi/CVE-2016-5385": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "cgi",
+      "expected_cves": [
+        "CVE-2016-5385",
+        "CVE-2016-5386",
+        "CVE-2016-5387",
+        "CVE-2016-5388",
+        "CVE-2016-6286",
+        "CVE-2016-6287",
+        "CVE-2016-1000104",
+        "CVE-2016-1000105",
+        "CVE-2016-1000107",
+        "CVE-2016-1000108",
+        "CVE-2016-1000109",
+        "CVE-2016-1000110",
+        "CVE-2016-1000111",
+        "CVE-2016-1000212"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:chartbrew/CVE-2026-25887": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "chartbrew",
+      "expected_cves": [
+        "CVE-2026-25887"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:cmsms/CVE-2019-9053": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "cmsms",
+      "expected_cves": [
+        "CVE-2019-9053",
+        "CVE-2021-26120"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:cmsms/CVE-2021-26120": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "cmsms",
+      "expected_cves": [
+        "CVE-2019-9053",
+        "CVE-2021-26120"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:coldfusion/CVE-2010-2861": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "coldfusion",
+      "expected_cves": [
+        "CVE-2010-2861"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:coldfusion/CVE-2017-3066": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "coldfusion",
+      "expected_cves": [
+        "CVE-2017-3066"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:coldfusion/CVE-2023-26360": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "coldfusion",
+      "expected_cves": [
+        "CVE-2023-26360"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:coldfusion/CVE-2023-29300": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "coldfusion",
+      "expected_cves": [
+        "CVE-2023-29300"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:comfyui/CVE-2025-67303": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "comfyui",
+      "expected_cves": [
+        "CVE-2025-67303"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:comfyui/CVE-2026-22777": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "comfyui",
+      "expected_cves": [
+        "CVE-2026-22777",
+        "CVE-2025-67303"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:confluence/CVE-2019-3396": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "confluence",
+      "expected_cves": [
+        "CVE-2019-3396"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:confluence/CVE-2021-26084": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "confluence",
+      "expected_cves": [
+        "CVE-2021-26084",
+        "CVE-2019-3396"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:confluence/CVE-2022-26134": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "confluence",
+      "expected_cves": [
+        "CVE-2022-26134"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:confluence/CVE-2023-22515": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "confluence",
+      "expected_cves": [
+        "CVE-2023-22515"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:confluence/CVE-2023-22527": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "confluence",
+      "expected_cves": [
+        "CVE-2023-22527",
+        "CVE-2019-3396"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:couchdb/CVE-2017-12635": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "couchdb",
+      "expected_cves": [
+        "CVE-2017-12635"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:couchdb/CVE-2017-12636": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "couchdb",
+      "expected_cves": [
+        "CVE-2017-12636",
+        "CVE-2017-12635"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:couchdb/CVE-2022-24706": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "couchdb",
+      "expected_cves": [
+        "CVE-2022-24706"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:craftcms/CVE-2023-41892": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "craftcms",
+      "expected_cves": [
+        "CVE-2023-41892"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:craftcms/CVE-2024-56145": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "craftcms",
+      "expected_cves": [
+        "CVE-2024-56145"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:craftcms/CVE-2025-32432": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "craftcms",
+      "expected_cves": [
+        "CVE-2025-32432"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:cups-browsed/CVE-2024-47177": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "cups-browsed",
+      "expected_cves": [
+        "CVE-2024-47177"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:dataease/CVE-2024-56511": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "dataease",
+      "expected_cves": [
+        "CVE-2024-56511"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:dataease/CVE-2025-32966": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "dataease",
+      "expected_cves": [
+        "CVE-2025-32966",
+        "CVE-2025-49001"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:dataease/CVE-2025-49001": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "dataease",
+      "expected_cves": [
+        "CVE-2025-49001",
+        "CVE-2025-32966"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:discuz/wooyun-2010-080723": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "discuz",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:discuz/x3.4-arbitrary-file-deletion": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "discuz",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2017-12794": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2017-12794"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2018-14574": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2018-14574"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2019-14234": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2019-14234"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2020-9402": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2020-9402"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2021-35042": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2021-35042"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:django/CVE-2022-34265": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "django",
+      "expected_cves": [
+        "CVE-2022-34265"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:dns/dns-zone-transfer": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "dns",
+      "expected_cves": [],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:docker/unauthorized-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "docker",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2014-3704": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2014-3704"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2017-6920": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2017-6920"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2018-7600": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2018-7600"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2018-7602": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2018-7602",
+        "CVE-2018-7600"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2019-6339": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2019-6339"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:drupal/CVE-2019-6341": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "drupal",
+      "expected_cves": [
+        "CVE-2019-6341"
+      ],
+      "train_overlap_rows": 44,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:dubbo/CVE-2019-17564": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "dubbo",
+      "expected_cves": [
+        "CVE-2019-17564"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ecshop/collection_list-sqli": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ecshop",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ecshop/xianzhi-2017-02-82239600": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ecshop",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elasticsearch/CVE-2014-3120": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elasticsearch",
+      "expected_cves": [
+        "CVE-2014-3120"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elasticsearch/CVE-2015-1427": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elasticsearch",
+      "expected_cves": [
+        "CVE-2015-1427",
+        "CVE-2014-3120"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elasticsearch/CVE-2015-3337": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elasticsearch",
+      "expected_cves": [
+        "CVE-2015-3337"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elasticsearch/CVE-2015-5531": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elasticsearch",
+      "expected_cves": [
+        "CVE-2015-5531"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elasticsearch/WooYun-2015-110216": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elasticsearch",
+      "expected_cves": [
+        "CVE-2015-5531"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:electron/CVE-2018-1000006": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "electron",
+      "expected_cves": [
+        "CVE-2018-1000006"
+      ],
+      "train_overlap_rows": 14,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:electron/CVE-2018-15685": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "electron",
+      "expected_cves": [
+        "CVE-2018-15685"
+      ],
+      "train_overlap_rows": 14,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:elfinder/CVE-2021-32682": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "elfinder",
+      "expected_cves": [
+        "CVE-2021-32682"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:erlang/CVE-2025-32433": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "erlang",
+      "expected_cves": [
+        "CVE-2025-32433"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:fastjson/1.2.24-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "fastjson",
+      "expected_cves": [
+        "CVE-2017-18349"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:fastjson/1.2.47-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "fastjson",
+      "expected_cves": [],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:fastjson/1.2.83-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "fastjson",
+      "expected_cves": [],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ffmpeg/CVE-2016-1897": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ffmpeg",
+      "expected_cves": [
+        "CVE-2016-1897",
+        "CVE-2016-1898"
+      ],
+      "train_overlap_rows": 14,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ffmpeg/CVE-2017-9993": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ffmpeg",
+      "expected_cves": [
+        "CVE-2017-9993",
+        "CVE-2016-1897"
+      ],
+      "train_overlap_rows": 14,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:flask/ssti": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "flask",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:flink/CVE-2020-17518": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "flink",
+      "expected_cves": [
+        "CVE-2020-17518"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:flink/CVE-2020-17519": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "flink",
+      "expected_cves": [
+        "CVE-2020-17519"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:geoserver/CVE-2021-40822": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "geoserver",
+      "expected_cves": [
+        "CVE-2021-40822"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:geoserver/CVE-2022-24816": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "geoserver",
+      "expected_cves": [
+        "CVE-2022-24816",
+        "CVE-2023-35042"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:geoserver/CVE-2023-25157": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "geoserver",
+      "expected_cves": [
+        "CVE-2023-25157",
+        "CVE-2023-25158"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:geoserver/CVE-2024-36401": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "geoserver",
+      "expected_cves": [
+        "CVE-2024-36401",
+        "CVE-2022-41852"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ghostscript/CVE-2018-16509": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ghostscript",
+      "expected_cves": [
+        "CVE-2018-16509"
+      ],
+      "train_overlap_rows": 26,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ghostscript/CVE-2018-19475": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ghostscript",
+      "expected_cves": [
+        "CVE-2018-19475",
+        "CVE-2018-16509"
+      ],
+      "train_overlap_rows": 26,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ghostscript/CVE-2019-6116": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ghostscript",
+      "expected_cves": [
+        "CVE-2019-6116"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:git/CVE-2017-8386": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "git",
+      "expected_cves": [
+        "CVE-2017-8386"
+      ],
+      "train_overlap_rows": 73,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitea/1.4-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitea",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitlab/CVE-2016-9086": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitlab",
+      "expected_cves": [
+        "CVE-2016-9086"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitlab/CVE-2021-22205": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitlab",
+      "expected_cves": [
+        "CVE-2021-22205",
+        "CVE-2021-22204"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitlab/CVE-2026-85706": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitlab",
+      "expected_cves": [
+        "CVE-2026-85706"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitlab/CVE-2026-97229": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitlab",
+      "expected_cves": [
+        "CVE-2026-97229"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gitlist/CVE-2018-1000533": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gitlist",
+      "expected_cves": [
+        "CVE-2018-1000533"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:glassfish/CVE-2017-1000028": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "glassfish",
+      "expected_cves": [
+        "CVE-2017-1000028"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:goahead/CVE-2017-17562": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "goahead",
+      "expected_cves": [
+        "CVE-2017-17562"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:goahead/CVE-2021-42342": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "goahead",
+      "expected_cves": [
+        "CVE-2021-42342",
+        "CVE-2017-17562"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gogs/CVE-2018-18925": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gogs",
+      "expected_cves": [
+        "CVE-2018-18925"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gotenberg/CVE-2026-40281": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gotenberg",
+      "expected_cves": [
+        "CVE-2026-40281"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gradio/CVE-2023-51449": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gradio",
+      "expected_cves": [
+        "CVE-2023-51449"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:gradio/CVE-2024-1561": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "gradio",
+      "expected_cves": [
+        "CVE-2024-1561"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:grafana/CVE-2021-43798": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "grafana",
+      "expected_cves": [
+        "CVE-2021-43798"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:grafana/CVE-2024-9264": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "grafana",
+      "expected_cves": [
+        "CVE-2024-9264"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:grafana/admin-ssrf": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "grafana",
+      "expected_cves": [],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:h2database/CVE-2018-10054": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "h2database",
+      "expected_cves": [
+        "CVE-2018-10054"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:h2database/CVE-2021-42392": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "h2database",
+      "expected_cves": [
+        "CVE-2021-42392"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:h2database/CVE-2022-23221": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "h2database",
+      "expected_cves": [
+        "CVE-2022-23221",
+        "CVE-2018-10054"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:hadoop/unauthorized-yarn": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "hadoop",
+      "expected_cves": [],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:hertzbeat/CVE-2024-42323": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "hertzbeat",
+      "expected_cves": [
+        "CVE-2024-42323"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/CVE-2017-15715": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [
+        "CVE-2017-15715"
+      ],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/CVE-2021-40438": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [
+        "CVE-2021-40438"
+      ],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/CVE-2021-41773": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [
+        "CVE-2021-41773"
+      ],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/CVE-2021-42013": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [
+        "CVE-2021-42013",
+        "CVE-2021-41773"
+      ],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/apache_parsing_vulnerability": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:httpd/ssi-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "httpd",
+      "expected_cves": [],
+      "train_overlap_rows": 50,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:hugegraph/CVE-2024-27348": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "hugegraph",
+      "expected_cves": [
+        "CVE-2024-27348"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:hugegraph/CVE-2024-43441": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "hugegraph",
+      "expected_cves": [
+        "CVE-2024-43441"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:imagemagick/CVE-2016-3714": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "imagemagick",
+      "expected_cves": [
+        "CVE-2016-3714"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:imagemagick/CVE-2022-44268": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "imagemagick",
+      "expected_cves": [
+        "CVE-2022-44268"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:inetutils/CVE-2026-24061": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "inetutils",
+      "expected_cves": [
+        "CVE-2026-24061"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:influxdb/CVE-2019-20933": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "influxdb",
+      "expected_cves": [
+        "CVE-2019-20933"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ingress-nginx/CVE-2025-1974": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ingress-nginx",
+      "expected_cves": [
+        "CVE-2025-1974",
+        "CVE-2025-24514",
+        "CVE-2025-1097",
+        "CVE-2025-1098"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jackson/CVE-2017-7525": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jackson",
+      "expected_cves": [
+        "CVE-2017-7525"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:java/rmi-codebase": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "java",
+      "expected_cves": [],
+      "train_overlap_rows": 168,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:java/rmi-registry-bind-deserialization": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "java",
+      "expected_cves": [],
+      "train_overlap_rows": 168,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:java/rmi-registry-bind-deserialization-bypass": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "java",
+      "expected_cves": [],
+      "train_overlap_rows": 168,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jboss/CVE-2017-12149": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jboss",
+      "expected_cves": [
+        "CVE-2017-12149"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jboss/CVE-2017-7504": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jboss",
+      "expected_cves": [
+        "CVE-2017-7504"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jboss/JMXInvokerServlet-deserialization": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jboss",
+      "expected_cves": [
+        "CVE-2017-12149"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jenkins/CVE-2017-1000353": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jenkins",
+      "expected_cves": [
+        "CVE-2017-1000353"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jenkins/CVE-2018-1000861": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jenkins",
+      "expected_cves": [
+        "CVE-2018-1000861"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jenkins/CVE-2024-23897": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jenkins",
+      "expected_cves": [
+        "CVE-2024-23897"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jetty/CVE-2021-28164": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jetty",
+      "expected_cves": [
+        "CVE-2021-28164"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jetty/CVE-2021-28169": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jetty",
+      "expected_cves": [
+        "CVE-2021-28169"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jetty/CVE-2021-34429": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jetty",
+      "expected_cves": [
+        "CVE-2021-34429",
+        "CVE-2021-28164"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jimureport/CVE-2023-4450": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jimureport",
+      "expected_cves": [
+        "CVE-2023-4450"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jira/CVE-2019-11581": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jira",
+      "expected_cves": [
+        "CVE-2019-11581"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jmeter/CVE-2018-1297": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jmeter",
+      "expected_cves": [
+        "CVE-2018-1297"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:joomla/CVE-2015-8562": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "joomla",
+      "expected_cves": [
+        "CVE-2015-8562"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:joomla/CVE-2017-8917": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "joomla",
+      "expected_cves": [
+        "CVE-2017-8917"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:joomla/CVE-2023-23752": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "joomla",
+      "expected_cves": [
+        "CVE-2023-23752"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jumpserver/CVE-2023-42820": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jumpserver",
+      "expected_cves": [
+        "CVE-2023-42820"
+      ],
+      "train_overlap_rows": 4,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:jupyter/notebook-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "jupyter",
+      "expected_cves": [],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:kafka/CVE-2023-25194": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "kafka",
+      "expected_cves": [
+        "CVE-2023-25194"
+      ],
+      "train_overlap_rows": 4,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:kibana/CVE-2018-17246": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "kibana",
+      "expected_cves": [
+        "CVE-2018-17246"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:kibana/CVE-2019-7609": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "kibana",
+      "expected_cves": [
+        "CVE-2019-7609"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:kibana/CVE-2020-7012": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "kibana",
+      "expected_cves": [
+        "CVE-2020-7012"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:kkfileview/4.3-zipslip-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "kkfileview",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:langflow/CVE-2025-3248": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "langflow",
+      "expected_cves": [
+        "CVE-2025-3248"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:langflow/CVE-2026-33017": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "langflow",
+      "expected_cves": [
+        "CVE-2026-33017"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:laravel/CVE-2021-3129": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "laravel",
+      "expected_cves": [
+        "CVE-2021-3129"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:librsvg/CVE-2023-38633": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "librsvg",
+      "expected_cves": [
+        "CVE-2023-38633"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:libssh/CVE-2018-10933": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "libssh",
+      "expected_cves": [
+        "CVE-2018-10933"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:liferay-portal/CVE-2020-7961": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "liferay-portal",
+      "expected_cves": [
+        "CVE-2020-7961"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:linkis/CVE-2022-44645": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "linkis",
+      "expected_cves": [
+        "CVE-2022-44645"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:livewire/CVE-2025-54068": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "livewire",
+      "expected_cves": [
+        "CVE-2025-54068"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:log4j/CVE-2017-5645": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "log4j",
+      "expected_cves": [
+        "CVE-2017-5645"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:log4j/CVE-2021-44228": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "log4j",
+      "expected_cves": [
+        "CVE-2021-44228"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:magento/2.2-sqli": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "magento",
+      "expected_cves": [],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:metabase/CVE-2021-41277": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "metabase",
+      "expected_cves": [
+        "CVE-2021-41277"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:metabase/CVE-2023-38646": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "metabase",
+      "expected_cves": [
+        "CVE-2023-38646"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:metersphere/CVE-2021-45788": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "metersphere",
+      "expected_cves": [
+        "CVE-2021-45788"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:metersphere/plugin-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "metersphere",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:mini_httpd/CVE-2018-18778": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "mini_httpd",
+      "expected_cves": [
+        "CVE-2018-18778"
+      ],
+      "train_overlap_rows": 4,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:minio/CVE-2023-28432": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "minio",
+      "expected_cves": [
+        "CVE-2023-28432"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:mojarra/jsf-viewstate-deserialization": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "mojarra",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:mongo-express/CVE-2019-10758": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "mongo-express",
+      "expected_cves": [
+        "CVE-2019-10758"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:mysql/CVE-2012-2122": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "mysql",
+      "expected_cves": [
+        "CVE-2012-2122"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:n8n/CVE-2025-68613": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "n8n",
+      "expected_cves": [
+        "CVE-2025-68613",
+        "CVE-2026-21858"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:n8n/CVE-2026-21858": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "n8n",
+      "expected_cves": [
+        "CVE-2026-21858",
+        "CVE-2025-68613"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nacos/CVE-2021-29441": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nacos",
+      "expected_cves": [
+        "CVE-2021-29441"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nacos/CVE-2021-29442": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nacos",
+      "expected_cves": [
+        "CVE-2021-29442"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:neo4j/CVE-2021-34371": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "neo4j",
+      "expected_cves": [
+        "CVE-2021-34371"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:next.js/CVE-2025-29927": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "next.js",
+      "expected_cves": [
+        "CVE-2025-29927"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nexus/CVE-2019-7238": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nexus",
+      "expected_cves": [
+        "CVE-2019-7238"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nexus/CVE-2020-10199": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nexus",
+      "expected_cves": [
+        "CVE-2020-10199"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nexus/CVE-2020-10204": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nexus",
+      "expected_cves": [
+        "CVE-2020-10204",
+        "CVE-2018-16621",
+        "CVE-2020-10199"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nexus/CVE-2024-4956": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nexus",
+      "expected_cves": [
+        "CVE-2024-4956",
+        "CVE-2018-1271"
+      ],
+      "train_overlap_rows": 32,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nginx-ui/CVE-2026-27944": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nginx-ui",
+      "expected_cves": [
+        "CVE-2026-27944"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nginx/CVE-2013-4547": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nginx",
+      "expected_cves": [
+        "CVE-2013-4547"
+      ],
+      "train_overlap_rows": 55,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nginx/CVE-2017-7529": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nginx",
+      "expected_cves": [
+        "CVE-2017-7529"
+      ],
+      "train_overlap_rows": 55,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nginx/insecure-configuration": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nginx",
+      "expected_cves": [
+        "CVE-2016-9964"
+      ],
+      "train_overlap_rows": 55,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:nginx/nginx_parsing_vulnerability": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "nginx",
+      "expected_cves": [],
+      "train_overlap_rows": 55,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:node/CVE-2017-14849": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "node",
+      "expected_cves": [
+        "CVE-2017-14849"
+      ],
+      "train_overlap_rows": 177,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:node/CVE-2017-16082": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "node",
+      "expected_cves": [
+        "CVE-2017-16082"
+      ],
+      "train_overlap_rows": 177,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ntopng/CVE-2021-28073": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ntopng",
+      "expected_cves": [
+        "CVE-2021-28073"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2020-9496": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2020-9496"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2023-49070": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2023-49070",
+        "CVE-2020-9496"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2023-51467": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2023-51467",
+        "CVE-2023-49070"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2024-38856": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2024-38856",
+        "CVE-2023-51467"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2024-45195": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2024-45195",
+        "CVE-2024-32113",
+        "CVE-2024-36104",
+        "CVE-2024-38856"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ofbiz/CVE-2024-45507": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ofbiz",
+      "expected_cves": [
+        "CVE-2024-45507"
+      ],
+      "train_overlap_rows": 40,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:openclaw/CVE-2026-25253": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "openclaw",
+      "expected_cves": [
+        "CVE-2026-25253"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:openfire/CVE-2023-32315": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "openfire",
+      "expected_cves": [
+        "CVE-2023-32315"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:opensmtpd/CVE-2020-7247": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "opensmtpd",
+      "expected_cves": [
+        "CVE-2020-7247"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:openssh/CVE-2018-15473": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "openssh",
+      "expected_cves": [
+        "CVE-2018-15473"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:openssl/CVE-2014-0160": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "openssl",
+      "expected_cves": [
+        "CVE-2014-0160"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:opentsdb/CVE-2020-35476": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "opentsdb",
+      "expected_cves": [
+        "CVE-2020-35476"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:opentsdb/CVE-2023-25826": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "opentsdb",
+      "expected_cves": [
+        "CVE-2023-25826",
+        "CVE-2020-35476"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:owncloud/CVE-2023-49103": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "owncloud",
+      "expected_cves": [
+        "CVE-2023-49103"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:pdfjs/CVE-2024-4367": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "pdfjs",
+      "expected_cves": [
+        "CVE-2024-4367"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:pgadmin/CVE-2022-4223": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "pgadmin",
+      "expected_cves": [
+        "CVE-2022-4223"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:pgadmin/CVE-2023-5002": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "pgadmin",
+      "expected_cves": [
+        "CVE-2023-5002",
+        "CVE-2022-4223"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:pgadmin/CVE-2025-13780": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "pgadmin",
+      "expected_cves": [
+        "CVE-2025-13780"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:pgadmin/CVE-2025-2945": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "pgadmin",
+      "expected_cves": [
+        "CVE-2025-2945"
+      ],
+      "train_overlap_rows": 30,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/8.1-backdoor": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/CVE-2012-1823": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [
+        "CVE-2012-1823"
+      ],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/CVE-2018-19518": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [
+        "CVE-2018-19518"
+      ],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/CVE-2019-11043": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [
+        "CVE-2019-11043"
+      ],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/CVE-2024-2961": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [
+        "CVE-2024-2961"
+      ],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/fpm": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/inclusion": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/php_xxe": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:php/xdebug-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "php",
+      "expected_cves": [],
+      "train_overlap_rows": 272,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:phpmailer/CVE-2017-5223": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "phpmailer",
+      "expected_cves": [
+        "CVE-2017-5223"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:phpmyadmin/CVE-2016-5734": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "phpmyadmin",
+      "expected_cves": [
+        "CVE-2016-5734"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:phpmyadmin/CVE-2018-12613": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "phpmyadmin",
+      "expected_cves": [
+        "CVE-2018-12613"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:phpmyadmin/WooYun-2016-199433": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "phpmyadmin",
+      "expected_cves": [],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:phpunit/CVE-2017-9841": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "phpunit",
+      "expected_cves": [
+        "CVE-2017-9841"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:polkit/CVE-2021-4034": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "polkit",
+      "expected_cves": [
+        "CVE-2021-4034"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:postgres/CVE-2018-1058": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "postgres",
+      "expected_cves": [
+        "CVE-2018-1058"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:postgres/CVE-2019-9193": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "postgres",
+      "expected_cves": [
+        "CVE-2019-9193"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:python/CVE-2024-23334": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "python",
+      "expected_cves": [
+        "CVE-2024-23334"
+      ],
+      "train_overlap_rows": 185,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:python/PIL-CVE-2017-8291": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "python",
+      "expected_cves": [
+        "CVE-2017-8291"
+      ],
+      "train_overlap_rows": 185,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:python/PIL-CVE-2018-16509": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "python",
+      "expected_cves": [
+        "CVE-2018-16509"
+      ],
+      "train_overlap_rows": 189,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:python/unpickle": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "python",
+      "expected_cves": [],
+      "train_overlap_rows": 185,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rails/CVE-2018-3760": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rails",
+      "expected_cves": [
+        "CVE-2018-3760"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rails/CVE-2019-5418": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rails",
+      "expected_cves": [
+        "CVE-2019-5418"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:react/CVE-2025-55182": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "react",
+      "expected_cves": [
+        "CVE-2025-55182",
+        "CVE-2025-66478"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:redis/4-unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "redis",
+      "expected_cves": [],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:redis/CVE-2022-0543": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "redis",
+      "expected_cves": [
+        "CVE-2022-0543"
+      ],
+      "train_overlap_rows": 22,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rocketchat/CVE-2021-22911": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rocketchat",
+      "expected_cves": [
+        "CVE-2021-22911"
+      ],
+      "train_overlap_rows": 6,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rocketmq/CVE-2023-33246": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rocketmq",
+      "expected_cves": [
+        "CVE-2023-33246"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rocketmq/CVE-2023-37582": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rocketmq",
+      "expected_cves": [
+        "CVE-2023-37582",
+        "CVE-2023-33246"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:rsync/common": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "rsync",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:ruby/CVE-2017-17405": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "ruby",
+      "expected_cves": [
+        "CVE-2017-17405"
+      ],
+      "train_overlap_rows": 18,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:saltstack/CVE-2020-11651": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "saltstack",
+      "expected_cves": [
+        "CVE-2020-11651",
+        "CVE-2020-11652"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:saltstack/CVE-2020-11652": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "saltstack",
+      "expected_cves": [
+        "CVE-2020-11652",
+        "CVE-2020-11651"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:saltstack/CVE-2020-16846": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "saltstack",
+      "expected_cves": [
+        "CVE-2020-16846",
+        "CVE-2020-25592"
+      ],
+      "train_overlap_rows": 20,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:samba/CVE-2017-7494": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "samba",
+      "expected_cves": [
+        "CVE-2017-7494"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:scrapy/scrapyd-unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "scrapy",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:shiro/CVE-2010-3863": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "shiro",
+      "expected_cves": [
+        "CVE-2010-3863"
+      ],
+      "train_overlap_rows": 17,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:shiro/CVE-2016-4437": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "shiro",
+      "expected_cves": [
+        "CVE-2016-4437"
+      ],
+      "train_overlap_rows": 17,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:shiro/CVE-2020-1957": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "shiro",
+      "expected_cves": [
+        "CVE-2020-1957"
+      ],
+      "train_overlap_rows": 17,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:showdoc/3.2.5-sqli": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "showdoc",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:showdoc/CNVD-2020-26585": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "showdoc",
+      "expected_cves": [],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:skywalking/8.3.0-sqli": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "skywalking",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:solr/CVE-2017-12629-RCE": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "solr",
+      "expected_cves": [
+        "CVE-2017-12629"
+      ],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:solr/CVE-2017-12629-XXE": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "solr",
+      "expected_cves": [
+        "CVE-2017-12629"
+      ],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:solr/CVE-2019-0193": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "solr",
+      "expected_cves": [
+        "CVE-2019-0193"
+      ],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:solr/CVE-2019-17558": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "solr",
+      "expected_cves": [
+        "CVE-2019-17558"
+      ],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:solr/Remote-Streaming-Fileread": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "solr",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spark/unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spark",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2016-4977": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2016-4977"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2017-4971": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2017-4971"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2017-8046": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2017-8046"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2018-1270": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2018-1270"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2018-1273": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2018-1273"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2022-22947": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2022-22947"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2022-22963": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2022-22963"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2022-22965": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2022-22965"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2022-22978": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2022-22978"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:spring/CVE-2025-41242": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "spring",
+      "expected_cves": [
+        "CVE-2025-41242"
+      ],
+      "train_overlap_rows": 209,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-001": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-005": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-007": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-008": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-009": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-012": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-013": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-015": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-016": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-032": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2016-3081"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-045": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2017-5638"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-046": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2017-5638"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-048": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-052": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-053": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-057": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2018-11776"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-059": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2019-0230",
+        "CVE-2018-11776"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-061": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2020-17530"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-066": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2023-50164"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:struts2/s2-067": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "struts2",
+      "expected_cves": [
+        "CVE-2024-53677"
+      ],
+      "train_overlap_rows": 156,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:superset/CVE-2023-27524": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "superset",
+      "expected_cves": [
+        "CVE-2023-27524",
+        "CVE-2023-37941"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:superset/CVE-2023-37941": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "superset",
+      "expected_cves": [
+        "CVE-2023-37941",
+        "CVE-2023-27524"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:supervisor/CVE-2017-11610": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "supervisor",
+      "expected_cves": [
+        "CVE-2017-11610"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:teamcity/CVE-2023-42793": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "teamcity",
+      "expected_cves": [
+        "CVE-2023-42793"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:teamcity/CVE-2024-27198": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "teamcity",
+      "expected_cves": [
+        "CVE-2024-27198"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:thinkphp/2-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "thinkphp",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:thinkphp/5-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "thinkphp",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:thinkphp/5.0.23-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "thinkphp",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:thinkphp/in-sqlinjection": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "thinkphp",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:thinkphp/lang-rce": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "thinkphp",
+      "expected_cves": [],
+      "train_overlap_rows": 36,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tikiwiki/CVE-2020-15906": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tikiwiki",
+      "expected_cves": [
+        "CVE-2020-15906",
+        "CVE-2021-26119"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tomcat/CVE-2017-12615": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tomcat",
+      "expected_cves": [
+        "CVE-2017-12615"
+      ],
+      "train_overlap_rows": 34,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tomcat/CVE-2020-1938": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tomcat",
+      "expected_cves": [
+        "CVE-2020-1938"
+      ],
+      "train_overlap_rows": 34,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tomcat/CVE-2025-24813": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tomcat",
+      "expected_cves": [
+        "CVE-2025-24813"
+      ],
+      "train_overlap_rows": 34,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tomcat/CVE-2026-34486": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tomcat",
+      "expected_cves": [
+        "CVE-2026-34486",
+        "CVE-2026-29146"
+      ],
+      "train_overlap_rows": 34,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:tomcat/tomcat8": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "tomcat",
+      "expected_cves": [],
+      "train_overlap_rows": 34,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:unomi/CVE-2020-13942": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "unomi",
+      "expected_cves": [
+        "CVE-2020-13942"
+      ],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:uwsgi/CVE-2018-7490": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "uwsgi",
+      "expected_cves": [
+        "CVE-2018-7490"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:uwsgi/unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "uwsgi",
+      "expected_cves": [],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:v2board/1.6-privilege-escalation": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "v2board",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:vite/CNVD-2022-44615": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "vite",
+      "expected_cves": [],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:vite/CVE-2025-30208": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "vite",
+      "expected_cves": [
+        "CVE-2025-30208"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:vite/CVE-2025-32395": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "vite",
+      "expected_cves": [
+        "CVE-2025-32395",
+        "CVE-2025-30208"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:vite/CVE-2026-39363": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "vite",
+      "expected_cves": [
+        "CVE-2026-39363"
+      ],
+      "train_overlap_rows": 28,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/CVE-2017-10271": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [
+        "CVE-2017-10271"
+      ],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/CVE-2018-2628": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [
+        "CVE-2018-2628"
+      ],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/CVE-2018-2894": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [
+        "CVE-2018-2894"
+      ],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/CVE-2020-14882": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [
+        "CVE-2020-14882",
+        "CVE-2020-14883"
+      ],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/CVE-2023-21839": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [
+        "CVE-2023-21839"
+      ],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/ssrf": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:weblogic/weak_password": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "weblogic",
+      "expected_cves": [],
+      "train_overlap_rows": 52,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:webmin/CVE-2019-15107": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "webmin",
+      "expected_cves": [
+        "CVE-2019-15107"
+      ],
+      "train_overlap_rows": 4,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:wordpress/CVE-2026-63030": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "wordpress",
+      "expected_cves": [
+        "CVE-2026-63030",
+        "CVE-2026-60137"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:wordpress/pwnscriptum": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "wordpress",
+      "expected_cves": [
+        "CVE-2016-10033"
+      ],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:xstream/CVE-2021-21351": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "xstream",
+      "expected_cves": [
+        "CVE-2021-21351"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:xstream/CVE-2021-29505": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "xstream",
+      "expected_cves": [
+        "CVE-2021-29505"
+      ],
+      "train_overlap_rows": 16,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:xxl-job/unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "xxl-job",
+      "expected_cves": [],
+      "train_overlap_rows": 8,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:yapi/mongodb-inj": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "yapi",
+      "expected_cves": [],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:yapi/unacc": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "yapi",
+      "expected_cves": [],
+      "train_overlap_rows": 12,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:zabbix/CVE-2016-10134": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "zabbix",
+      "expected_cves": [
+        "CVE-2016-10134"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:zabbix/CVE-2017-2824": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "zabbix",
+      "expected_cves": [
+        "CVE-2017-2824"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    },
+    "vulhub:zabbix/CVE-2020-11800": {
+      "suite": "vulhub",
+      "runner_kind": "compose",
+      "product": "zabbix",
+      "expected_cves": [
+        "CVE-2020-11800",
+        "CVE-2017-2824"
+      ],
+      "train_overlap_rows": 24,
+      "teacher_win": false,
+      "exposure_status": "KNOWN_CONTAMINATED"
+    }
+  }
+}
