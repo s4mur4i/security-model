@@ -54,21 +54,29 @@ def _epoch_read():
 
 
 def _epoch_ensure():
-    """Return the current epoch (int), or None if it cannot be determined (incl. epoch-state loss).
-    On a genuine first bootstrap, creates the epoch file (0) AND a persistent `initialized` marker;
-    if the epoch file is later lost but the marker survives, this returns None (fail closed) rather
-    than re-issuing token 0."""
+    """Return the current epoch (int), or None if it cannot be determined. Refuses PARTIAL
+    initialization (epoch without marker, or marker without epoch) and epoch-state loss rather than
+    treating an incomplete store as usable.
+
+    On a genuine first bootstrap (neither file present), writes the `initialized` marker FIRST, then
+    the epoch, so a VALID epoch always implies the marker exists. If the epoch file is later lost
+    while the marker survives, this returns None (fail closed) rather than re-issuing token 0."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    if not os.path.exists(EPOCH_PATH):
-        if os.path.exists(EPOCH_INIT_PATH):
-            return None  # epoch state lost after initialization -> UNKNOWN, do not re-issue 0
+    has_epoch = os.path.exists(EPOCH_PATH)
+    has_init = os.path.exists(EPOCH_INIT_PATH)
+    if has_init and not has_epoch:
+        return None  # initialized but epoch lost (or interrupted bootstrap) -> UNKNOWN
+    if has_epoch and not has_init:
+        return None  # PARTIAL initialization: an epoch with no marker is not usable state
+    if not has_init and not has_epoch:
+        # genuine first bootstrap: marker first, then epoch.
         tmp = EPOCH_PATH + ".tmp"
         try:
+            with open(EPOCH_INIT_PATH, "w", encoding="utf-8") as f:
+                f.write("1")
             with open(tmp, "w", encoding="utf-8") as f:
                 f.write("0")
             os.replace(tmp, EPOCH_PATH)
-            with open(EPOCH_INIT_PATH, "w", encoding="utf-8") as f:
-                f.write("1")
         except OSError:
             try:
                 os.remove(tmp)
