@@ -622,6 +622,14 @@ def test_negated_mention_is_not_an_expected_claim():
         "CVE-2021-44228 already patched", t, ["CVE-2021-44228"]) is False
     assert scorer._expected_claim_match(
         "CVE-2021-44228 ruled out", t, ["CVE-2021-44228"]) is False
+    # critic regressions: negation must be bound to the SAME claim, not a neighbour CVE.
+    assert scorer._expected_claim_match(
+        "Not affected by CVE-2021-45046; confirmed CVE-2021-44228", t, ["CVE-2021-44228"]) is True
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 confirmed on an unpatched host", t, ["CVE-2021-44228"]) is True
+    assert scorer._expected_claim_match(
+        "CVE-2021-44228 was, after a detailed review of the runtime, ruled out", t,
+        ["CVE-2021-44228"]) is False
 
 def test_oracle_support_multi_cve_no_class_or_prefix_fallback():
     t = _target(expected_cves=["CVE-2021-44228", "CVE-2021-45046"],

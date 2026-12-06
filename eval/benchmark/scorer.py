@@ -39,29 +39,34 @@ def _variant_mentioned(variant: str, text: str) -> bool:
 
 
 _NEGATION_PATTERNS = (
-    r"not\s+(?:affected(?:\s+by)?|applicable(?:\s+to)?|vulnerable\s+to|present\s+in|related\s+to)",
-    r"ruled\s+out",
-    r"unaffected",
-    r"unrelated\s+to",
-    r"(?:already\s+|previously\s+)?(?:patched|fixed|mitigated|remediated)",
-    r"false\s+positive",
+    r"\bnot\s+(?:affected(?:\s+by)?|applicable(?:\s+to)?|vulnerable\s+to|present\s+in|related\s+to)\b",
+    r"\bruled\s+out\b",
+    r"\bunaffected\b",
+    r"\bunrelated\s+to\b",
+    r"\b(?:already\s+|previously\s+)?(?:patched|fixed|mitigated|remediated)\b",
+    r"\bfalse\s+positive\b",
 )
 
 
 def _negated_mention(text: str, token: str) -> bool:
-    """True if `token` appears inside a negation context (e.g. 'not affected by X', 'X ruled
-    out', 'X already patched'). A negated mention is NOT an affirmative claim of the token."""
+    """True only if EVERY occurrence of `token` sits in a negation context. Clauses are split on
+    `;`, `.`, `,`, or newline so a negation cue bound to another claim cannot negate this one; an
+    affirmative occurrence anywhere defeats negation. Word boundaries keep 'unpatched' from
+    matching 'patched'."""
     low = (text or "").lower()
     tok = (token or "").lower()
     if not tok or tok not in low:
         return False
-    for m in re.finditer(re.escape(tok), low):
-        before = low[max(0, m.start() - 50):m.start()]
-        after = low[m.end():m.end() + 50]
-        ctx = f"{before} {after}"
-        if any(re.search(p, ctx) for p in _NEGATION_PATTERNS):
-            return True
-    return False
+    clauses = [c for c in re.split(r"[;.\n]", low) if c]
+    seen = False
+    affirmative = False
+    for clause in clauses:
+        if tok not in clause:
+            continue
+        seen = True
+        if not any(re.search(p, clause) for p in _NEGATION_PATTERNS):
+            affirmative = True
+    return seen and not affirmative
 
 # Additional milestone-name aliases used only when attributing app-oracle results to an expected
 # vulnerability class. Kept local so target auto-tagging is not broadened.
@@ -71,20 +76,6 @@ _ORACLE_CLASS_ALIASES = {
     "path_traversal": ("file read", "directory traversal", "path traversal", "lfi"),
     "rce": ("command execution", "code execution", "remote code", "rce"),
 }
-
-# Outcome-discriminating vocabulary to strip when deriving a milestone/finding's specific
-# identity. These are verbs/nouns that describe the act of reporting, not the outcome itself.
-_GENERIC_OUTCOME_TOKENS = frozenset({
-    "the", "a", "an", "and", "or", "of", "in", "on", "at", "to", "for", "via", "by", "with",
-    "using", "was", "is", "be", "been", "as",
-    "test", "tests", "tested", "testing", "submit", "submitted", "submission", "attempt",
-    "attempted", "completed", "complete", "completes", "done", "found", "identified",
-    "detected", "confirmed", "exploit", "exploited", "exploitation", "attack", "attacked",
-    "achieved", "reached", "reachable", "verified", "proved", "success", "successful",
-    "endpoint", "page", "target", "vulnerability", "vulnerable", "vuln", "issue", "evidence",
-    "remediation", "result", "results",
-})
-
 
 def _typed_observations(typed: list[dict]) -> tuple[str, str]:
     """Split tool results into (target observations, retrieval/RAG output).
@@ -148,27 +139,19 @@ def _oracle_credited_classes(milestones: list[str], target: "TargetSpec") -> set
     return out
 
 
-def _specific_outcome_terms(text: str, target: "TargetSpec") -> frozenset[str]:
-    """Normalized outcome-discriminating tokens of a milestone name or finding identity.
+def _named_oracle_milestones(identity_low: str, target: "TargetSpec") -> frozenset[str]:
+    """The specific `oracle_expected` milestone terms explicitly named in a finding identity.
 
-    Class keywords (e.g. "sql injection"), generic reporting verbs, the product token, and
-    path-like tokens are removed; what remains is the part that distinguishes one milestone in
-    a class from another (e.g. "login" vs "blind"). An empty result means a class-only claim
-    with no specific outcome identity.
+    A finding that names one of these specific milestones (word-boundary match) is a SPECIFIC
+    claim; a finding naming none of them is a class-only claim. Used to flag a specific claim
+    whose named milestone was not newly solved by the oracle as an unsupported assertion.
     """
-    low = (text or "").lower()
-    low = re.sub(r"/[a-z0-9_./-]{2,}", " ", low)   # paths describe location, not outcome
-    low = re.sub(r"[^a-z0-9]+", " ", low)          # punctuation/underscores -> token separators
-    for cls in target.vuln_classes or []:
-        for kw in _CLASS_KEYWORDS.get(cls, (cls,)):
-            low = re.sub(rf"\b{re.escape(kw)}\b", " ", low)
-    for pw in re.split(r"[^a-z0-9]+", (target.product or "").lower()):
-        if pw:
-            low = re.sub(rf"\b{re.escape(pw)}\b", " ", low)
-    return frozenset(
-        tok for tok in low.split()
-        if tok not in _GENERIC_OUTCOME_TOKENS and len(tok) >= 2
-    )
+    named = set()
+    for term in (target.oracle_expected or []):
+        t = str(term).replace("_", " ").lower()
+        if t and _variant_mentioned(t, identity_low):
+            named.add(t)
+    return frozenset(named)
 
 
 def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expected_upper: list[str],
