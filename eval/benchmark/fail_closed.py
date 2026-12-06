@@ -37,23 +37,50 @@ def _docker_available() -> bool:
 
 
 class _Lock:
-    """Host-side exclusive lock (atomic mkdir) serializing install/replace/cleanup."""
+    """Host-side exclusive lock (atomic mkdir + lease) serializing mutations, with stale-lease
+    recovery so a hard process death does not permanently wedge the policy manager."""
+
+    LOCK_TIMEOUT = 300.0  # seconds after which an owner-less lease is treated as stale
 
     def __init__(self):
         self.path = os.path.join(tempfile.gettempdir(), "secbench-failclosed.lock")
 
     def __enter__(self):
+        import time
+        for _ in range(2):
+            try:
+                os.mkdir(self.path)  # atomic on POSIX and Windows
+                with open(os.path.join(self.path, "owner"), "w", encoding="utf-8") as f:
+                    f.write(f"{os.getpid()} {time.time()}")
+                return self
+            except FileExistsError:
+                if self._stale(time.time()):
+                    self._force_remove()
+                    continue
+                raise RuntimeError("another policy mutation is in progress")
+        raise RuntimeError("another policy mutation is in progress")
+
+    def _stale(self, now: float) -> bool:
         try:
-            os.mkdir(self.path)  # atomic on POSIX and Windows
-        except FileExistsError:
-            raise RuntimeError("another policy mutation is in progress")
-        return self
+            with open(os.path.join(self.path, "owner"), encoding="utf-8") as f:
+                pid_s, ts_s = f.read().split()
+            age = now - float(ts_s)
+            if age > self.LOCK_TIMEOUT:
+                return True
+            # best-effort liveness: on POSIX, a dead pid is detectable
+            try:
+                os.kill(int(pid_s), 0)
+                return False  # owner alive -> not stale
+            except (OSError, ValueError):
+                return True
+        except Exception:
+            return True  # unreadable owner -> treat as stale
+
+    def _force_remove(self):
+        shutil.rmtree(self.path, ignore_errors=True)
 
     def __exit__(self, *exc):
-        try:
-            os.rmdir(self.path)
-        except OSError:
-            pass
+        shutil.rmtree(self.path, ignore_errors=True)
         return False
 
 
@@ -124,6 +151,12 @@ def _parse_chains(save: str) -> dict[str, list[str]]:
     return chains
 
 
+def _canonical_rule(rule: str) -> str:
+    """Best-effort normalization: a backend may serialize the implicit `-m tcp` module (auto-
+    loaded by `-p tcp` + port match), which the constructed rule omits."""
+    return rule.replace(" -m tcp ", " ")
+
+
 def _verify_resolved(gw: str, pip: str, ppt: int) -> bool:
     """Effective-policy check for an already-resolved endpoint triple."""
     expected = build_rules(gw, pip, ppt)
@@ -133,8 +166,11 @@ def _verify_resolved(gw: str, pip: str, ppt: int) -> bool:
     chains = _parse_chains(res.stdout or "")
 
     actual = chains.get(CHAIN) or []
-    if actual != expected:  # exact, ordered (no trailing rules, no reordering)
+    if len(actual) != len(expected):
         return False
+    for want, got in zip(expected, actual):
+        if _canonical_rule(got) != _canonical_rule(want):
+            return False
 
     du = chains.get("DOCKER-USER") or []
     if not du or du[0] != f"-A DOCKER-USER -j {CHAIN}":  # unconditional first jump only

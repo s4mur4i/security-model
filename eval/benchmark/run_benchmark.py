@@ -493,6 +493,13 @@ def run_benchmark(
     from llm_backend import load_backend, wait_for_server
 
     if run_mode == "live":
+        # Unconditional live-entry gate (F00a): refuse BEFORE any lab/tool/model side effect
+        # unless the fail-closed policy verifies. No env flag or fallback bypasses this.
+        if not _verify_fail_closed():
+            raise SystemExit(
+                "[benchmark] containment not verified (F00a not PASS) — live run blocked. "
+                "Apply the fail-closed policy (fail_closed.install) first."
+            )
         chk = subprocess.run(["docker", "info"], capture_output=True, text=True, timeout=15)
         if chk.returncode != 0:
             raise SystemExit(
