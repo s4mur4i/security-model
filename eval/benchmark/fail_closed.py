@@ -44,6 +44,9 @@ EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
 EPOCH_INIT_PATH = os.path.join(FENCE_DIR, "initialized")
 ISSUED_PATH = os.path.join(FENCE_DIR, "last-issued")
 COMPLETED_PATH = os.path.join(FENCE_DIR, "last-completed")
+# The worker container image is pinned by digest so a floating `alpine:latest` cannot silently
+# change the nsenter/iptables tooling between runs (supply-chain hardening, B12).
+ALPINE_IMAGE = "alpine@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf"
 # The worker checks this token BEFORE mutating; if the epoch no longer matches, it exits without
 # touching the firewall. Reconciliation bumps the epoch, so a not-yet-materialized dispatch (a
 # pending `docker run` that creates its container AFTER the owner died) aborts instead of mutating.
@@ -539,7 +542,7 @@ def _vm(cmd: list[str], mutate: bool = False) -> subprocess.CompletedProcess:
         inner = ["sh", "-c", _GUARD.format(e=e), "sh"] + nsenter + list(cmd)
     else:
         inner = nsenter + list(cmd)
-    argv += ["alpine:latest"] + inner
+    argv += [ALPINE_IMAGE] + inner
     return _docker_run(argv, timeout=120, mutate=mutate, issued=e)
 
 
@@ -616,7 +619,7 @@ def detect_host_gateway() -> str:
         res = subprocess.run(
             ["docker", "run", "--rm", "--network", "bridge",
              "--add-host", "host.docker.internal:host-gateway",
-             "alpine:latest", "sh", "-c", "getent ahostsv4 host.docker.internal"],
+             ALPINE_IMAGE, "sh", "-c", "getent ahostsv4 host.docker.internal"],
             capture_output=True, text=True, timeout=60,
         )
         for ln in (res.stdout or "").splitlines():
@@ -745,7 +748,7 @@ def _vm_restore(table: str) -> subprocess.CompletedProcess:
         return subprocess.CompletedProcess([], 127, b"", b"cannot issue fence token (fail closed)")
     argv = ["-i", "--privileged", "--pid=host", "--network=host",
             "-v", f"{FENCE_DIR}:/fence:ro",
-            "alpine:latest",
+            ALPINE_IMAGE,
             "sh", "-c", _GUARD.format(e=e), "sh",
             "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"]
     return _docker_run(argv, input_bytes=table.encode("utf-8"), timeout=120, mutate=True, issued=e)
