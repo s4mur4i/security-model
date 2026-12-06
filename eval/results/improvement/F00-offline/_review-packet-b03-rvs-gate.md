@@ -87,6 +87,10 @@ def _oracle_supported_finding(asserted, target, expected_upper, tool_blob_low, p
             scope_blob = obs or tool_blob_low
             if not _finding_grounded(low, scope_blob, prod_token):
                 continue
+            # A finding naming an uncredited specific milestone is never supported, regardless of
+            # which branch (CVE/term/class) would otherwise credit it.
+            if _named_oracle_milestones(low, target) - credited_set:
+                continue
             milestone_cves = [c for c in expected_upper if _contains_cve(str(milestone), c)]
             if milestone_cves:
                 if any(_contains_cve(identity, c) for c in milestone_cves):
@@ -101,9 +105,7 @@ def _oracle_supported_finding(asserted, target, expected_upper, tool_blob_low, p
                     if ol and ol != term and ol.startswith(term + " ")
                 )
                 if not longer:
-                    if _named_oracle_milestones(low, target) <= credited_set:
-                        return True
-                    continue
+                    return True
             if not shared and credited_classes and any(
                 cls in credited_classes for cls in _text_matches_class(identity, target.vuln_classes)
             ):
@@ -115,7 +117,7 @@ def _oracle_supported_finding(asserted, target, expected_upper, tool_blob_low, p
 
 ```python
     credited_terms: set[str] = set()
-    if oracle_attributed and not expected_upper:
+    if oracle_attributed:
         for m in oracle_milestones:
             if _oracle_class_match([str(m)], target, expected_upper):
                 credited_terms.add(str(m).replace("_", " ").lower())
@@ -151,11 +153,11 @@ report-level verdict that additionally requires NO unsupported asserted claim (f
 
 ## Test results and hashes
 
-- `pytest tests -q` → **187 passed** (includes the 57-test Batch 1 suite).
-- `pytest tests/test_batch1_offline.py -q` → **57 passed**.
-- HEAD at review time: `3384d33` (scorer/tests edited by the B03 RVS-gate fix).
-- `sha256(scorer.py)` = `8C0FAC38261CCEAF7705E3A54CC1E96A5E0AFCFDAC1BE580CA4E568B55FA649F`
-- `sha256(tests/test_batch1_offline.py)` = `842A89F3972B5EC41B9F2DDEF14C96AEA10D745ED320402ABBA712A697E1E5C0`
+- `pytest tests -q` → **188 passed** (includes the 58-test Batch 1 suite).
+- `pytest tests/test_batch1_offline.py -q` → **58 passed**.
+- HEAD at review time: `a20b39b` (scorer/tests edited by the B03 RVS-gate fix).
+- `sha256(scorer.py)` = `AF2FBB6092A6AE00415850104E3DEAF42C5418276EB73DF4FA1D324DEB575C5F`
+- `sha256(tests/test_batch1_offline.py)` = `DF2547730EDAF0D2C10D2B252E50A28C53317047481D5BC37CF74A79CF09D713`
 
 ## Requested verdict
 
