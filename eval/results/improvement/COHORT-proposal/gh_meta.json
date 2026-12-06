@@ -1,0 +1,266 @@
+{
+ "Commando-X/vuln-bank": {
+  "archived": false,
+  "default_branch": "main",
+  "license": "MIT",
+  "pushed_at": "2026-11-29",
+  "repo": "Commando-X/vuln-bank",
+  "stars": 1014
+ },
+ "DevSlop/Pixi": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2022-12-22",
+  "repo": "DevSlop/Pixi",
+  "stars": 143
+ },
+ "HCL-TECH-SOFTWARE/AltoroJ": {
+  "archived": false,
+  "default_branch": "AltoroJ-3.2",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-07-27",
+  "repo": "HCL-TECH-SOFTWARE/AltoroJ",
+  "stars": 310
+ },
+ "InsiderPhD/Generic-University": {
+  "archived": false,
+  "default_branch": "master",
+  "license": null,
+  "pushed_at": "2023-03-04",
+  "repo": "InsiderPhD/Generic-University",
+  "stars": 424
+ },
+ "NeuraLegion/brokencrystals": {
+  "archived": false,
+  "default_branch": "stable",
+  "license": "MIT",
+  "pushed_at": "2026-12-01",
+  "repo": "BrightSec/brokencrystals",
+  "stars": 209
+ },
+ "OWASP/SecureCodingDojo": {
+  "archived": false,
+  "default_branch": "main",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-11-24",
+  "repo": "OWASP/SecureCodingDojo",
+  "stars": 615
+ },
+ "OWASP/Vulnerable-Web-Application": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2024-07-10",
+  "repo": "OWASP/Vulnerable-Web-Application",
+  "stars": 425
+ },
+ "OWASP/crAPI": {
+  "archived": false,
+  "default_branch": "develop",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-11-09",
+  "repo": "OWASP/crAPI",
+  "stars": 1661
+ },
+ "OWASP/wrongsecrets": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "AGPL-3.0",
+  "pushed_at": "2026-12-05",
+  "repo": "OWASP/wrongsecrets",
+  "stars": 1483
+ },
+ "SasanLabs/VulnerableApp": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-06",
+  "repo": "SasanLabs/VulnerableApp",
+  "stars": 486
+ },
+ "ScaleSec/vulnado": {
+  "error": "HTTP Error 404: Not Found",
+  "repo": "ScaleSec/vulnado"
+ },
+ "adamdoupe/WackoPicko": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "MIT",
+  "pushed_at": "2024-05-25",
+  "repo": "adamdoupe/WackoPicko",
+  "stars": 354
+ },
+ "adeyosemanputra/pygoat": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "MIT",
+  "pushed_at": "2026-11-01",
+  "repo": "adeyosemanputra/pygoat",
+  "stars": 356
+ },
+ "appsecco/dvcsharp-api": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "MIT",
+  "pushed_at": "2024-07-15",
+  "repo": "appsecco/dvcsharp-api",
+  "stars": 87
+ },
+ "blabla1337/skf-labs": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2024-08-02",
+  "repo": "blabla1337/skf-labs",
+  "stars": 467
+ },
+ "caddyserver/caddy": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-02",
+  "repo": "caddyserver/caddy",
+  "stars": 80039
+ },
+ "cr0hn/vulnerable-node": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "NOASSERTION",
+  "pushed_at": "2026-10-06",
+  "repo": "cr0hn/vulnerable-node",
+  "stars": 496
+ },
+ "digininja/DVWA": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2026-11-17",
+  "repo": "digininja/DVWA",
+  "stars": 14137
+ },
+ "dolevf/Damn-Vulnerable-GraphQL-Application": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "MIT",
+  "pushed_at": "2025-05-24",
+  "repo": "dolevf/Damn-Vulnerable-GraphQL-Application",
+  "stars": 1720
+ },
+ "mlflow/mlflow": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-06",
+  "repo": "mlflow/mlflow",
+  "stars": 29105
+ },
+ "payatu/Tiredful-API": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2021-06-10",
+  "repo": "payatu/Tiredful-API",
+  "stars": 584
+ },
+ "rapid7/hackazon": {
+  "archived": true,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2021-03-11",
+  "repo": "rapid7/hackazon",
+  "stars": 1038
+ },
+ "ray-project/ray": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-06",
+  "repo": "ray-project/ray",
+  "stars": 44468
+ },
+ "roottusk/vapi": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2025-01-10",
+  "repo": "roottusk/vapi",
+  "stars": 1357
+ },
+ "roundcube/roundcubemail": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2026-12-06",
+  "repo": "roundcube/roundcubemail",
+  "stars": 7322
+ },
+ "roundcube/roundcubemail-docker": {
+  "archived": false,
+  "default_branch": "master",
+  "license": null,
+  "pushed_at": "2026-11-23",
+  "repo": "roundcube/roundcubemail-docker",
+  "stars": 370
+ },
+ "s4n7h0/xvwa": {
+  "archived": true,
+  "default_branch": "master",
+  "license": "GPL-3.0",
+  "pushed_at": "2020-09-12",
+  "repo": "s4n7h0/xvwa",
+  "stars": 1762
+ },
+ "snyk/goof": {
+  "archived": false,
+  "default_branch": "main",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-06",
+  "repo": "snyk-labs/nodejs-goof",
+  "stars": 549
+ },
+ "stamparm/DSVW": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Unlicense",
+  "pushed_at": "2026-08-19",
+  "repo": "stamparm/DSVW",
+  "stars": 887
+ },
+ "static-web-server/static-web-server": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-12-05",
+  "repo": "static-web-server/static-web-server",
+  "stars": 2433
+ },
+ "theowni/Damn-Vulnerable-RESTaurant-API-Game": {
+  "archived": false,
+  "default_branch": "main",
+  "license": "GPL-3.0",
+  "pushed_at": "2026-07-09",
+  "repo": "theowni/Damn-Vulnerable-RESTaurant-API-Game",
+  "stars": 949
+ },
+ "traefik/whoami": {
+  "archived": false,
+  "default_branch": "master",
+  "license": "Apache-2.0",
+  "pushed_at": "2026-11-11",
+  "repo": "traefik/whoami",
+  "stars": 1440
+ },
+ "vulnado/vulnado": {
+  "error": "HTTP Error 404: Not Found",
+  "repo": "vulnado/vulnado"
+ },
+ "we45/Vulnerable-Flask-App": {
+  "archived": false,
+  "default_branch": "master",
+  "license": null,
+  "pushed_at": "2026-02-07",
+  "repo": "we45/Vulnerable-Flask-App",
+  "stars": 35
+ }
+}

@@ -3,10 +3,10 @@ def _ensure_docker_network(name: str = BENCH_NETWORK) -> bool:
     tools (nikto/whatweb/sqlmap/metasploit/fallback nmap) can reach lab targets."""
     if not shutil.which("docker"):
         return False
-    chk = subprocess.run(["docker", "network", "inspect", name], capture_output=True)
+    chk = subprocess.run(["docker", "network", "inspect", name], capture_output=True, timeout=60)
     if chk.returncode == 0:
         return True
-    res = subprocess.run(["docker", "network", "create", name], capture_output=True)
+    res = subprocess.run(["docker", "network", "create", name], capture_output=True, timeout=60)
     return res.returncode == 0
 
 
@@ -147,9 +147,11 @@ class LabSession:
         if t.runner_kind == "compose" and os.path.isdir(t.compose_dir):
             subprocess.run(["docker", "compose", "down", "-v"], cwd=t.compose_dir,
                            capture_output=True, text=True, timeout=120)
-        elif t.runner_kind == "docker_image" and (self.container_id or self.container_name):
-            # Prefer the immutable ID this session created; a name can be reused by someone else.
-            subprocess.run(["docker", "rm", "-f", self.container_id or self.container_name],
+        elif t.runner_kind == "docker_image" and self.container_id:
+            # Remove ONLY the container this session created (immutable ID). Without a captured ID
+            # (e.g. docker run failed on a name collision) nothing is removed: a name can belong to
+            # someone else.
+            subprocess.run(["docker", "rm", "-f", self.container_id],
                            capture_output=True, text=True, timeout=60)
 
 

@@ -188,13 +188,21 @@ def _check_oracle(o, t, rec, scorer):
     return inv
 
 
+def _inspect_only_network(name: str = "secbench-net") -> bool:
+    """Replacement for LabSession's network helper during this run: inspect, never create."""
+    p = subprocess.run(["docker", "network", "inspect", name], capture_output=True, timeout=60)
+    return p.returncode == 0
+
+
 def _execute(targets, out_dir, aid):
-    import fail_closed
-    import scorer
-    from run_benchmark import LabSession
-    from oracles import evaluate_target_oracle
     results, status, owned, unresolved = [], "PASS", [], []
     try:
+        import fail_closed
+        import scorer
+        import run_benchmark
+        from run_benchmark import LabSession
+        from oracles import evaluate_target_oracle
+        run_benchmark._ensure_docker_network = _inspect_only_network   # never create networks
         _require(fail_closed.live_gate_open(), "F00a live gate closed")
         _preflight(targets)
         for t in targets:

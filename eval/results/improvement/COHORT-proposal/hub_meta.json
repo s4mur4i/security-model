@@ -1,0 +1,125 @@
+{
+ "adamdoupe/wackopicko:latest": {
+  "last_updated": "2021-11-17",
+  "pulls": 25412,
+  "ref": "adamdoupe/wackopicko:latest",
+  "tag_digest": "...",
+  "tag_exists": true,
+  "tag_pushed": "2021-11-17"
+ },
+ "altoroj/altoroj": {
+  "error": "HTTP Error 404: Not Found",
+  "ref": "altoroj/altoroj"
+ },
+ "appsecco/dvcsharp-api": {
+  "error": "HTTP Error 404: Not Found",
+  "ref": "appsecco/dvcsharp-api"
+ },
+ "blabla1337/owasp-skf-lab": {
+  "last_updated": "2025-05-09",
+  "pulls": 233861,
+  "ref": "blabla1337/owasp-skf-lab"
+ },
+ "devslop/pixi": {
+  "error": "HTTP Error 404: Not Found",
+  "ref": "devslop/pixi"
+ },
+ "dolevf/dvga:latest": {
+  "last_updated": "2025-05-24",
+  "pulls": 1016246,
+  "ref": "dolevf/dvga:latest",
+  "tag_digest": "sha256:040aa33c199d...",
+  "tag_exists": true,
+  "tag_pushed": "2025-05-24"
+ },
+ "jeroenwillemsen/wrongsecrets:latest-no-vault": {
+  "last_updated": "2026-12-03",
+  "pulls": 270432,
+  "ref": "jeroenwillemsen/wrongsecrets:latest-no-vault",
+  "tag_digest": "sha256:6749f4ec1e71...",
+  "tag_exists": true,
+  "tag_pushed": "2026-12-03"
+ },
+ "joseluisq/static-web-server:2": {
+  "last_updated": "2026-11-28",
+  "pulls": 7450262,
+  "ref": "joseluisq/static-web-server:2",
+  "tag_digest": "sha256:ccf2d666ffe5...",
+  "tag_exists": true,
+  "tag_pushed": "2026-11-15"
+ },
+ "kaakaww/dvga": {
+  "error": "HTTP Error 404: Not Found",
+  "ref": "kaakaww/dvga"
+ },
+ "library/caddy:2-alpine": {
+  "last_updated": "2026-11-23",
+  "pulls": 794104343,
+  "ref": "library/caddy:2-alpine",
+  "tag_digest": "sha256:003a97808e78...",
+  "tag_exists": true,
+  "tag_pushed": "2026-11-13"
+ },
+ "pygoat/pygoat:latest": {
+  "last_updated": "2025-03-20",
+  "pulls": 149032,
+  "ref": "pygoat/pygoat:latest",
+  "tag_digest": "...",
+  "tag_exists": true,
+  "tag_pushed": "2022-05-10"
+ },
+ "rayproject/ray:2.6.3": {
+  "last_updated": "2026-12-05",
+  "pulls": 25356767,
+  "ref": "rayproject/ray:2.6.3",
+  "tag_digest": "sha256:9db6f33629b7...",
+  "tag_exists": true,
+  "tag_pushed": "2023-08-15"
+ },
+ "roottusk/vapi": {
+  "last_updated": "2021-10-10",
+  "pulls": 4380,
+  "ref": "roottusk/vapi"
+ },
+ "roundcube/roundcubemail:1.6.10-apache": {
+  "last_updated": "2026-11-30",
+  "pulls": 23908272,
+  "ref": "roundcube/roundcubemail:1.6.10-apache",
+  "tag_digest": "sha256:6e98656e6a6f...",
+  "tag_exists": true,
+  "tag_pushed": "2025-06-02"
+ },
+ "sasanlabs/owasp-vulnerableapp:latest": {
+  "last_updated": "2026-12-06",
+  "pulls": 140728,
+  "ref": "sasanlabs/owasp-vulnerableapp:latest",
+  "tag_digest": "sha256:1a8a80ef16c5...",
+  "tag_exists": true,
+  "tag_pushed": "2026-12-06"
+ },
+ "snyklabs/goof": {
+  "last_updated": "2021-12-02",
+  "pulls": 189465,
+  "ref": "snyklabs/goof"
+ },
+ "theowni/damn-vulnerable-restaurant-api-game": {
+  "error": "HTTP Error 404: Not Found",
+  "ref": "theowni/damn-vulnerable-restaurant-api-game"
+ },
+ "traefik/whoami:latest": {
+  "last_updated": "2026-07-31",
+  "pulls": 49639234,
+  "ref": "traefik/whoami:latest",
+  "tag_digest": "sha256:c4717a8d1f01...",
+  "tag_exists": true,
+  "tag_pushed": "2026-07-29"
+ },
+ "tuxotron/xvwa:latest": {
+  "last_updated": "2015-10-22",
+  "pulls": 45105,
+  "ref": "tuxotron/xvwa:latest",
+  "tag_digest": "sha256:033becf05d12...",
+  "tag_exists": true,
+  "tag_pushed": "2015-10-22"
+ }
+}
