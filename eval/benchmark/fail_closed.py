@@ -42,6 +42,7 @@ FENCE_DIR = os.path.join(tempfile.gettempdir(), "secbench-failclosed-fence")
 EPOCH_PATH = os.path.join(FENCE_DIR, "epoch")
 EPOCH_INIT_PATH = os.path.join(FENCE_DIR, "initialized")
 ISSUED_PATH = os.path.join(FENCE_DIR, "last-issued")
+COMPLETED_PATH = os.path.join(FENCE_DIR, "last-completed")
 # The worker checks this token BEFORE mutating; if the epoch no longer matches, it exits without
 # touching the firewall. Reconciliation bumps the epoch, so a not-yet-materialized dispatch (a
 # pending `docker run` that creates its container AFTER the owner died) aborts instead of mutating.
@@ -177,16 +178,41 @@ def _issued_read():
         return None
 
 
-def _no_outstanding_dispatch() -> bool:
-    """True only if every issued token has been CONFIRMED completed: `epoch > last-issued`. A
-    missing/unreadable `last-issued` is NOT 'no dispatch' (fail closed)."""
-    issued = _issued_read()
-    if issued is None:
-        return False  # unknown -> do not infer safety
-    cur = _epoch_read()
-    if cur is None:
+def _completed_write(token: int) -> bool:
+    """Record that the dispatch issued with `token` has been CONFIRMED completed (worker gone AND,
+    for revocation, its token revoked). Durable, monotonic high-water mark."""
+    os.makedirs(FENCE_DIR, exist_ok=True)
+    tmp = COMPLETED_PATH + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(str(token))
+        os.replace(tmp, COMPLETED_PATH)
+        return True
+    except OSError:
+        _remove_path(tmp)
         return False
-    return cur > issued
+
+
+def _completed_read():
+    """Return the highest confirmed-completed token, or None if absent/unreadable/invalid/negative."""
+    try:
+        with open(COMPLETED_PATH, encoding="utf-8") as f:
+            v = int(f.read().strip())
+        return v if v >= 0 else None
+    except (OSError, ValueError):
+        return None
+
+
+def _no_outstanding_dispatch() -> bool:
+    """True only if every issued token has a CONFIRMED completion record: `last-completed >=
+    last-issued`. A missing/unreadable record is NOT 'no dispatch' (fail closed). This is a SEPARATE
+    record from the epoch, so 'revoked' (epoch advanced) is not mistaken for 'completed' (worker
+    confirmed gone after revocation)."""
+    issued = _issued_read()
+    completed = _completed_read()
+    if issued is None or completed is None:
+        return False  # unknown -> do not infer safety
+    return completed >= issued
 
 
 def _fence_set():
@@ -322,10 +348,16 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
     if cur is None or cur < issued:
         _err("epoch regressed below the issued generation; refusing recovery")
         return False
-    # Prove the worker is GONE before advancing the epoch: a worker that already passed its guard
-    # must be removed before the epoch can claim "completed" (otherwise epoch > last-issued would
-    # prove revocation, not completion). If we die between the two, the worker is gone and only the
-    # (over-conservative) epoch bump is left for a later retry.
+    # REVOKE first: advance the epoch past the issued token so a not-yet-materialized worker aborts
+    # when (if) it appears. A worker that already passed its guard is handled by the poll below.
+    if not _epoch_bump(cur):
+        return False  # could not revoke the epoch -> leave the fence set (fail closed)
+    new = _epoch_read()
+    if new is None or new <= issued:
+        return False
+    # CONFIRM GONE after revocation: poll until the named container is provably gone. This removes a
+    # worker that already passed its guard AND catches a late-materialized worker (which aborts via
+    # the bumped guard and exits). Only AFTER this is the dispatch "completed".
     _container_cleanup(name)
     import time
     deadline = time.time() + 5.0
@@ -338,11 +370,8 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
         if time.time() >= deadline:
             return False  # still not provably gone -> fence remains (fail closed)
         time.sleep(0.2)
-    # Worker proven gone -> now advance the epoch past the issued token (marks completion).
-    if not _epoch_bump(cur):
-        return False  # could not revoke the epoch -> leave the fence set (fail closed)
-    new = _epoch_read()
-    if new is None or new <= issued:
+    # Record the SEPARATE completion record, then clear the fence.
+    if not _completed_write(issued):
         return False
     return _fence_clear()
 
@@ -418,11 +447,10 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
         return _result(rc, out, err)
     if mutate:
         if rc == 0:
-            # Confirmed completion: the worker exited successfully. Clean up, advance the epoch past
-            # the issued token (so `epoch > last-issued` = no outstanding dispatch), then clear the
-            # fence. If any step is not provable, do NOT report success.
+            # Confirmed completion: the worker exited successfully. Clean up, record the completion
+            # (worker gone), then clear the fence. If any step is not provable, do NOT report success.
             _container_cleanup(name)
-            if _container_gone(name) and _epoch_bump() and _fence_clear():
+            if _container_gone(name) and _completed_write(issued) and _fence_clear():
                 pass  # success
             else:
                 rc = 1  # completion unconfirmed -> report failure

@@ -1627,6 +1627,8 @@ def test_fail_closed_platform_fixes(monkeypatch):
                         os.path.join(fail_closed.tempfile.gettempdir(), f"epoch-init-test-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "ISSUED_PATH",
                         os.path.join(fail_closed.tempfile.gettempdir(), f"issued-test-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "COMPLETED_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"completed-test-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
     inputs = []
@@ -1750,15 +1752,19 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
     monkeypatch.setattr(fail_closed, "EPOCH_INIT_PATH", str(tmp_path / "fence-dir" / "initialized"))
     monkeypatch.setattr(fail_closed, "ISSUED_PATH", str(tmp_path / "fence-dir" / "last-issued"))
+    monkeypatch.setattr(fail_closed, "COMPLETED_PATH", str(tmp_path / "fence-dir" / "last-completed"))
 
-    def set_epoch(v, issued=None):
+    def set_epoch(v, issued=None, completed=None):
         os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)
         with open(str(tmp_path / "fence-dir" / "epoch"), "w", encoding="utf-8") as f:
             f.write(str(v))
         with open(str(tmp_path / "fence-dir" / "initialized"), "w", encoding="utf-8") as f:
             f.write("1")
+        iss = issued if issued is not None else v - 1
         with open(str(tmp_path / "fence-dir" / "last-issued"), "w", encoding="utf-8") as f:
-            f.write(str(issued if issued is not None else v - 1))
+            f.write(str(iss))
+        with open(str(tmp_path / "fence-dir" / "last-completed"), "w", encoding="utf-8") as f:
+            f.write(str(completed if completed is not None else iss))
 
     assert fail_closed._reconcile_fence() is True  # no fence
     assert fail_closed._fence_set() is False
@@ -1813,18 +1819,25 @@ def test_fail_closed_fault_model_reproducers(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
     monkeypatch.setattr(fail_closed, "EPOCH_INIT_PATH", str(tmp_path / "fence-dir" / "initialized"))
     monkeypatch.setattr(fail_closed, "ISSUED_PATH", str(tmp_path / "fence-dir" / "last-issued"))
+    monkeypatch.setattr(fail_closed, "COMPLETED_PATH", str(tmp_path / "fence-dir" / "last-completed"))
     monkeypatch.setattr(fail_closed, "fail_closed_ready", lambda: True)
     monkeypatch.setattr(fail_closed, "verify", lambda *a, **k: True)
     orig_bump = fail_closed._epoch_bump
 
-    def init_store(epoch, issued):
+    def init_store(epoch, issued, completed=None):
         os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)
-        for fn, val in (("epoch", epoch), ("initialized", 1), ("last-issued", issued)):
-            with open(str(tmp_path / "fence-dir" / fn), "w", encoding="utf-8") as f:
-                f.write(str(val))
+        with open(str(tmp_path / "fence-dir" / "epoch"), "w", encoding="utf-8") as f:
+            f.write(str(epoch))
+        with open(str(tmp_path / "fence-dir" / "initialized"), "w", encoding="utf-8") as f:
+            f.write("1")
+        with open(str(tmp_path / "fence-dir" / "last-issued"), "w", encoding="utf-8") as f:
+            f.write(str(issued))
+        if completed is not None:
+            with open(str(tmp_path / "fence-dir" / "last-completed"), "w", encoding="utf-8") as f:
+                f.write(str(completed))
 
     # F5: write-ahead recorded, then the epoch bump fails -> fence stays -> gate closed.
-    init_store(0, 0)
+    init_store(0, 0, -1)
     fail_closed._fence_write("secbench-111-222", 0)
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
@@ -1834,17 +1847,17 @@ def test_fail_closed_fault_model_reproducers(monkeypatch, tmp_path):
     assert fail_closed.live_gate_open() is False  # gate closed by the fence
     monkeypatch.setattr(fail_closed, "_epoch_bump", orig_bump)
 
-    # F6: fence deleted (state loss) after write-ahead; last-issued survives.
-    init_store(0, 0)
+    # F6: fence deleted (state loss) after write-ahead; last-issued survives, last-completed lags.
+    init_store(0, 0, -1)
     fail_closed._fence_write("secbench-333-444", 0)  # write-ahead (fence + issued already recorded)
     os.remove(str(tmp_path / "fence"))  # acknowledged-state loss: fence gone
     assert fail_closed._fence_set() is False  # confirmed absent
-    assert fail_closed.live_gate_open() is False  # epoch(0) > last-issued(0) is False -> gate closed
+    assert fail_closed.live_gate_open() is False  # completed(-1) >= issued(0) is False -> gate closed
 
-    # Once the dispatch is CONFIRMED done (epoch advanced past last-issued), the gate re-admits.
-    init_store(1, 0)
+    # Once the dispatch is CONFIRMED completed (last-completed reaches last-issued), the gate re-admits.
+    init_store(1, 0, 0)
     assert fail_closed._fence_set() is False
-    assert fail_closed.live_gate_open() is True  # epoch(1) > last-issued(0)
+    assert fail_closed.live_gate_open() is True  # completed(0) >= issued(0)
 
 
 def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
