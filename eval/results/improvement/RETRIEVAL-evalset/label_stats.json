@@ -1,0 +1,195 @@
+{
+ "n_rows": 134,
+ "by_stratum_split": {
+  "exact_version": {
+   "dev": 24,
+   "test": 6
+  },
+  "product_only": {
+   "dev": 9,
+   "test": 6
+  },
+  "cve_id": {
+   "dev": 12,
+   "test": 3
+  },
+  "boundary_not_affected": {
+   "dev": 11,
+   "test": 4
+  },
+  "version_collision": {
+   "dev": 6,
+   "test": 4
+  },
+  "compound_subproduct": {
+   "dev": 8,
+   "test": 4
+  },
+  "methodology": {
+   "dev": 20,
+   "test": 7
+  },
+  "benign_noanswer": {
+   "test": 4,
+   "dev": 6
+  }
+ },
+ "by_split": {
+  "dev": 96,
+  "test": 38
+ },
+ "families": {
+  "dev": [
+   "activemq",
+   "airflow",
+   "benign-1",
+   "benign-2",
+   "benign-3",
+   "benign-4",
+   "benign-5",
+   "benign-8",
+   "busybox",
+   "confluence",
+   "cups",
+   "curl",
+   "django",
+   "druid",
+   "elastic",
+   "exim",
+   "ffmpeg",
+   "gitlab",
+   "grafana",
+   "haproxy",
+   "httpd",
+   "jenkins",
+   "joomla",
+   "jquery",
+   "k-clickjacking",
+   "k-cors",
+   "k-deser",
+   "k-file",
+   "k-graphql",
+   "k-ldap",
+   "k-redirect",
+   "k-session",
+   "k-smuggling",
+   "k-sql",
+   "k-ssrf",
+   "k-ssti",
+   "k-upload",
+   "k-xss",
+   "keycloak",
+   "lighttpd",
+   "log4j",
+   "m-privesc",
+   "mediawiki",
+   "mongodb",
+   "mysql",
+   "nodejs",
+   "openldap",
+   "openssl",
+   "openvpn",
+   "phpmyadmin",
+   "postgresql",
+   "proftpd",
+   "redis",
+   "roundcube",
+   "samba",
+   "solr",
+   "spring",
+   "squid",
+   "struts",
+   "sudo",
+   "tomcat",
+   "vim",
+   "wireshark",
+   "zabbix"
+  ],
+  "test": [
+   "benign-0",
+   "benign-6",
+   "benign-7",
+   "benign-9",
+   "bind",
+   "couchdb",
+   "dnsmasq",
+   "dovecot",
+   "drupal",
+   "gitea",
+   "glibc",
+   "imagemagick",
+   "k-authz",
+   "k-cmdi",
+   "k-xxe",
+   "m-cred",
+   "m-exec",
+   "m-initial",
+   "moodle",
+   "nextcloud",
+   "nginx",
+   "openssh",
+   "php",
+   "traefik",
+   "webmin",
+   "wordpress"
+  ]
+ },
+ "stats": {
+  "dropped_not_in_processed_store": 1,
+  "collision_force_mediawiki": "affected=175 coll=0",
+  "knowledge_missing_canonical": 1,
+  "split_units": 87,
+  "largest_split_unit_rows": 9,
+  "merged_units": {
+   "nginx": [
+    "nginx",
+    "traefik"
+   ],
+   "mysql": [
+    "mysql",
+    "openssl"
+   ],
+   "keycloak": [
+    "keycloak",
+    "proftpd"
+   ]
+  },
+  "examined_units_pinned_dev": 62,
+  "negative_role_ids_withheld_cross_split": 551,
+  "ids_shared_across_splits_only_in_negative_roles": 862,
+  "spot_checks_passed": 6,
+  "nvd_dash_version_entries": 122,
+  "match_status_fixtures": 10,
+  "nvd_exact_wildcard_patterns": 0,
+  "nvd_exact_with_bounds": 0,
+  "other_product_evidence_ids": 326541
+ },
+ "noanswer_check": {
+  "tokens": [
+   "zzyzxwarex",
+   "flurbnicator",
+   "acmeportalqx",
+   "quuxblaster"
+  ],
+  "files_scanned": 405538,
+  "knowledge_corpus_bytes": 41430388,
+  "unreadable_files": 0,
+  "cve_records_containing": {
+   "zzyzxwarex": 0,
+   "flurbnicator": 0,
+   "acmeportalqx": 0,
+   "quuxblaster": 0
+  },
+  "knowledge_docs_containing": {
+   "zzyzxwarex": 0,
+   "flurbnicator": 0,
+   "acmeportalqx": 0,
+   "quuxblaster": 0
+  }
+ },
+ "nvd_pages": 216,
+ "labeled_queries_sha256": "05ead81f35d65d5a1affd444f31978a611782ba0d720bbac7a220006656e5c87",
+ "other_product_evidence_sha256": "a02f2b9fd2e0f149ee2ee0546da484c8e838543f02f819501a1bb7263ddfc1f5",
+ "boundary_rows_relaxed_to_1_witness": [],
+ "rows_with_conditional_affected": 10
+}

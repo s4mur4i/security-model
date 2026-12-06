@@ -46,3 +46,5 @@ tmp*/
 
 # Re-split data copies produced by offline proposals (same policy as data/processed/)
 eval/results/improvement/TEACHER-rights/out/**/*.jsonl
+eval/results/improvement/RETRIEVAL-evalset/_cache/
+**/__pycache__/

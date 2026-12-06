@@ -1,0 +1,15 @@
+{
+ "split": "dev",
+ "n": 96,
+ "seconds": 94.9,
+ "config": {
+  "k": 10,
+  "knowledge_fetch_k": 30,
+  "rerank": true,
+  "prioritize_intel": false,
+  "use_cross_encoder": false,
+  "embed_model": "BAAI/bge-base-en-v1.5",
+  "chroma_dir": "E:\\model\\data/processed/rag/chroma",
+  "fts_db": "E:\\model\\data\\processed\\rag\\fts.sqlite"
+ }
+}
