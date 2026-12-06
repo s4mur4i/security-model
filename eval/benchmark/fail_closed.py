@@ -88,16 +88,17 @@ class _Lock:
 def detect_host_gateway() -> str:
     """IPv4 host-gateway via the same --add-host mapping the scoped tools use.
 
-    `--add-host …:host-gateway` can resolve to both an IPv6 link-local and the IPv4
-    host-gateway (e.g. `fdc4:…::254` and `192.168.65.254`); getent may list the IPv6 first.
-    Iterate every address and return the FIRST IPv4, rather than assuming position 0."""
+    `--add-host …:host-gateway` can resolve to an IPv6 link-local (e.g. `fdc4:…::254`) as well
+    as the IPv4 host-gateway (`192.168.65.254`); on this Docker Desktop `getent hosts` returns
+    ONLY the IPv6 address. Query `getent ahostsv4` (IPv4-only) so the first address is the IPv4
+    gateway; the loop below still skips any non-IPv4 token defensively."""
     if not _docker_available():
         return ""
     try:
         res = subprocess.run(
             ["docker", "run", "--rm", "--network", "bridge",
              "--add-host", "host.docker.internal:host-gateway",
-             "alpine:latest", "sh", "-c", "getent hosts host.docker.internal"],
+             "alpine:latest", "sh", "-c", "getent ahostsv4 host.docker.internal"],
             capture_output=True, text=True, timeout=60,
         )
         for ln in (res.stdout or "").splitlines():
@@ -107,7 +108,7 @@ def detect_host_gateway() -> str:
             try:
                 return str(ipaddress.IPv4Address(fields[0]))
             except ValueError:
-                continue  # IPv6 (or junk) -> skip to the next address
+                continue  # non-IPv4 token -> skip to the next address
         return ""
     except Exception:
         return ""

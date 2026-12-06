@@ -1587,17 +1587,21 @@ def test_fail_closed_platform_fixes(monkeypatch):
     import fail_closed
     import subprocess as _sp
 
-    # (1) detect_host_gateway must return the FIRST IPv4 even when getent lists IPv6 first.
+    # (1) detect_host_gateway must query getent ahostsv4 (IPv4-only) and return the IPv4,
+    # because `getent hosts` returns only the IPv6 link-local on this Docker Desktop.
+    captured = {}
     def fake_run(cmd, *a, **k):
+        captured["cmd"] = cmd
         return _sp.CompletedProcess(
             cmd, 0,
-            "fdc4:f303:9324::254  host.docker.internal  host.docker.internal\n"
-            "192.168.65.254       host.docker.internal  host.docker.internal\n",
+            "192.168.65.254  STREAM host.docker.internal\n"
+            "192.168.65.254  DGRAM  host.docker.internal\n",
             "",
         )
     monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_run)
     assert fail_closed.detect_host_gateway() == "192.168.65.254"
+    assert any("getent ahostsv4 host.docker.internal" in c for c in captured["cmd"])
 
     # (2) ctstate token order normalization (nf_tables emits RELATED,ESTABLISHED).
     assert fail_closed._canonical_rule(
