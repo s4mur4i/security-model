@@ -43,3 +43,6 @@ pip-*/
 pytest-of-*/
 torchinductor_*/
 tmp*/
+
+# Re-split data copies produced by offline proposals (same policy as data/processed/)
+eval/results/improvement/TEACHER-rights/out/**/*.jsonl
