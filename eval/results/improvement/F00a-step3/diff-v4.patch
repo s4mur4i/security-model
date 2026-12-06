@@ -1,0 +1,127 @@
+﻿diff --git a/eval/benchmark/fail_closed.py b/eval/benchmark/fail_closed.py
+index 7b1ecd0..1712750 100644
+--- a/eval/benchmark/fail_closed.py
++++ b/eval/benchmark/fail_closed.py
+@@ -161,21 +161,54 @@ def verify(host_gateway: str = "", proxy: str = "") -> bool:
+     return _verify_resolved(gw, pip, ppt)
+ 
+ 
+-def _install_locked(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
+-    """Flush-then-rebuild the managed chain (with `set -e`) and ensure the hooks exist. Safe
+-    under the quiescent-start invariant (no tool runs during install)."""
+-    rule_cmds = [f"iptables {r}" for r in build_rules(gateway, proxy_ip, proxy_port)]
+-    lines = [
+-        "set -e",
+-        f"iptables -N {CHAIN} 2>/dev/null || true",
+-        f"iptables -F {CHAIN}",
+-    ] + rule_cmds + [
+-        f"iptables -C DOCKER-USER -j {CHAIN} 2>/dev/null || iptables -I DOCKER-USER 1 -j {CHAIN}",
+-        f"iptables -C INPUT -s {EXT_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {EXT_SUBNET} -j DROP",
+-        f"iptables -C INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {SCOPED_SUBNET} -j DROP",
+-    ]
+-    res = _vm(["sh", "-c", "\n".join(lines)])
+-    return res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
++def _vm_restore(table: str) -> subprocess.CompletedProcess:
++    """Atomically load a full filter table via `iptables-restore` (stdin)."""
++    return subprocess.run(
++        ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
++         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
++        input=table, capture_output=True, text=True, timeout=120,
++    )
++
++
++def _rewrite_table(table: str, rules: list[str]) -> str:
++    """Remove any existing managed chain/hooks, then insert the new policy so the managed jump
++    is the FIRST `-A DOCKER-USER` rule and the two subnet DROPs are the FIRST `-A INPUT` rules."""
++    drops = {f"-A INPUT -s {SCOPED_SUBNET} -j DROP", f"-A INPUT -s {EXT_SUBNET} -j DROP"}
++    kept = []
++    for ln in table.splitlines():
++        s = ln.strip()
++        if s.startswith(f":{CHAIN} ") or s.startswith(f"-A {CHAIN} "):
++            continue  # drop old managed chain decl + rules
++        if s == f"-A DOCKER-USER -j {CHAIN}" or s in drops:
++            continue  # drop old hooks
++        kept.append(ln)
++    out: list[str] = []
++    inserted_chain = False
++    for ln in kept:
++        s = ln.strip()
++        if s == "COMMIT" and not inserted_chain:
++            out.append(f":{CHAIN} - [0:0]")
++            out.extend(rules)
++            inserted_chain = True
++        out.append(ln)
++        if s.startswith(":DOCKER-USER "):
++            out.append(f"-A DOCKER-USER -j {CHAIN}")
++        elif s.startswith(":INPUT "):
++            out.append(f"-A INPUT -s {SCOPED_SUBNET} -j DROP")
++            out.append(f"-A INPUT -s {EXT_SUBNET} -j DROP")
++    return "\n".join(out) + "\n"
++
++
++def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
++    """Atomic install via `iptables-restore`: capture the filter table, rewrite it, and load it
++    atomically. On any failure the previous policy (or a closed gate) remains."""
++    rules = build_rules(gateway, proxy_ip, proxy_port)
++    save_res = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
++    if save_res.returncode != 0 or not (save_res.stdout or "").strip():
++        return False
++    new_table = _rewrite_table(save_res.stdout or "", rules)
++    restore_res = _vm_restore(new_table)
++    return restore_res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
+ 
+ 
+ def fail_closed_ready() -> bool:
+@@ -231,7 +264,7 @@ def install(host_gateway: str = "", proxy: str = "") -> bool:
+         return False
+     try:
+         with _Lock():
+-            return _install_locked(gw, pip, ppt)
++            return _install_atomic(gw, pip, ppt)
+     except RuntimeError:
+         return False
+ 
+diff --git a/tests/test_improvements.py b/tests/test_improvements.py
+index db8f1fc..eeec263 100644
+--- a/tests/test_improvements.py
++++ b/tests/test_improvements.py
+@@ -1546,6 +1546,39 @@ def test_fail_closed_policy_manager(monkeypatch):
+         pass
+ 
+ 
++def test_fail_closed_rewrite_table_atomic():
++    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
++    import fail_closed
++
++    rules = fail_closed.build_rules("192.168.65.254", "172.29.0.2", 3128)
++    table = (
++        "*filter\n"
++        ":INPUT ACCEPT [0:0]\n"
++        ":FORWARD ACCEPT [0:0]\n"
++        ":DOCKER-USER - [0:0]\n"
++        ":SECBENCH_FILTER - [0:0]\n"
++        "-A INPUT -s 10.0.0.0/8 -j ACCEPT\n"
++        "-A FORWARD -j DOCKER-USER\n"
++        "-A DOCKER-USER -j SECBENCH_FILTER\n"
++        "-A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP\n"
++        "-A INPUT -s 172.28.0.0/24 -j DROP\n"
++        "-A INPUT -s 172.29.0.0/24 -j DROP\n"
++        "COMMIT\n"
++    )
++    out = fail_closed._rewrite_table(table, rules)
++    lines = out.splitlines()
++    # stale managed chain + hook + drops removed; new policy inserted
++    assert out.count("-A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP") == 1  # only the new rule
++    assert "-A DOCKER-USER -j SECBENCH_FILTER" in lines
++    # the new subnet DROPs are the FIRST INPUT rules (before the unrelated ACCEPT)
++    assert lines.index("-A INPUT -s 172.28.0.0/24 -j DROP") < lines.index("-A INPUT -s 10.0.0.0/8 -j ACCEPT")
++    assert lines.index("-A INPUT -s 172.29.0.0/24 -j DROP") < lines.index("-A INPUT -s 10.0.0.0/8 -j ACCEPT")
++    # the managed jump is the FIRST DOCKER-USER rule
++    assert lines.index("-A DOCKER-USER -j SECBENCH_FILTER") < lines.index("-A FORWARD -j DOCKER-USER")
++    for r in rules:
++        assert r in out
++
++
+ def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
+     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+     import catalog

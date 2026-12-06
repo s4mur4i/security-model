@@ -3,13 +3,13 @@
 Task ID: `F00a-step3`. Revision: v2. Owner: lead/integrator. Date: 2026-12-06.
 Git baseline: `ba8ac58`. Parent: `F00a/acceptance-tests.md`.
 
-> **v3 amendments (after GPT-6.2 Astra review v2 = FAIL).** Fixed: `_install_locked` now calls
-> `_verify_resolved` (no TypeError); `verify` requires a nonempty `FORWARD` whose first rule is
-> the exact unconditional `-A FORWARD -j DOCKER-USER`; A1 reconciled (INPUT DROPs, not a jump);
-> FORWARD-negative test added. **Remaining (deferred to next iteration):** atomic replacement
-> (generation-based cutover or `iptables-restore`) so the previous policy survives append/verify
-> failure (C2/E1); crash-recoverable lock; canonical (non-string) rule comparison; gate at the
-> common live-entry boundary (currently inside `if use_net`).
+> **v4 amendments (atomic replacement).** `_install_atomic` now captures the filter table,
+> rewrites it (strips old managed chain/hooks, inserts the new policy with the managed jump
+> FIRST in `DOCKER-USER` and the subnet DROPs FIRST in `INPUT`), and loads it via
+> `iptables-restore` (atomic). On any failure the previous policy (or a closed gate) remains.
+> Added `_rewrite_table` + a unit test for the table manipulation. **Still deferred:** crash-
+> recoverable lock, canonical (non-string) rule comparison, gate at the common live-entry
+> boundary, and the specialist live reproduction.
 
 ## Change (allowed files: `eval/benchmark/fail_closed.py` (new), `eval/benchmark/run_benchmark.py`,
 `agent/runner.py`, `tests/test_improvements.py`)

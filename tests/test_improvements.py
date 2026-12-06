@@ -1546,6 +1546,39 @@ def test_fail_closed_policy_manager(monkeypatch):
         pass
 
 
+def test_fail_closed_rewrite_table_atomic():
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+
+    rules = fail_closed.build_rules("192.168.65.254", "172.29.0.2", 3128)
+    table = (
+        "*filter\n"
+        ":INPUT ACCEPT [0:0]\n"
+        ":FORWARD ACCEPT [0:0]\n"
+        ":DOCKER-USER - [0:0]\n"
+        ":SECBENCH_FILTER - [0:0]\n"
+        "-A INPUT -s 10.0.0.0/8 -j ACCEPT\n"
+        "-A FORWARD -j DOCKER-USER\n"
+        "-A DOCKER-USER -j SECBENCH_FILTER\n"
+        "-A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP\n"
+        "-A INPUT -s 172.28.0.0/24 -j DROP\n"
+        "-A INPUT -s 172.29.0.0/24 -j DROP\n"
+        "COMMIT\n"
+    )
+    out = fail_closed._rewrite_table(table, rules)
+    lines = out.splitlines()
+    # stale managed chain + hook + drops removed; new policy inserted
+    assert out.count("-A SECBENCH_FILTER -s 172.28.0.0/24 -j DROP") == 1  # only the new rule
+    assert "-A DOCKER-USER -j SECBENCH_FILTER" in lines
+    # the new subnet DROPs are the FIRST INPUT rules (before the unrelated ACCEPT)
+    assert lines.index("-A INPUT -s 172.28.0.0/24 -j DROP") < lines.index("-A INPUT -s 10.0.0.0/8 -j ACCEPT")
+    assert lines.index("-A INPUT -s 172.29.0.0/24 -j DROP") < lines.index("-A INPUT -s 10.0.0.0/8 -j ACCEPT")
+    # the managed jump is the FIRST DOCKER-USER rule
+    assert lines.index("-A DOCKER-USER -j SECBENCH_FILTER") < lines.index("-A FORWARD -j DOCKER-USER")
+    for r in rules:
+        assert r in out
+
+
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import catalog

@@ -161,21 +161,57 @@ def verify(host_gateway: str = "", proxy: str = "") -> bool:
     return _verify_resolved(gw, pip, ppt)
 
 
-def _install_locked(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
-    """Flush-then-rebuild the managed chain (with `set -e`) and ensure the hooks exist. Safe
-    under the quiescent-start invariant (no tool runs during install)."""
-    rule_cmds = [f"iptables {r}" for r in build_rules(gateway, proxy_ip, proxy_port)]
-    lines = [
-        "set -e",
-        f"iptables -N {CHAIN} 2>/dev/null || true",
-        f"iptables -F {CHAIN}",
-    ] + rule_cmds + [
-        f"iptables -C DOCKER-USER -j {CHAIN} 2>/dev/null || iptables -I DOCKER-USER 1 -j {CHAIN}",
-        f"iptables -C INPUT -s {EXT_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {EXT_SUBNET} -j DROP",
-        f"iptables -C INPUT -s {SCOPED_SUBNET} -j DROP 2>/dev/null || iptables -I INPUT 1 -s {SCOPED_SUBNET} -j DROP",
+def _vm_restore(table: str) -> subprocess.CompletedProcess:
+    """Atomically load a full filter table via `iptables-restore` (stdin)."""
+    return subprocess.run(
+        ["docker", "run", "--rm", "-i", "--privileged", "--pid=host", "--network=host",
+         "alpine:latest", "nsenter", "-t", "1", "-m", "-u", "-i", "-n", "--", "iptables-restore"],
+        input=table, capture_output=True, text=True, timeout=120,
+    )
+
+
+def _rewrite_table(table: str, rules: list[str]) -> str:
+    """Remove any existing managed chain/hooks and emit a loadable filter table: all chain
+    declarations first (incl. the managed chain), then the managed jump FIRST in DOCKER-USER and
+    the subnet DROPs FIRST in INPUT, then unrelated rules, then the managed rules, then COMMIT."""
+    drops = {f"-A INPUT -s {SCOPED_SUBNET} -j DROP", f"-A INPUT -s {EXT_SUBNET} -j DROP"}
+    decls: list[str] = []
+    arules: list[str] = []
+    for ln in table.splitlines():
+        s = ln.strip()
+        if s.startswith(f":{CHAIN} ") or s.startswith(f"-A {CHAIN} "):
+            continue  # drop old managed chain decl + rules
+        if s == f"-A DOCKER-USER -j {CHAIN}" or s in drops:
+            continue  # drop old hooks
+        if s.startswith(":"):
+            decls.append(ln)
+        elif s.startswith("-A "):
+            arules.append(ln)
+    decls.append(f":{CHAIN} - [0:0]")
+    hooks = [
+        f"-A INPUT -s {SCOPED_SUBNET} -j DROP",
+        f"-A INPUT -s {EXT_SUBNET} -j DROP",
+        f"-A DOCKER-USER -j {CHAIN}",
     ]
-    res = _vm(["sh", "-c", "\n".join(lines)])
-    return res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
+    return "\n".join(["*filter"] + decls + hooks + arules + rules + ["COMMIT"]) + "\n"
+
+
+def _install_atomic(gateway: str, proxy_ip: str, proxy_port: int) -> bool:
+    """Atomic install via `iptables-restore`: capture the filter table, rewrite it, and load it
+    atomically. On any failure the previous policy (or a closed gate) remains."""
+    rules = build_rules(gateway, proxy_ip, proxy_port)
+    save_res = _vm(["sh", "-c", "iptables-save -t filter 2>/dev/null"])
+    if save_res.returncode != 0 or not (save_res.stdout or "").strip():
+        return False
+    save_text = save_res.stdout or ""
+    # Reject a snapshot missing the chains the policy must hook into (otherwise the rewrite
+    # would silently omit a hook and report failure only after an already-committed restore).
+    for required in (":DOCKER-USER", ":INPUT", ":FORWARD"):
+        if required not in save_text:
+            return False
+    new_table = _rewrite_table(save_text, rules)
+    restore_res = _vm_restore(new_table)
+    return restore_res.returncode == 0 and _verify_resolved(gateway, proxy_ip, proxy_port)
 
 
 def fail_closed_ready() -> bool:
@@ -231,7 +267,7 @@ def install(host_gateway: str = "", proxy: str = "") -> bool:
         return False
     try:
         with _Lock():
-            return _install_locked(gw, pip, ppt)
+            return _install_atomic(gw, pip, ppt)
     except RuntimeError:
         return False
 
