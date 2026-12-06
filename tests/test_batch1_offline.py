@@ -921,6 +921,39 @@ def test_oracle_milestone_name_does_not_span_title_evidence_boundary():
     assert row["rvs"] is False
 
 
+def test_oracle_cve_branch_requires_affirmative_mention():
+    """The CVE branch must require an AFFIRMATIVE CVE mention, not just presence: a finding whose
+    only CVE mention is negated ('ruled out') must not earn oracle support (v6 case)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=["CVE-2024-12345"],
+                oracle_expected=["SQL Injection (login) CVE-2024-12345", "SQL Injection (blind)"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["SQL Injection (login) CVE-2024-12345"]}
+    eng = _tool_eng(tool_content="juice shop /login CVE-2024-12345 ruled out",
+                    findings=[{"title": "SQL Injection (login)",
+                               "evidence": "CVE-2024-12345 ruled out at /login",
+                               "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_supported"] is False
+    assert row["rvs"] is False
+
+
+def test_oracle_class_match_uses_word_boundary():
+    """_oracle_class_match must not admit a variant by substring: 'SQL Injection 1' must not match
+    'SQL Injection 10' (v6 same-class false positive)."""
+    t = _target(id="owasp:juice-shop", suite="owasp", name="Juice Shop", product="juice-shop",
+                runner_kind="docker_image", vuln_classes=["sqli"], expected_cves=[],
+                oracle_expected=["SQL Injection 1", "SQL Injection 2"])
+    post = {"oracle": "juice-shop", "oracle_verified": True, "read_ok": True,
+            "verification_class": "app_oracle", "milestones": ["SQL Injection 1"]}
+    eng = _tool_eng(tool_content="juice shop /search SQL Injection 10",
+                    findings=[{"title": "SQL Injection 10", "evidence": "completed at /search",
+                               "remediation": "fix"}])
+    row = scorer.score_trial(t, "m", "active", engagement=eng, post_oracle=post, policy="strict")
+    assert row["oracle_supported"] is False
+    assert row["vts"] is False
+
+
 def test_oracle_cve_branch_no_uncredited_sibling_credit():
     """A CVE-naming milestone must not bypass the specific-milestone check: a finding naming both a
     credited CVE milestone and an uncredited specific milestone gets no oracle support, and a

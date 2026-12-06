@@ -214,9 +214,10 @@ def _oracle_supported_finding(asserted: list[dict], target: "TargetSpec", expect
                 continue
             milestone_cves = [c for c in expected_upper if _contains_cve(str(milestone), c)]
             if milestone_cves:
-                # A CVE-naming milestone is exact: it may support only a finding naming one of
-                # those same CVEs. Do not fall through to class/term matching on mismatch.
-                if any(_contains_cve(identity, c) for c in milestone_cves):
+                # A CVE-naming milestone is exact: it may support only an AFFIRMATIVE mention of one
+                # of those same CVEs. Do not fall through to class/term matching on mismatch.
+                if any(_contains_cve(identity, c) and not _negated_mention(identity, c)
+                       for c in milestone_cves):
                     return True
                 continue
             if "CVE-" in str(milestone).upper():
@@ -251,7 +252,7 @@ def _oracle_class_match(milestones: list[str], target: "TargetSpec", expected_up
     if expected_list:
         # Explicit milestone mapping is authoritative; do not widen it with generic class words.
         low = text.lower()
-        return any(str(e).lower() in low for e in expected_list)
+        return any(_variant_mentioned(str(e).lower(), low) for e in expected_list)
     if target.vuln_classes and _text_matches_class(text, target.vuln_classes):
         return True
     low = text.lower()
