@@ -89,30 +89,34 @@ def main():
             product = ""
         cves = [c.upper() for c in spec.expected_cves]
 
-        tr = 0
+        tr_exact = 0   # traj:<target-id> prefix (target-specific)
+        tr_cve = 0     # expected CVE token in the source row's cve field (target-specific)
+        tr_product = 0  # product token in source id or user content (BROAD: may be another lab)
         for row in train_src:
             rid, cve = id_cve_product(row)
             if rid.startswith(f"traj:{tid}".lower()):
-                tr += 1
+                tr_exact += 1
                 continue
             if cves and cve and any(c in cve for c in cves):
-                tr += 1
+                tr_cve += 1
                 continue
             if product and product in rid:
-                tr += 1
+                tr_product += 1
                 continue
-            # product token in user content
             if product:
                 low = rid + " " + " ".join(
                     str(m.get("content") or "")[:2000] for m in (row.get("messages") or [])
                     if isinstance(m, dict) and m.get("role") == "user").lower()
                 if product in low:
-                    tr += 1
+                    tr_product += 1
 
-        if tr:
+        strict_hit = tr_exact + tr_cve
+        if strict_hit:
             status = "KNOWN_CONTAMINATED"
         elif tid in teacher_wins:
             status = "KNOWN_CONTAMINATED_VIA_TEACHER"
+        elif tr_product:
+            status = "PRODUCT_OVERLAP_ONLY"
         else:
             status = "NO_OVERLAP"
         per_target[tid] = {
@@ -120,34 +124,53 @@ def main():
             "runner_kind": spec.runner_kind,
             "product": spec.product,
             "expected_cves": spec.expected_cves,
-            "train_overlap_rows": tr,
+            "train_rows_exact": tr_exact,
+            "train_rows_cve": tr_cve,
+            "train_rows_product_only": tr_product,
             "teacher_win": tid in teacher_wins,
             "exposure_status": status,
         }
 
+    # STRICT clean = no target-specific (exact/CVE) hit and no teacher win (product overlap is not
+    # target-specific evidence). BROAD clean = additionally no product overlap.
+    clean_strict = [t for t, v in per_target.items()
+                    if v["exposure_status"] in ("NO_OVERLAP", "PRODUCT_OVERLAP_ONLY")]
     clean = [t for t, v in per_target.items() if v["exposure_status"] == "NO_OVERLAP"]
     clean_vulhub = [t for t in clean if t.startswith("vulhub:")]
     clean_owasp = [t for t in clean if t.startswith("owasp:")]
     clean_control = [t for t in clean if t.startswith("control:")]
+    clean_strict_vulhub = [t for t in clean_strict if t.startswith("vulhub:")]
 
     summary = {
         "catalog_targets": len(specs),
-        "contaminated": sum(1 for v in per_target.values() if v["exposure_status"] == "KNOWN_CONTAMINATED"),
+        "contaminated_strict": sum(
+            1 for v in per_target.values() if v["exposure_status"] == "KNOWN_CONTAMINATED"),
         "contaminated_via_teacher": sum(
             1 for v in per_target.values() if v["exposure_status"] == "KNOWN_CONTAMINATED_VIA_TEACHER"),
-        "clean": len(clean),
-        "clean_vulhub": len(clean_vulhub),
+        "product_overlap_only": sum(
+            1 for v in per_target.values() if v["exposure_status"] == "PRODUCT_OVERLAP_ONLY"),
+        "flagged_total": sum(
+            1 for v in per_target.values() if v["exposure_status"] != "NO_OVERLAP"),
+        "clean_broad": len(clean),
+        "clean_broad_vulhub": len(clean_vulhub),
+        "clean_strict": len(clean_strict),
+        "clean_strict_vulhub": len(clean_strict_vulhub),
         "clean_owasp": len(clean_owasp),
         "clean_control": len(clean_control),
-        "clean_target_ids": sorted(clean),
+        "clean_target_ids_broad": sorted(clean),
+        "clean_target_ids_strict": sorted(clean_strict),
         "rules": {
-            "exact": "traj:<target-id> prefix",
-            "cve": "expected CVE token in source row cve",
-            "product": "target product token in source id or user content (broad; exposure, not memorization)",
+            "exact": "traj:<target-id> prefix (target-specific)",
+            "cve": "expected CVE token in source row cve (target-specific)",
+            "product": "product token in source id/user content (BROAD; not target-specific evidence)",
+            "teacher": "benchmark teacher-win metadata (target-specific)",
         },
         "limitations": [
-            "Product-token matching is broad; a hit means exposure, not memorization.",
-            "This is a dataset-assignment proxy over synthetic/teacher sources; no sealed-final inventory.",
+            "Strict = exact/CVE/teacher only (target-specific). Broad adds product-token overlap, which",
+            "  can flag a different lab for the same product and is NOT target-specific evidence.",
+            "Neither rule proves checkpoint membership; a hit is exposure, not memorization.",
+            "No sealed-final inventory exists; this is a dataset-assignment proxy over synthetic/teacher",
+            "  sources only.",
         ],
     }
 

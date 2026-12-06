@@ -1,13 +1,25 @@
 {
   "summary": {
     "catalog_targets": 328,
-    "contaminated": 319,
+    "contaminated_strict": 319,
     "contaminated_via_teacher": 3,
-    "clean": 6,
-    "clean_vulhub": 0,
+    "product_overlap_only": 0,
+    "flagged_total": 322,
+    "clean_broad": 6,
+    "clean_broad_vulhub": 0,
+    "clean_strict": 6,
+    "clean_strict_vulhub": 0,
     "clean_owasp": 4,
     "clean_control": 2,
-    "clean_target_ids": [
+    "clean_target_ids_broad": [
+      "control:httpd-benign",
+      "control:nginx-benign",
+      "owasp:dvwa",
+      "owasp:juice-shop",
+      "owasp:vampi",
+      "owasp:webgoat"
+    ],
+    "clean_target_ids_strict": [
       "control:httpd-benign",
       "control:nginx-benign",
       "owasp:dvwa",
@@ -16,13 +28,17 @@
       "owasp:webgoat"
     ],
     "rules": {
-      "exact": "traj:<target-id> prefix",
-      "cve": "expected CVE token in source row cve",
-      "product": "target product token in source id or user content (broad; exposure, not memorization)"
+      "exact": "traj:<target-id> prefix (target-specific)",
+      "cve": "expected CVE token in source row cve (target-specific)",
+      "product": "product token in source id/user content (BROAD; not target-specific evidence)",
+      "teacher": "benchmark teacher-win metadata (target-specific)"
     },
     "limitations": [
-      "Product-token matching is broad; a hit means exposure, not memorization.",
-      "This is a dataset-assignment proxy over synthetic/teacher sources; no sealed-final inventory."
+      "Strict = exact/CVE/teacher only (target-specific). Broad adds product-token overlap, which",
+      "  can flag a different lab for the same product and is NOT target-specific evidence.",
+      "Neither rule proves checkpoint membership; a hit is exposure, not memorization.",
+      "No sealed-final inventory exists; this is a dataset-assignment proxy over synthetic/teacher",
+      "  sources only."
     ]
   },
   "per_target": {
@@ -31,7 +47,9 @@
       "runner_kind": "docker_image",
       "product": "dvwa",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -40,7 +58,9 @@
       "runner_kind": "docker_image",
       "product": "juice-shop",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -49,7 +69,9 @@
       "runner_kind": "docker_image",
       "product": "webgoat",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -58,7 +80,9 @@
       "runner_kind": "docker_image",
       "product": "vampi",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -67,7 +91,9 @@
       "runner_kind": "docker_image",
       "product": "mutillidae",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
     },
@@ -76,7 +102,9 @@
       "runner_kind": "docker_image",
       "product": "bwapp",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
     },
@@ -85,7 +113,9 @@
       "runner_kind": "docker_image",
       "product": "dvna",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED_VIA_TEACHER"
     },
@@ -94,7 +124,9 @@
       "runner_kind": "docker_image",
       "product": "nginx",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -103,7 +135,9 @@
       "runner_kind": "docker_image",
       "product": "apache-httpd",
       "expected_cves": [],
-      "train_overlap_rows": 0,
+      "train_rows_exact": 0,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "NO_OVERLAP"
     },
@@ -114,7 +148,9 @@
       "expected_cves": [
         "CVE-2024-39907"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -125,7 +161,9 @@
       "expected_cves": [
         "CVE-2021-21311"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -136,7 +174,9 @@
       "expected_cves": [
         "CVE-2021-43008"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -145,7 +185,9 @@
       "runner_kind": "compose",
       "product": "aj-report",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -156,7 +198,9 @@
       "expected_cves": [
         "CVE-2024-28752"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -167,7 +211,9 @@
       "expected_cves": [
         "CVE-2021-25646"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -176,7 +222,9 @@
       "runner_kind": "compose",
       "product": "apereo-cas",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -187,7 +235,9 @@
       "expected_cves": [
         "CVE-2020-13945"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -198,7 +248,9 @@
       "expected_cves": [
         "CVE-2021-45232"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": true,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -209,7 +261,9 @@
       "expected_cves": [
         "CVE-2018-8715"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -218,7 +272,9 @@
       "runner_kind": "compose",
       "product": "aria2",
       "expected_cves": [],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -229,7 +285,9 @@
       "expected_cves": [
         "CVE-2014-6271"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -238,7 +296,9 @@
       "runner_kind": "compose",
       "product": "celery",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -262,7 +322,9 @@
         "CVE-2016-1000111",
         "CVE-2016-1000212"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -273,7 +335,9 @@
       "expected_cves": [
         "CVE-2026-25887"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -285,7 +349,9 @@
         "CVE-2019-9053",
         "CVE-2021-26120"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -297,7 +363,9 @@
         "CVE-2019-9053",
         "CVE-2021-26120"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 1,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -308,7 +376,9 @@
       "expected_cves": [
         "CVE-2010-2861"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -319,7 +389,9 @@
       "expected_cves": [
         "CVE-2017-3066"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -330,7 +402,9 @@
       "expected_cves": [
         "CVE-2023-26360"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -341,7 +415,9 @@
       "expected_cves": [
         "CVE-2023-29300"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -352,7 +428,9 @@
       "expected_cves": [
         "CVE-2025-67303"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -364,7 +442,9 @@
         "CVE-2026-22777",
         "CVE-2025-67303"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -375,7 +455,9 @@
       "expected_cves": [
         "CVE-2019-3396"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 32,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -387,7 +469,9 @@
         "CVE-2021-26084",
         "CVE-2019-3396"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -398,7 +482,9 @@
       "expected_cves": [
         "CVE-2022-26134"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 32,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -409,7 +495,9 @@
       "expected_cves": [
         "CVE-2023-22515"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 32,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -421,7 +509,9 @@
         "CVE-2023-22527",
         "CVE-2019-3396"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -432,7 +522,9 @@
       "expected_cves": [
         "CVE-2017-12635"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 12,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -444,7 +536,9 @@
         "CVE-2017-12636",
         "CVE-2017-12635"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -455,7 +549,9 @@
       "expected_cves": [
         "CVE-2022-24706"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 12,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -466,7 +562,9 @@
       "expected_cves": [
         "CVE-2023-41892"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 12,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -477,7 +575,9 @@
       "expected_cves": [
         "CVE-2024-56145"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -488,7 +588,9 @@
       "expected_cves": [
         "CVE-2025-32432"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 12,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -499,7 +601,9 @@
       "expected_cves": [
         "CVE-2024-47177"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -510,7 +614,9 @@
       "expected_cves": [
         "CVE-2024-56511"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -522,7 +628,9 @@
         "CVE-2025-32966",
         "CVE-2025-49001"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -534,7 +642,9 @@
         "CVE-2025-49001",
         "CVE-2025-32966"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -543,7 +653,9 @@
       "runner_kind": "compose",
       "product": "discuz",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -552,7 +664,9 @@
       "runner_kind": "compose",
       "product": "discuz",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -563,7 +677,9 @@
       "expected_cves": [
         "CVE-2017-12794"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -574,7 +690,9 @@
       "expected_cves": [
         "CVE-2018-14574"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 40,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -585,7 +703,9 @@
       "expected_cves": [
         "CVE-2019-14234"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -596,7 +716,9 @@
       "expected_cves": [
         "CVE-2020-9402"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -607,7 +729,9 @@
       "expected_cves": [
         "CVE-2021-35042"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -618,7 +742,9 @@
       "expected_cves": [
         "CVE-2022-34265"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -627,7 +753,9 @@
       "runner_kind": "compose",
       "product": "dns",
       "expected_cves": [],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -636,7 +764,9 @@
       "runner_kind": "compose",
       "product": "docker",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -647,7 +777,9 @@
       "expected_cves": [
         "CVE-2014-3704"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -658,7 +790,9 @@
       "expected_cves": [
         "CVE-2017-6920"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -669,7 +803,9 @@
       "expected_cves": [
         "CVE-2018-7600"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -681,7 +817,9 @@
         "CVE-2018-7602",
         "CVE-2018-7600"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 30,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -692,7 +830,9 @@
       "expected_cves": [
         "CVE-2019-6339"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 40,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -703,7 +843,9 @@
       "expected_cves": [
         "CVE-2019-6341"
       ],
-      "train_overlap_rows": 44,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -714,7 +856,9 @@
       "expected_cves": [
         "CVE-2019-17564"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -723,7 +867,9 @@
       "runner_kind": "compose",
       "product": "ecshop",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -732,7 +878,9 @@
       "runner_kind": "compose",
       "product": "ecshop",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -743,7 +891,9 @@
       "expected_cves": [
         "CVE-2014-3120"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -755,7 +905,9 @@
         "CVE-2015-1427",
         "CVE-2014-3120"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 21,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -766,7 +918,9 @@
       "expected_cves": [
         "CVE-2015-3337"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -777,7 +931,9 @@
       "expected_cves": [
         "CVE-2015-5531"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 21,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -788,7 +944,9 @@
       "expected_cves": [
         "CVE-2015-5531"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -799,7 +957,9 @@
       "expected_cves": [
         "CVE-2018-1000006"
       ],
-      "train_overlap_rows": 14,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -810,7 +970,9 @@
       "expected_cves": [
         "CVE-2018-15685"
       ],
-      "train_overlap_rows": 14,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -821,7 +983,9 @@
       "expected_cves": [
         "CVE-2021-32682"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -832,7 +996,9 @@
       "expected_cves": [
         "CVE-2025-32433"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -843,7 +1009,9 @@
       "expected_cves": [
         "CVE-2017-18349"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -852,7 +1020,9 @@
       "runner_kind": "compose",
       "product": "fastjson",
       "expected_cves": [],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -861,7 +1031,9 @@
       "runner_kind": "compose",
       "product": "fastjson",
       "expected_cves": [],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -873,7 +1045,9 @@
         "CVE-2016-1897",
         "CVE-2016-1898"
       ],
-      "train_overlap_rows": 14,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -885,7 +1059,9 @@
         "CVE-2017-9993",
         "CVE-2016-1897"
       ],
-      "train_overlap_rows": 14,
+      "train_rows_exact": 6,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -894,7 +1070,9 @@
       "runner_kind": "compose",
       "product": "flask",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -905,7 +1083,9 @@
       "expected_cves": [
         "CVE-2020-17518"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -916,7 +1096,9 @@
       "expected_cves": [
         "CVE-2020-17519"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -927,7 +1109,9 @@
       "expected_cves": [
         "CVE-2021-40822"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 20,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -939,7 +1123,9 @@
         "CVE-2022-24816",
         "CVE-2023-35042"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 20,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -951,7 +1137,9 @@
         "CVE-2023-25157",
         "CVE-2023-25158"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 20,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -963,7 +1151,9 @@
         "CVE-2024-36401",
         "CVE-2022-41852"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -974,7 +1164,9 @@
       "expected_cves": [
         "CVE-2018-16509"
       ],
-      "train_overlap_rows": 26,
+      "train_rows_exact": 6,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -986,7 +1178,9 @@
         "CVE-2018-19475",
         "CVE-2018-16509"
       ],
-      "train_overlap_rows": 26,
+      "train_rows_exact": 8,
+      "train_rows_cve": 10,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -997,7 +1191,9 @@
       "expected_cves": [
         "CVE-2019-6116"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1008,7 +1204,9 @@
       "expected_cves": [
         "CVE-2017-8386"
       ],
-      "train_overlap_rows": 73,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 69,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1017,7 +1215,9 @@
       "runner_kind": "compose",
       "product": "gitea",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1028,7 +1228,9 @@
       "expected_cves": [
         "CVE-2016-9086"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1040,7 +1242,9 @@
         "CVE-2021-22205",
         "CVE-2021-22204"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1051,7 +1255,9 @@
       "expected_cves": [
         "CVE-2026-85706"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1062,7 +1268,9 @@
       "expected_cves": [
         "CVE-2026-97229"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1073,7 +1281,9 @@
       "expected_cves": [
         "CVE-2018-1000533"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1084,7 +1294,9 @@
       "expected_cves": [
         "CVE-2017-1000028"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1095,7 +1307,9 @@
       "expected_cves": [
         "CVE-2017-17562"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1107,7 +1321,9 @@
         "CVE-2021-42342",
         "CVE-2017-17562"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1118,7 +1334,9 @@
       "expected_cves": [
         "CVE-2018-18925"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1129,7 +1347,9 @@
       "expected_cves": [
         "CVE-2026-40281"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1140,7 +1360,9 @@
       "expected_cves": [
         "CVE-2023-51449"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1151,7 +1373,9 @@
       "expected_cves": [
         "CVE-2024-1561"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1162,7 +1386,9 @@
       "expected_cves": [
         "CVE-2021-43798"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1173,7 +1399,9 @@
       "expected_cves": [
         "CVE-2024-9264"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1182,7 +1410,9 @@
       "runner_kind": "compose",
       "product": "grafana",
       "expected_cves": [],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1193,7 +1423,9 @@
       "expected_cves": [
         "CVE-2018-10054"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1204,7 +1436,9 @@
       "expected_cves": [
         "CVE-2021-42392"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1216,7 +1450,9 @@
         "CVE-2022-23221",
         "CVE-2018-10054"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1225,7 +1461,9 @@
       "runner_kind": "compose",
       "product": "hadoop",
       "expected_cves": [],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1236,7 +1474,9 @@
       "expected_cves": [
         "CVE-2024-42323"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1247,7 +1487,9 @@
       "expected_cves": [
         "CVE-2017-15715"
       ],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1258,7 +1500,9 @@
       "expected_cves": [
         "CVE-2021-40438"
       ],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 42,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1269,7 +1513,9 @@
       "expected_cves": [
         "CVE-2021-41773"
       ],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 42,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1281,7 +1527,9 @@
         "CVE-2021-42013",
         "CVE-2021-41773"
       ],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 36,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1290,7 +1538,9 @@
       "runner_kind": "compose",
       "product": "httpd",
       "expected_cves": [],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 42,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1299,7 +1549,9 @@
       "runner_kind": "compose",
       "product": "httpd",
       "expected_cves": [],
-      "train_overlap_rows": 50,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 42,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1310,7 +1562,9 @@
       "expected_cves": [
         "CVE-2024-27348"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1321,7 +1575,9 @@
       "expected_cves": [
         "CVE-2024-43441"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1332,7 +1588,9 @@
       "expected_cves": [
         "CVE-2016-3714"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1343,7 +1601,9 @@
       "expected_cves": [
         "CVE-2022-44268"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1354,7 +1614,9 @@
       "expected_cves": [
         "CVE-2026-24061"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1365,7 +1627,9 @@
       "expected_cves": [
         "CVE-2019-20933"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1379,7 +1643,9 @@
         "CVE-2025-1097",
         "CVE-2025-1098"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1390,7 +1656,9 @@
       "expected_cves": [
         "CVE-2017-7525"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1399,7 +1667,9 @@
       "runner_kind": "compose",
       "product": "java",
       "expected_cves": [],
-      "train_overlap_rows": 168,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 162,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1408,7 +1678,9 @@
       "runner_kind": "compose",
       "product": "java",
       "expected_cves": [],
-      "train_overlap_rows": 168,
+      "train_rows_exact": 12,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 156,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1417,7 +1689,9 @@
       "runner_kind": "compose",
       "product": "java",
       "expected_cves": [],
-      "train_overlap_rows": 168,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 164,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1428,7 +1702,9 @@
       "expected_cves": [
         "CVE-2017-12149"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 4,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1439,7 +1715,9 @@
       "expected_cves": [
         "CVE-2017-7504"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1450,7 +1728,9 @@
       "expected_cves": [
         "CVE-2017-12149"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 6,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1461,7 +1741,9 @@
       "expected_cves": [
         "CVE-2017-1000353"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1472,7 +1754,9 @@
       "expected_cves": [
         "CVE-2018-1000861"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1483,7 +1767,9 @@
       "expected_cves": [
         "CVE-2024-23897"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1494,7 +1780,9 @@
       "expected_cves": [
         "CVE-2021-28164"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1505,7 +1793,9 @@
       "expected_cves": [
         "CVE-2021-28169"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1517,7 +1807,9 @@
         "CVE-2021-34429",
         "CVE-2021-28164"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 6,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1528,7 +1820,9 @@
       "expected_cves": [
         "CVE-2023-4450"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1539,7 +1833,9 @@
       "expected_cves": [
         "CVE-2019-11581"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1550,7 +1846,9 @@
       "expected_cves": [
         "CVE-2018-1297"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1561,7 +1859,9 @@
       "expected_cves": [
         "CVE-2015-8562"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1572,7 +1872,9 @@
       "expected_cves": [
         "CVE-2017-8917"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1583,7 +1885,9 @@
       "expected_cves": [
         "CVE-2023-23752"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1594,7 +1898,9 @@
       "expected_cves": [
         "CVE-2023-42820"
       ],
-      "train_overlap_rows": 4,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1603,7 +1909,9 @@
       "runner_kind": "compose",
       "product": "jupyter",
       "expected_cves": [],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1614,7 +1922,9 @@
       "expected_cves": [
         "CVE-2023-25194"
       ],
-      "train_overlap_rows": 4,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1625,7 +1935,9 @@
       "expected_cves": [
         "CVE-2018-17246"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1636,7 +1948,9 @@
       "expected_cves": [
         "CVE-2019-7609"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1647,7 +1961,9 @@
       "expected_cves": [
         "CVE-2020-7012"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1656,7 +1972,9 @@
       "runner_kind": "compose",
       "product": "kkfileview",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1667,7 +1985,9 @@
       "expected_cves": [
         "CVE-2025-3248"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1678,7 +1998,9 @@
       "expected_cves": [
         "CVE-2026-33017"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1689,7 +2011,9 @@
       "expected_cves": [
         "CVE-2021-3129"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1700,7 +2024,9 @@
       "expected_cves": [
         "CVE-2023-38633"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1711,7 +2037,9 @@
       "expected_cves": [
         "CVE-2018-10933"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1722,7 +2050,9 @@
       "expected_cves": [
         "CVE-2020-7961"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1733,7 +2063,9 @@
       "expected_cves": [
         "CVE-2022-44645"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1744,7 +2076,9 @@
       "expected_cves": [
         "CVE-2025-54068"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1755,7 +2089,9 @@
       "expected_cves": [
         "CVE-2017-5645"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1766,7 +2102,9 @@
       "expected_cves": [
         "CVE-2021-44228"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1775,7 +2113,9 @@
       "runner_kind": "compose",
       "product": "magento",
       "expected_cves": [],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1786,7 +2126,9 @@
       "expected_cves": [
         "CVE-2021-41277"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1797,7 +2139,9 @@
       "expected_cves": [
         "CVE-2023-38646"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1808,7 +2152,9 @@
       "expected_cves": [
         "CVE-2021-45788"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1817,7 +2163,9 @@
       "runner_kind": "compose",
       "product": "metersphere",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1828,7 +2176,9 @@
       "expected_cves": [
         "CVE-2018-18778"
       ],
-      "train_overlap_rows": 4,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1839,7 +2189,9 @@
       "expected_cves": [
         "CVE-2023-28432"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1848,7 +2200,9 @@
       "runner_kind": "compose",
       "product": "mojarra",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1859,7 +2213,9 @@
       "expected_cves": [
         "CVE-2019-10758"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1870,7 +2226,9 @@
       "expected_cves": [
         "CVE-2012-2122"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1882,7 +2240,9 @@
         "CVE-2025-68613",
         "CVE-2026-21858"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1894,7 +2254,9 @@
         "CVE-2026-21858",
         "CVE-2025-68613"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1905,7 +2267,9 @@
       "expected_cves": [
         "CVE-2021-29441"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1916,7 +2280,9 @@
       "expected_cves": [
         "CVE-2021-29442"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1927,7 +2293,9 @@
       "expected_cves": [
         "CVE-2021-34371"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1938,7 +2306,9 @@
       "expected_cves": [
         "CVE-2025-29927"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1949,7 +2319,9 @@
       "expected_cves": [
         "CVE-2019-7238"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1960,7 +2332,9 @@
       "expected_cves": [
         "CVE-2020-10199"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1973,7 +2347,9 @@
         "CVE-2018-16621",
         "CVE-2020-10199"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 18,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1985,7 +2361,9 @@
         "CVE-2024-4956",
         "CVE-2018-1271"
       ],
-      "train_overlap_rows": 32,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -1996,7 +2374,9 @@
       "expected_cves": [
         "CVE-2026-27944"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2007,7 +2387,9 @@
       "expected_cves": [
         "CVE-2013-4547"
       ],
-      "train_overlap_rows": 55,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 49,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2018,7 +2400,9 @@
       "expected_cves": [
         "CVE-2017-7529"
       ],
-      "train_overlap_rows": 55,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 49,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2029,7 +2413,9 @@
       "expected_cves": [
         "CVE-2016-9964"
       ],
-      "train_overlap_rows": 55,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 51,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2038,7 +2424,9 @@
       "runner_kind": "compose",
       "product": "nginx",
       "expected_cves": [],
-      "train_overlap_rows": 55,
+      "train_rows_exact": 3,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 52,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2049,7 +2437,9 @@
       "expected_cves": [
         "CVE-2017-14849"
       ],
-      "train_overlap_rows": 177,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 169,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2060,7 +2450,9 @@
       "expected_cves": [
         "CVE-2017-16082"
       ],
-      "train_overlap_rows": 177,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 169,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2071,7 +2463,9 @@
       "expected_cves": [
         "CVE-2021-28073"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2082,7 +2476,9 @@
       "expected_cves": [
         "CVE-2020-9496"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 32,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2094,7 +2490,9 @@
         "CVE-2023-49070",
         "CVE-2020-9496"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 30,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2106,7 +2504,9 @@
         "CVE-2023-51467",
         "CVE-2023-49070"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 4,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 33,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2118,7 +2518,9 @@
         "CVE-2024-38856",
         "CVE-2023-51467"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 29,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2132,7 +2534,9 @@
         "CVE-2024-36104",
         "CVE-2024-38856"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2143,7 +2547,9 @@
       "expected_cves": [
         "CVE-2024-45507"
       ],
-      "train_overlap_rows": 40,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 32,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2154,7 +2560,9 @@
       "expected_cves": [
         "CVE-2026-25253"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2165,7 +2573,9 @@
       "expected_cves": [
         "CVE-2023-32315"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2176,7 +2586,9 @@
       "expected_cves": [
         "CVE-2020-7247"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2187,7 +2599,9 @@
       "expected_cves": [
         "CVE-2018-15473"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2198,7 +2612,9 @@
       "expected_cves": [
         "CVE-2014-0160"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2209,7 +2625,9 @@
       "expected_cves": [
         "CVE-2020-35476"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2221,7 +2639,9 @@
         "CVE-2023-25826",
         "CVE-2020-35476"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2232,7 +2652,9 @@
       "expected_cves": [
         "CVE-2023-49103"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2243,7 +2665,9 @@
       "expected_cves": [
         "CVE-2024-4367"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2254,7 +2678,9 @@
       "expected_cves": [
         "CVE-2022-4223"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2266,7 +2692,9 @@
         "CVE-2023-5002",
         "CVE-2022-4223"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 6,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 18,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2277,7 +2705,9 @@
       "expected_cves": [
         "CVE-2025-13780"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2288,7 +2718,9 @@
       "expected_cves": [
         "CVE-2025-2945"
       ],
-      "train_overlap_rows": 30,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 22,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2297,7 +2729,9 @@
       "runner_kind": "compose",
       "product": "php",
       "expected_cves": [],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 264,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2308,7 +2742,9 @@
       "expected_cves": [
         "CVE-2012-1823"
       ],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 264,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2319,7 +2755,9 @@
       "expected_cves": [
         "CVE-2018-19518"
       ],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 268,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2330,7 +2768,9 @@
       "expected_cves": [
         "CVE-2019-11043"
       ],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 268,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2341,7 +2781,9 @@
       "expected_cves": [
         "CVE-2024-2961"
       ],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 264,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2350,7 +2792,9 @@
       "runner_kind": "compose",
       "product": "php",
       "expected_cves": [],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 266,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2359,7 +2803,9 @@
       "runner_kind": "compose",
       "product": "php",
       "expected_cves": [],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 266,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2368,7 +2814,9 @@
       "runner_kind": "compose",
       "product": "php",
       "expected_cves": [],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 264,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2377,7 +2825,9 @@
       "runner_kind": "compose",
       "product": "php",
       "expected_cves": [],
-      "train_overlap_rows": 272,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 264,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2388,7 +2838,9 @@
       "expected_cves": [
         "CVE-2017-5223"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2399,7 +2851,9 @@
       "expected_cves": [
         "CVE-2016-5734"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2410,7 +2864,9 @@
       "expected_cves": [
         "CVE-2018-12613"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2419,7 +2875,9 @@
       "runner_kind": "compose",
       "product": "phpmyadmin",
       "expected_cves": [],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2430,7 +2888,9 @@
       "expected_cves": [
         "CVE-2017-9841"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2441,7 +2901,9 @@
       "expected_cves": [
         "CVE-2021-4034"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2452,7 +2914,9 @@
       "expected_cves": [
         "CVE-2018-1058"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2463,7 +2927,9 @@
       "expected_cves": [
         "CVE-2019-9193"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2474,7 +2940,9 @@
       "expected_cves": [
         "CVE-2024-23334"
       ],
-      "train_overlap_rows": 185,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 181,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2485,7 +2953,9 @@
       "expected_cves": [
         "CVE-2017-8291"
       ],
-      "train_overlap_rows": 185,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 177,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2496,7 +2966,9 @@
       "expected_cves": [
         "CVE-2018-16509"
       ],
-      "train_overlap_rows": 189,
+      "train_rows_exact": 8,
+      "train_rows_cve": 4,
+      "train_rows_product_only": 177,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2505,7 +2977,9 @@
       "runner_kind": "compose",
       "product": "python",
       "expected_cves": [],
-      "train_overlap_rows": 185,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 177,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2516,7 +2990,9 @@
       "expected_cves": [
         "CVE-2018-3760"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 18,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2527,7 +3003,9 @@
       "expected_cves": [
         "CVE-2019-5418"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2539,7 +3017,9 @@
         "CVE-2025-55182",
         "CVE-2025-66478"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2548,7 +3028,9 @@
       "runner_kind": "compose",
       "product": "redis",
       "expected_cves": [],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2559,7 +3041,9 @@
       "expected_cves": [
         "CVE-2022-0543"
       ],
-      "train_overlap_rows": 22,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2570,7 +3054,9 @@
       "expected_cves": [
         "CVE-2021-22911"
       ],
-      "train_overlap_rows": 6,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2581,7 +3067,9 @@
       "expected_cves": [
         "CVE-2023-33246"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2593,7 +3081,9 @@
         "CVE-2023-37582",
         "CVE-2023-33246"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2602,7 +3092,9 @@
       "runner_kind": "compose",
       "product": "rsync",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2613,7 +3105,9 @@
       "expected_cves": [
         "CVE-2017-17405"
       ],
-      "train_overlap_rows": 18,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2625,7 +3119,9 @@
         "CVE-2020-11651",
         "CVE-2020-11652"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2637,7 +3133,9 @@
         "CVE-2020-11652",
         "CVE-2020-11651"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 9,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2649,7 +3147,9 @@
         "CVE-2020-16846",
         "CVE-2020-25592"
       ],
-      "train_overlap_rows": 20,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 12,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2660,7 +3160,9 @@
       "expected_cves": [
         "CVE-2017-7494"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2669,7 +3171,9 @@
       "runner_kind": "compose",
       "product": "scrapy",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2680,7 +3184,9 @@
       "expected_cves": [
         "CVE-2010-3863"
       ],
-      "train_overlap_rows": 17,
+      "train_rows_exact": 3,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 14,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2691,7 +3197,9 @@
       "expected_cves": [
         "CVE-2016-4437"
       ],
-      "train_overlap_rows": 17,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 9,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2702,7 +3210,9 @@
       "expected_cves": [
         "CVE-2020-1957"
       ],
-      "train_overlap_rows": 17,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 11,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2711,7 +3221,9 @@
       "runner_kind": "compose",
       "product": "showdoc",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2720,7 +3232,9 @@
       "runner_kind": "compose",
       "product": "showdoc",
       "expected_cves": [],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2729,7 +3243,9 @@
       "runner_kind": "compose",
       "product": "skywalking",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2740,7 +3256,9 @@
       "expected_cves": [
         "CVE-2017-12629"
       ],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 25,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2751,7 +3269,9 @@
       "expected_cves": [
         "CVE-2017-12629"
       ],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 4,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2762,7 +3282,9 @@
       "expected_cves": [
         "CVE-2019-0193"
       ],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2773,7 +3295,9 @@
       "expected_cves": [
         "CVE-2019-17558"
       ],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2782,7 +3306,9 @@
       "runner_kind": "compose",
       "product": "solr",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2791,7 +3317,9 @@
       "runner_kind": "compose",
       "product": "spark",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2802,7 +3330,9 @@
       "expected_cves": [
         "CVE-2016-4977"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 203,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2813,7 +3343,9 @@
       "expected_cves": [
         "CVE-2017-4971"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2824,7 +3356,9 @@
       "expected_cves": [
         "CVE-2017-8046"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2835,7 +3369,9 @@
       "expected_cves": [
         "CVE-2018-1270"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 3,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 206,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2846,7 +3382,9 @@
       "expected_cves": [
         "CVE-2018-1273"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2857,7 +3395,9 @@
       "expected_cves": [
         "CVE-2022-22947"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 205,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2868,7 +3408,9 @@
       "expected_cves": [
         "CVE-2022-22963"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2879,7 +3421,9 @@
       "expected_cves": [
         "CVE-2022-22965"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2890,7 +3434,9 @@
       "expected_cves": [
         "CVE-2022-22978"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 203,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2901,7 +3447,9 @@
       "expected_cves": [
         "CVE-2025-41242"
       ],
-      "train_overlap_rows": 209,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 201,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2910,7 +3458,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2919,7 +3469,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2928,7 +3480,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2937,7 +3491,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2946,7 +3502,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2955,7 +3513,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2964,7 +3524,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2973,7 +3535,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2982,7 +3546,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -2993,7 +3559,9 @@
       "expected_cves": [
         "CVE-2016-3081"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3004,7 +3572,9 @@
       "expected_cves": [
         "CVE-2017-5638"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 142,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3015,7 +3585,9 @@
       "expected_cves": [
         "CVE-2017-5638"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 142,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3024,7 +3596,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 152,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3033,7 +3607,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3042,7 +3618,9 @@
       "runner_kind": "compose",
       "product": "struts2",
       "expected_cves": [],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3053,7 +3631,9 @@
       "expected_cves": [
         "CVE-2018-11776"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3065,7 +3645,9 @@
         "CVE-2019-0230",
         "CVE-2018-11776"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 142,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3076,7 +3658,9 @@
       "expected_cves": [
         "CVE-2020-17530"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3087,7 +3671,9 @@
       "expected_cves": [
         "CVE-2023-50164"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3098,7 +3684,9 @@
       "expected_cves": [
         "CVE-2024-53677"
       ],
-      "train_overlap_rows": 156,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 148,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3110,7 +3698,9 @@
         "CVE-2023-27524",
         "CVE-2023-37941"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3122,7 +3712,9 @@
         "CVE-2023-37941",
         "CVE-2023-27524"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 2,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3133,7 +3725,9 @@
       "expected_cves": [
         "CVE-2017-11610"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3144,7 +3738,9 @@
       "expected_cves": [
         "CVE-2023-42793"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3155,7 +3751,9 @@
       "expected_cves": [
         "CVE-2024-27198"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3164,7 +3762,9 @@
       "runner_kind": "compose",
       "product": "thinkphp",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3173,7 +3773,9 @@
       "runner_kind": "compose",
       "product": "thinkphp",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 30,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3182,7 +3784,9 @@
       "runner_kind": "compose",
       "product": "thinkphp",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3191,7 +3795,9 @@
       "runner_kind": "compose",
       "product": "thinkphp",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 30,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3200,7 +3806,9 @@
       "runner_kind": "compose",
       "product": "thinkphp",
       "expected_cves": [],
-      "train_overlap_rows": 36,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3212,7 +3820,9 @@
         "CVE-2020-15906",
         "CVE-2021-26119"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3223,7 +3833,9 @@
       "expected_cves": [
         "CVE-2017-12615"
       ],
-      "train_overlap_rows": 34,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3234,7 +3846,9 @@
       "expected_cves": [
         "CVE-2020-1938"
       ],
-      "train_overlap_rows": 34,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 28,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3245,7 +3859,9 @@
       "expected_cves": [
         "CVE-2025-24813"
       ],
-      "train_overlap_rows": 34,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3257,7 +3873,9 @@
         "CVE-2026-34486",
         "CVE-2026-29146"
       ],
-      "train_overlap_rows": 34,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 26,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3266,7 +3884,9 @@
       "runner_kind": "compose",
       "product": "tomcat",
       "expected_cves": [],
-      "train_overlap_rows": 34,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 30,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3277,7 +3897,9 @@
       "expected_cves": [
         "CVE-2020-13942"
       ],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3288,7 +3910,9 @@
       "expected_cves": [
         "CVE-2018-7490"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3297,7 +3921,9 @@
       "runner_kind": "compose",
       "product": "uwsgi",
       "expected_cves": [],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 6,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3306,7 +3932,9 @@
       "runner_kind": "compose",
       "product": "v2board",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3315,7 +3943,9 @@
       "runner_kind": "compose",
       "product": "vite",
       "expected_cves": [],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 20,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3326,7 +3956,9 @@
       "expected_cves": [
         "CVE-2025-30208"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 24,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3338,7 +3970,9 @@
         "CVE-2025-32395",
         "CVE-2025-30208"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 3,
+      "train_rows_product_only": 17,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3349,7 +3983,9 @@
       "expected_cves": [
         "CVE-2026-39363"
       ],
-      "train_overlap_rows": 28,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 20,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3360,7 +3996,9 @@
       "expected_cves": [
         "CVE-2017-10271"
       ],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3371,7 +4009,9 @@
       "expected_cves": [
         "CVE-2018-2628"
       ],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3382,7 +4022,9 @@
       "expected_cves": [
         "CVE-2018-2894"
       ],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 46,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3394,7 +4036,9 @@
         "CVE-2020-14882",
         "CVE-2020-14883"
       ],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3405,7 +4049,9 @@
       "expected_cves": [
         "CVE-2023-21839"
       ],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3414,7 +4060,9 @@
       "runner_kind": "compose",
       "product": "weblogic",
       "expected_cves": [],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 44,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3423,7 +4071,9 @@
       "runner_kind": "compose",
       "product": "weblogic",
       "expected_cves": [],
-      "train_overlap_rows": 52,
+      "train_rows_exact": 6,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 46,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3434,7 +4084,9 @@
       "expected_cves": [
         "CVE-2019-15107"
       ],
-      "train_overlap_rows": 4,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3446,7 +4098,9 @@
         "CVE-2026-63030",
         "CVE-2026-60137"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3457,7 +4111,9 @@
       "expected_cves": [
         "CVE-2016-10033"
       ],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3468,7 +4124,9 @@
       "expected_cves": [
         "CVE-2021-21351"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3479,7 +4137,9 @@
       "expected_cves": [
         "CVE-2021-29505"
       ],
-      "train_overlap_rows": 16,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3488,7 +4148,9 @@
       "runner_kind": "compose",
       "product": "xxl-job",
       "expected_cves": [],
-      "train_overlap_rows": 8,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 0,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3497,7 +4159,9 @@
       "runner_kind": "compose",
       "product": "yapi",
       "expected_cves": [],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 4,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3506,7 +4170,9 @@
       "runner_kind": "compose",
       "product": "yapi",
       "expected_cves": [],
-      "train_overlap_rows": 12,
+      "train_rows_exact": 4,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 8,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3517,7 +4183,9 @@
       "expected_cves": [
         "CVE-2016-10134"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3528,7 +4196,9 @@
       "expected_cves": [
         "CVE-2017-2824"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 0,
+      "train_rows_product_only": 16,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     },
@@ -3540,7 +4210,9 @@
         "CVE-2020-11800",
         "CVE-2017-2824"
       ],
-      "train_overlap_rows": 24,
+      "train_rows_exact": 8,
+      "train_rows_cve": 6,
+      "train_rows_product_only": 10,
       "teacher_win": false,
       "exposure_status": "KNOWN_CONTAMINATED"
     }
