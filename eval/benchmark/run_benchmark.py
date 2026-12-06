@@ -298,6 +298,8 @@ class LabSession:
                 cmd += ["--network", BENCH_NETWORK]
             for k, v in (t.env or {}).items():
                 cmd += ["-e", f"{k}={v}"]
+            if "@sha256:" in (t.image or ""):
+                cmd += ["--pull", "never"]   # a digest-pinned image must already be local
             cmd.append(t.image)
             p = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
             if p.returncode != 0:

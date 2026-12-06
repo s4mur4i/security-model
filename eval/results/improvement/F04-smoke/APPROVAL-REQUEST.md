@@ -21,8 +21,7 @@ Command (only after approval):
 
 ```powershell
 $env:DOCKER_HOST="tcp://127.0.0.1:2375"; $env:F04_SMOKE_APPROVED="<approval id>"
-.\.venv\Scripts\python.exe eval/results/improvement/F04-smoke/f04_smoke.py --execute `
-    --digests eval/results/improvement/F04-smoke/digests.proposed.json
+.\.venv\Scripts\python.exe eval/results/improvement/F04-smoke/f04_smoke.py --execute
 ```
 
 ## What it checks (acceptance — every check is enforced; first failure stops, tears down, exits non-zero)
@@ -40,6 +39,15 @@ $env:DOCKER_HOST="tcp://127.0.0.1:2375"; $env:F04_SMOKE_APPROVED="<approval id>"
 
 Stop conditions: any refusal from the F00a gate, any readiness failure, any leftover container,
 or any unexpected outbound connection â†’ stop, tear down, report.
+
+## Residual risk the operator should accept or reject
+
+- Lab app containers attach to the existing `secbench-net`, which is **not** one of the two
+  fail-closed tool networks (`secbench-scoped`, `secbench-ext`); the app images themselves are not
+  egress-filtered by `SECBENCH_FILTER`, and the driver has no outbound-connection monitor. For
+  these two images (Juice Shop, stock nginx) no outbound traffic is expected. Alternative: run the
+  smoke with the apps on a filtered network (a code change, separately reviewable).
+- The approval id is single use (a second run with the same id is refused).
 
 ## Preconditions already in place (offline)
 

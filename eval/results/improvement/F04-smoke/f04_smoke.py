@@ -4,16 +4,20 @@
 --plan (default) prints exactly what would run and exits; it touches nothing.
 --execute additionally requires ALL of:
   * env F04_SMOKE_APPROVED equal to the approval id recorded by the operator in
-    APPROVAL-REQUEST.md on the line  `Approval id: <id>`  (an empty/placeholder id refuses);
+    APPROVAL-REQUEST.md on the line `Approval id: <id>` (placeholder refuses), and not already
+    used by an earlier run directory (single use);
   * fail_closed.live_gate_open() == True before EVERY cycle (LabSession re-checks it before any
     container start);
-  * the image for every target equals the APPROVED_DIGESTS pin below and is present locally
-    (no pull).
+  * no AGENT_BENCH_NETWORK override, and the existing `secbench-net` network present (never
+    created by this run);
+  * every target image equal to the APPROVED_DIGESTS pin and already present locally
+    (LabSession adds `--pull never` for digest-pinned images).
 
-Per target, per cycle (3): no secbench-* container exists -> LabSession start (pinned digest) ->
-readiness -> Juice Shop oracle read -> teardown -> no secbench-* container exists. Every
-acceptance check is ENFORCED: the first failure stops the run, writes a partial report, tears
-down, and exits non-zero. No model, agent, scanner, exploit traffic, internet egress, or training.
+Per target, per cycle (3): no lab container exists -> start -> LabSession readiness -> strict
+readiness GET (HTTP 200, no redirect) -> Juice Shop oracle read -> teardown -> no lab container
+exists. Every check is ENFORCED; the first failure (or any exception) stops the run, removes any
+lab container this run started, writes a partial report and exits non-zero.
+No model, agent, scanner, exploit traffic, training, or cloud.
 """
 import argparse
 import datetime
@@ -22,6 +26,8 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -36,10 +42,16 @@ APPROVED_DIGESTS = {
         "nginx@sha256:7fc0fb4af7bf006aeb31aea88069976060f8f0a0a86b667126742cc17f4e31ae",
 }
 CYCLES = 3
+LAB_NAME = re.compile(r"^secbench-[0-9a-f]{8}$")   # LabSession container names
 
 
 class SmokeFailure(Exception):
     pass
+
+
+def _require(cond, msg):
+    if not cond:
+        raise SmokeFailure(msg)
 
 
 def _recorded_approval_id() -> str:
@@ -48,23 +60,59 @@ def _recorded_approval_id() -> str:
     return m.group(1) if m and not m.group(1).startswith("<") else ""
 
 
-def _secbench_containers() -> list[str]:
+def _approval_already_used(aid: str) -> bool:
+    for p in HERE.glob("run-*/results.json"):
+        try:
+            if json.loads(p.read_text(encoding="utf-8")).get("approval_id") == aid:
+                return True
+        except Exception:
+            return True   # unreadable prior report -> treat as used (fail closed)
+    return False
+
+
+def _lab_containers() -> list[str]:
     p = subprocess.run(["docker", "ps", "-a", "--filter", "name=secbench-", "--format", "{{.Names}}"],
                        capture_output=True, text=True, timeout=60)
     if p.returncode != 0:
         raise SmokeFailure(f"docker ps failed (rc={p.returncode}): {p.stderr.strip()[:200]}")
-    return [n for n in p.stdout.split() if n]
+    return [n for n in p.stdout.split() if LAB_NAME.match(n)]
 
 
-def _require(cond: bool, msg: str):
-    if not cond:
-        raise SmokeFailure(msg)
+def _remove_lab_containers() -> list[str]:
+    try:
+        names = _lab_containers()
+    except Exception:
+        return ["<docker ps failed during cleanup>"]
+    for n in names:
+        subprocess.run(["docker", "rm", "-f", n], capture_output=True, text=True, timeout=60)
+    return names
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+
+
+def _strict_ready(url: str) -> int:
+    opener = urllib.request.build_opener(_NoRedirect)
+    try:
+        with opener.open(url, timeout=10) as r:
+            return r.status
+    except urllib.error.HTTPError as e:
+        return e.code
+    except Exception:
+        return -1
 
 
 def _preflight(targets):
+    _require(os.environ.get("AGENT_BENCH_NETWORK") in (None, "secbench-net"),
+             "AGENT_BENCH_NETWORK override present")
+    p = subprocess.run(["docker", "network", "inspect", "secbench-net"], capture_output=True,
+                       timeout=60)
+    _require(p.returncode == 0, "secbench-net does not exist (this run never creates networks)")
     for t in targets:
-        _require(t.id in APPROVED_DIGESTS, f"{t.id} is not an approved target")
-        img = APPROVED_DIGESTS[t.id]
+        img = APPROVED_DIGESTS.get(t.id)
+        _require(bool(img), f"{t.id} is not an approved target")
         p = subprocess.run(["docker", "image", "inspect", img, "--format", "{{.Id}}"],
                            capture_output=True, text=True, timeout=60)
         _require(p.returncode == 0 and p.stdout.strip(), f"approved image not present locally: {img}")
@@ -75,43 +123,30 @@ def _plan(targets):
     for t in targets:
         print(f"  target {t.id}: image={APPROVED_DIGESTS[t.id]} port=127.0.0.1:{t.host_port} "
               f"ready={t.ready_path} cycles={CYCLES}")
-    print("  per cycle: no secbench-* containers -> F00a gate -> start -> ready -> oracle read "
-          "(juice-shop) -> teardown -> no secbench-* containers; first failure stops the run")
+    print("  per cycle: no lab container -> F00a gate -> start (--pull never) -> ready -> strict "
+          "GET 200 (no redirect) -> oracle read (juice-shop) -> teardown -> no lab container")
 
 
-def _cycle(t, cycle, scorer, fail_closed, LabSession, evaluate_target_oracle):
-    rec = {"target": t.id, "cycle": cycle, "image": t.image}
-    _require(not _secbench_containers(), "secbench-* container present before start")
-    _require(fail_closed.live_gate_open(), "F00a live gate closed")
-    try:
-        with LabSession(t) as sess:
-            rec["ready_error"] = sess.error
-            _require(not sess.error, f"not ready: {sess.error}")
-            if t.id == "owasp:juice-shop":
-                o = evaluate_target_oracle(t.id, sess.base_url)
-                inv = o.get("item_ids") or []
-                declared = {s for oc in t.oracle_outcomes for s in oc.get("solved_ids", [])}
-                rec.update({
-                    "read_ok": o.get("read_ok"), "complete": o.get("solved_ids_complete"),
-                    "solved": o.get("solved"), "total": o.get("total"),
-                    "inventory_size": len(inv), "inventory": inv,
-                    "declared_keys": sorted(declared),
-                    "declared_keys_missing": sorted(declared - set(inv)),
-                    "declaration_errors": scorer.validate_oracle_outcomes(t),
-                })
-                _require(o.get("read_ok") is True and o.get("solved_ids_complete") is True,
-                         "oracle read not ok/complete")
-                _require(o.get("solved") == 0 and not o.get("solved_ids"), "fresh instance not zero-solved")
-                _require(len(inv) > 0, "empty challenge inventory")
-                _require(declared and not rec["declared_keys_missing"], "declared keys missing/empty")
-                _require(not rec["declaration_errors"], "declaration invalid")
-    finally:
-        rec["leftover"] = _secbench_containers()
-    _require(not rec["leftover"], f"leftover containers: {rec['leftover']}")
-    return rec
+def _check_oracle(o, t, rec, scorer):
+    inv = o.get("item_ids")
+    declared = {s for oc in t.oracle_outcomes for s in oc.get("solved_ids", [])}
+    rec.update({k: o.get(k) for k in ("read_ok", "solved_ids_complete", "solved", "total")})
+    rec["inventory_size"] = len(inv) if isinstance(inv, list) else None
+    rec["declared_keys"] = sorted(declared)
+    _require(o.get("read_ok") is True and o.get("solved_ids_complete") is True,
+             "oracle read not ok/complete")
+    _require(o.get("solved_ids") == [] and o.get("solved") == 0, "fresh instance not zero-solved")
+    _require(isinstance(inv, list) and inv and len(set(inv)) == len(inv)
+             and all(isinstance(i, str) and i for i in inv) and o.get("total") == len(inv),
+             "inventory empty, duplicated, or inconsistent with total")
+    rec["declared_keys_missing"] = sorted(declared - set(inv))
+    rec["declaration_errors"] = scorer.validate_oracle_outcomes(t)
+    _require(declared and not rec["declared_keys_missing"], "declared keys missing/empty")
+    _require(not rec["declaration_errors"], "declaration invalid")
+    return inv
 
 
-def _execute(targets, out_dir):
+def _execute(targets, out_dir, aid):
     import fail_closed
     import scorer
     from run_benchmark import LabSession
@@ -122,21 +157,31 @@ def _execute(targets, out_dir):
         _preflight(targets)
         for t in targets:
             t.image = APPROVED_DIGESTS[t.id]
-            invs = []
+            first_inv = None
             for cycle in range(CYCLES):
-                rec = _cycle(t, cycle, scorer, fail_closed, LabSession, evaluate_target_oracle)
-                results.append({k: v for k, v in rec.items() if k != "inventory"})
-                if "inventory" in rec:
-                    invs.append(rec["inventory"])
-            if t.id == "owasp:juice-shop":
-                _require(len(invs) == CYCLES and all(i and i == invs[0] for i in invs),
-                         "inventory not identical and non-empty across all cycles")
-                results.append({"target": t.id, "inventory_stable": True})
-    except SmokeFailure as e:
-        status = f"FAIL: {e}"
+                rec = {"target": t.id, "cycle": cycle, "image": t.image}
+                results.append(rec)
+                _require(not _lab_containers(), "lab container present before start")
+                _require(fail_closed.live_gate_open(), "F00a live gate closed")
+                with LabSession(t) as sess:
+                    rec["ready_error"] = sess.error
+                    _require(not sess.error, f"not ready: {sess.error}")
+                    code = _strict_ready(sess.url)
+                    rec["ready_status"] = code
+                    _require(code == 200, f"readiness GET returned {code}, expected 200")
+                    if t.id == "owasp:juice-shop":
+                        inv = _check_oracle(evaluate_target_oracle(t.id, sess.base_url), t, rec,
+                                            scorer)
+                        first_inv = first_inv if first_inv is not None else inv
+                        _require(inv == first_inv, f"inventory changed on cycle {cycle}")
+                rec["leftover"] = _lab_containers()
+                _require(not rec["leftover"], f"leftover containers: {rec['leftover']}")
+    except Exception as e:   # SmokeFailure, docker timeouts, anything: fail closed
+        status = f"FAIL: {type(e).__name__}: {e}"
+        results.append({"cleanup_removed": _remove_lab_containers()})
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "results.json").write_text(json.dumps({"status": status, "results": results}, indent=2),
-                                         encoding="utf-8")
+    (out_dir / "results.json").write_text(json.dumps(
+        {"status": status, "approval_id": aid, "results": results}, indent=2), encoding="utf-8")
     print(status)
     if status != "PASS":
         raise SystemExit(1)
@@ -159,8 +204,10 @@ def main():
     if not recorded or given != recorded:
         raise SystemExit("refused: F04_SMOKE_APPROVED does not match the approval id recorded in "
                          "APPROVAL-REQUEST.md")
+    if _approval_already_used(recorded):
+        raise SystemExit("refused: this approval id was already used (single use)")
     stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    _execute(targets, HERE / f"run-{stamp}")
+    _execute(targets, HERE / f"run-{stamp}", recorded)
 
 
 if __name__ == "__main__":
