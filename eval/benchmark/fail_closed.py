@@ -137,6 +137,18 @@ def _epoch_bump(cur=None) -> bool:
     return _epoch_read() == e  # confirm the bump actually persisted
 
 
+def _epoch_store_ready() -> bool:
+    """True only if the epoch store is CONSISTENT: both the initialized marker and a readable,
+    non-negative epoch are present. The live gate requires this so a regressed/lost epoch cannot be
+    mistaken for a clean state."""
+    try:
+        os.stat(EPOCH_INIT_PATH)
+        os.stat(EPOCH_PATH)
+    except OSError:
+        return False
+    return _epoch_read() is not None
+
+
 def _fence_set():
     """Tri-state fence presence: True (present), False (CONFIRMED absent), or None (unknown — a
     lookup error). Only confirmed absence may permit proceeding without reconciliation."""
@@ -250,13 +262,14 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
             return False
     else:
         # Known dispatch is authoritative. If the stored fence is absent or disagrees, (re)write it
-        # so the record reflects the known worker and a later failure keeps the gate closed.
+        # (best effort) so the record reflects the known worker; the EPOCH BUMP below is the actual
+        # revocation, so a fence-write failure must not skip it (a later call can still revoke via
+        # the epoch, and the gate is kept closed by the epoch-store check until then).
         state = _fence_set()
         if state is None:
             return False
         if state is False or _fence_read() != (name, issued):
-            if not _fence_write(name, issued):
-                return False
+            _fence_write(name, issued)
     # The store must be CONSISTENT (marker + epoch present) before any revocation.
     if not os.path.exists(EPOCH_INIT_PATH):
         _err("initialization marker missing while a mutation fence is set; refusing recovery")
@@ -916,9 +929,11 @@ def live_gate_open() -> bool:
     mutation is running), the gate is CLOSED. No env flag or fallback bypasses this."""
     try:
         with _Lock():
-            # Only CONFIRMED absence of a fence may admit a run; a fence lookup error keeps the
-            # gate closed (an unknown fence is not absence).
+            # Only CONFIRMED absence of a fence AND a consistent epoch store may admit a run; a
+            # fence lookup error or an inconsistent/lost epoch keeps the gate closed.
             if _fence_set() is not False:
+                return False
+            if not _epoch_store_ready():
                 return False
             return fail_closed_ready() and verify()
     except RuntimeError:

@@ -1785,8 +1785,9 @@ def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "verify", lambda *a, **k: True)
     assert fail_closed.live_gate_open() is False
 
-    # clear the fence -> the gate can open again
+    # clear the fence AND restore a consistent epoch store -> the gate can open again
     fail_closed._fence_clear()
+    set_epoch(10)
     assert fail_closed.live_gate_open() is True
 
 
