@@ -1,6 +1,6 @@
 # F00-offline Batch 1 — status
 
-Observed HEAD at final capture: `5adea2a`; the task contract baseline was `91fc8c9`. The checkout
+Observed HEAD at final capture: `d45b01a`; the task contract baseline was `91fc8c9`. The checkout
 moved repeatedly during the task because the F00a implementer continued working; `fail_closed.py`
 and `F00a-step3/reproduction-live.md` are dirty from that implementer, **not from this task**. No
 F00a-owned file was edited here.
@@ -29,9 +29,9 @@ performed. Only static/unit tests and offline artifact reads were used.
 
 ## Verification
 
-- `pytest tests/test_batch1_offline.py -q` → **33 passed**.
+- `pytest tests/test_batch1_offline.py -q` → **34 passed**.
 - `pytest tests -q --ignore=tests/test_improvements.py` → **90 passed**.
-- `pytest tests -q` at the final capture → **160 passed**.
+- `pytest tests -q` at the final capture → **161 passed**.
 - `run_benchmark(..., repeat=N)` / `--repeat` and `_mark_pre_existing` are unit-tested; no live
   target was used.
 - `compileall` on changed Python files → OK.
@@ -98,9 +98,13 @@ performed. Only static/unit tests and offline artifact reads were used.
 - `review-gpt6.2astra-offline-v6.md` — **FAIL** on one final logic gap: attribution and support could
   use different milestones. Fixed `_oracle_supported_finding` to iterate the filtered milestones and
   require the same grounded finding; added a different-milestone fixture. No v7 review was run.
+- `review-gpt6.2astra-offline-v7.md` — **FAIL** on a multi-CVE edge: a milestone naming CVE A could
+  support a grounded finding naming CVE B. Fixed: `_oracle_supported_finding` now derives the
+  milestone's own CVE set and requires the finding to match one of those CVEs; added a direct
+  multi-CVE helper fixture. No further review was run; no independent PASS is claimed.
 - Remaining unresolved (not PASS): strict is still opt-in (`policy="legacy"` default) for existing
   F00a fixtures/replay; `confirmed_pct` remains a legacy diagnostic; teacher-win-to-row identity is
-  an exposure proxy. These are explicit follow-ups. No independent PASS is claimed.
+  an exposure proxy. These are explicit follow-ups.
 
 ## What remains
 
