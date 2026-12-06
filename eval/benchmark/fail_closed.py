@@ -67,27 +67,37 @@ def _epoch_ensure():
     On a genuine first bootstrap, the `initialized` marker is created exclusively and THEN the epoch
     is published, so a VALID epoch always implies the marker exists."""
     os.makedirs(FENCE_DIR, exist_ok=True)
-    cur = _epoch_read()
-    if cur is not None:
-        # A readable epoch is valid ONLY if the marker also exists. Check the marker WITHOUT
-        # creating it, so a surviving epoch (marker lost) is refused on every call — no marker is
-        # ever created in this branch, so there is nothing to unlink if the installer dies.
+    # Distinguish CONFIRMED absence from a lookup/read error: only confirmed absence may authorize
+    # first use. A transient read error must NOT be mistaken for absence.
+    try:
+        os.stat(EPOCH_PATH)
+        epoch_present = True
+    except FileNotFoundError:
+        epoch_present = False
+    except OSError:
+        return None  # epoch lookup unknown -> refuse
+
+    if epoch_present:
+        cur = _epoch_read()
+        if cur is None:
+            return None  # present but unreadable/invalid -> refuse (do NOT create the marker)
         try:
             os.stat(EPOCH_INIT_PATH)
-            return cur
+            return cur  # initialized and consistent
         except FileNotFoundError:
             return None  # marker lost but epoch survives -> inconsistent -> refuse
         except OSError:
             return None  # marker lookup unknown -> refuse
-    # Epoch absent/unreadable: determine first use via EXCLUSIVE marker creation.
+
+    # CONFIRMED epoch absence -> genuine first use via EXCLUSIVE marker creation.
     try:
         fd = os.open(EPOCH_INIT_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.close(fd)
     except FileExistsError:
-        return None  # marker exists but epoch absent/unreadable -> loss/partial -> refuse
+        return None  # marker exists but no epoch -> loss/partial -> refuse
     except OSError:
         return None  # cannot examine/create the marker -> UNKNOWN (fail closed)
-    # We exclusively created the marker. Publish epoch 0 with a NO-OVERWRITE create.
+    # Publish epoch 0 with a NO-OVERWRITE create.
     try:
         fd = os.open(EPOCH_PATH, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         os.write(fd, b"0")
@@ -235,6 +245,13 @@ def _reconcile_fence() -> bool:
     # absent, monotonicity is broken and any bump from a fresh 0 could later re-issue a past token.
     if not os.path.exists(EPOCH_PATH):
         _err("epoch state lost while a mutation fence is set; refusing recovery")
+        return False
+    # MONOTONIC PRE-CHECK: the current epoch must be >= issued, so a bump will ADVANCE past it. If
+    # the store regressed below `issued`, bumping could re-publish `issued` (re-issuing the token
+    # the worker holds) — refuse BEFORE changing anything.
+    cur = _epoch_read()
+    if cur is None or cur < issued:
+        _err("epoch regressed below the issued generation; refusing recovery")
         return False
     if not _epoch_bump():
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
