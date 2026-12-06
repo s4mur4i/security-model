@@ -541,6 +541,7 @@ def _mark_pre_existing(pre_oracle: dict | None, post_oracle: dict | None) -> dic
             # Same instance: both reads come from the same LabSession base URL (the runner takes
             # the pre and post reads from one session; this rejects cross-instance pairing).
             and isinstance(pre_oracle.get("base_url"), str) and pre_oracle.get("base_url")
+            and pre_oracle.get("base_url") == pre_oracle.get("base_url").strip()
             and pre_oracle.get("base_url") == post_oracle.get("base_url")
             and pre_oracle.get("verification_class") == "app_oracle"
             and pre_oracle.get("oob_only", False) is False

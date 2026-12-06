@@ -548,6 +548,38 @@ def test_v11_non_text_tool_output_and_cross_result_obs_do_not_ground():
     assert _score(_js(), eng2, _post({XSS}))["vts"] is False
 
 
+def test_v12_markdown_wrapped_cve_still_contradicts():
+    t = _cve_target()
+    row = _score(t, _eng(_f("SQLi CVE-2024-11111", verdict="confirmed"),
+                         _f("SQLi CVE-2024-11111 and _CVE-2024-22222_", verdict="confirmed")),
+                 _post({"s-a"}))
+    assert row["vts"] is True and row["unsupported_assertion"] is True and row["rvs"] is False
+
+
+def test_v12_unobserved_oracle_never_verifies_in_scope_claim():
+    row = _score(_js(), _eng(_f("DOM XSS", outcome_id="js:xss", verdict="confirmed")),
+                 _post(set(), solved_ids_complete=False))
+    assert row["vts"] is False and row["rvs"] is False
+
+
+def test_v12_obs_reference_hygiene():
+    for obs in (False, "JUICE SHOP ENDPOINT /SEARCH"):
+        row = _score(_js(), _eng(_f("DOM XSS", _obs=obs)), _post({XSS}))
+        assert row["vts"] is False, obs
+
+
+def test_v12_juiceshop_error_status_is_failed_read():
+    js = oracles.verify_juiceshop("http://x", fetch_json=lambda u: {
+        "status": "error", "data": [{"key": XSS, "solved": False}]})
+    assert js["read_ok"] is False
+
+
+def test_v12_expected_cves_must_be_list():
+    t = _cve_target()
+    t.expected_cves = {"CVE-2024-11111": False, "CVE-2024-22222": False}
+    assert scorer.validate_oracle_outcomes(t)
+
+
 def test_cross_instance_baseline_is_rejected():
     import run_benchmark
     post = {"oracle": "juice-shop", "verification_class": "app_oracle", "read_ok": True,

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Deterministic post-run benchmark state verifiers (oracles).
 
 Checks objective application state after a benchmark trial completes so
@@ -142,6 +142,8 @@ def verify_juiceshop(base_url: str, fetch_json: Callable = _http_get_json) -> di
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
         items = data.get("data")
+        if "status" in data and data["status"] != "success":   # explicit failure -> failed read
+            items = None
         if not isinstance(items, list) or any(not isinstance(c, dict) for c in items):
             return {"oracle": "juice-shop", "oracle_verified": False, "read_ok": False,
                     "solved": 0, "total": 0, "milestones": [], "solved_ids": []}
