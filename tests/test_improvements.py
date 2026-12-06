@@ -1628,57 +1628,52 @@ def test_fail_closed_platform_fixes(monkeypatch):
     assert captured["text"] is False
 
 
-def test_fail_closed_lock_race_and_failure_paths(monkeypatch, tmp_path):
-    """Critic v6 fixes: (1) _Lock must not reclaim a live owner or a young missing-owner lockdir
-    (TOCTOU); (2) _vm/_vm_restore never raise; (3) _has_decl is exact; (4) _install_atomic fails
-    closed and surfaces the restore error; (5) _iptables_absent proves managed residue is gone."""
+def test_fail_closed_os_lock(monkeypatch, tmp_path):
+    """The OS-held byte-range/advisory lock on a stable file provides mutual exclusion and releases
+    on exit (no movable-directory generation race)."""
+    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
+    import fail_closed
+
+    lock = fail_closed._Lock()
+    lock.path = str(tmp_path / "oslock")
+    with lock:
+        assert os.path.exists(lock.path)
+        contender = fail_closed._Lock()
+        contender.path = lock.path  # contend on the SAME lock file
+        try:
+            with contender:
+                pass
+            assert False, "second lock enter should raise while held"
+        except RuntimeError:
+            pass
+    # after release, the lock can be re-acquired
+    again = fail_closed._Lock()
+    again.path = lock.path
+    with again:
+        pass
+
+
+def test_fail_closed_failure_paths(monkeypatch, tmp_path):
+    """_vm/_vm_restore never raise; _has_decl is exact; _install_atomic fails closed and surfaces
+    the restore error; an interrupted replacement (failed stability check) applies nothing;
+    _iptables_absent proves managed residue is gone."""
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import fail_closed
     import subprocess as _sp
 
-    # (1a) missing owner file on a YOUNG lockdir is NOT stale (mkdir->write race must not admit
-    # a second owner).
-    lock = fail_closed._Lock()
-    lock.path = str(tmp_path / "l1")
-    os.mkdir(lock.path)  # winner has mkdir'd but not yet written owner
-    assert lock._stale() is False
-    assert lock._owner_alive() is None
-
-    # (1b) a LIVE owner is never reclaimed, even past LOCK_TIMEOUT.
-    lock2 = fail_closed._Lock()
-    lock2.path = str(tmp_path / "l2")
-    os.mkdir(lock2.path)
-    with open(os.path.join(lock2.path, "owner"), "w", encoding="utf-8") as f:
-        f.write(f"{os.getpid()} {0.0}")  # timestamp far in the past, but pid is alive
-    assert lock2._owner_alive() is True
-    assert lock2._stale() is False
-
-    # (1c) a DEAD owner is reclaimed after the grace period (age the lockdir mtime, not a global
-    # os.stat patch, which would corrupt pytest's own pathlib/traceback machinery).
-    lock3 = fail_closed._Lock()
-    lock3.path = str(tmp_path / "l3")
-    os.mkdir(lock3.path)
-    with open(os.path.join(lock3.path, "owner"), "w", encoding="utf-8") as f:
-        f.write("999999999 0.0")  # impossible pid, ancient timestamp
-    os.utime(lock3.path, (0, 0))  # age the lockdir past LOCK_TIMEOUT
-    assert lock3._owner_alive() is False
-    assert lock3._stale() is True
-
-    # (2) _vm / _vm_restore never raise on OSError or timeout.
+    # _vm / _vm_restore never raise on OSError or timeout.
     def raise_oserror(cmd, *a, **k):
         raise OSError("docker not running")
     monkeypatch.setattr(fail_closed.subprocess, "run", raise_oserror)
     assert fail_closed._vm(["true"]).returncode != 0
     assert fail_closed._vm_restore("*filter\nCOMMIT\n").returncode != 0
 
-    # (3) _has_decl is exact: a substring-like declaration does not satisfy the chain name.
+    # _has_decl is exact: a substring-like declaration does not satisfy the chain name.
     assert fail_closed._has_decl(":DOCKER-USER - [0:0]\n", "DOCKER-USER") is True
     assert fail_closed._has_decl(":DOCKER-USER-FOO - [0:0]\n", "DOCKER-USER") is False
 
-    # (4) _install_atomic returns False and surfaces the restore failure (no verify-success path).
-    good_save = (
-        "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:DOCKER-USER - [0:0]\nCOMMIT\n"
-    )
+    # _install_atomic returns False and surfaces the restore failure (no verify-success path).
+    good_save = "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:DOCKER-USER - [0:0]\nCOMMIT\n"
     def fake_vm(cmd):
         return _sp.CompletedProcess(cmd, 0, good_save, "")
     def fake_restore(table):
@@ -1688,12 +1683,32 @@ def test_fail_closed_lock_race_and_failure_paths(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed, "_verify_resolved", lambda *a: (_ for _ in ()).throw(AssertionError("verify must not run on failed restore")))
     assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
 
-    # (4b) missing exact declaration is rejected BEFORE restore.
+    # missing exact declaration is rejected BEFORE restore.
     monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:INPUT ACCEPT [0:0]\nCOMMIT\n", ""))
     monkeypatch.setattr(fail_closed, "_vm_restore", lambda table: (_ for _ in ()).throw(AssertionError("restore must not run on missing decl")))
     assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
 
-    # (5) _iptables_absent: a still-declared chain (even empty) is NOT absent; hooks are detected.
+    # interrupted replacement: stability check fails (concurrent writer) -> nothing applied,
+    # _vm_restore never runs (old policy retained), _install_atomic returns False.
+    call_sequence = []
+    def fake_vm2(cmd):
+        call_sequence.append("save")
+        return _sp.CompletedProcess(cmd, 0, good_save, "")
+    def fake_restore2(table):
+        call_sequence.append("restore")
+        return _sp.CompletedProcess([], 0, b"", b"")
+    monkeypatch.setattr(fail_closed, "_vm", fake_vm2)
+    monkeypatch.setattr(fail_closed, "_vm_restore", fake_restore2)
+    orig_core = fail_closed._snapshot_core
+    counter = {"n": 0}
+    def flaky_core(text):
+        counter["n"] += 1
+        return orig_core(text) + ("\nEXTRA" if counter["n"] == 2 else "")
+    monkeypatch.setattr(fail_closed, "_snapshot_core", flaky_core)
+    assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
+    assert call_sequence == ["save", "save"]  # restore was NEVER reached -> nothing applied
+
+    # _iptables_absent: a still-declared chain (even empty) is NOT absent; hooks are detected.
     monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n:SECBENCH_FILTER - [0:0]\nCOMMIT\n", ""))
     assert fail_closed._iptables_absent() is False
     monkeypatch.setattr(fail_closed, "_vm", lambda cmd: _sp.CompletedProcess(cmd, 0, "*filter\n-A DOCKER-USER -j SECBENCH_FILTER\nCOMMIT\n", ""))
@@ -1704,54 +1719,20 @@ def test_fail_closed_lock_race_and_failure_paths(monkeypatch, tmp_path):
     assert fail_closed._iptables_absent() is True
 
 
-def test_fail_closed_lock_reclaim_and_cleanup_states(monkeypatch, tmp_path):
-    """Critic v7 fixes: atomic stale-lock reclamation (exactly one winner), unknown liveness is not
-    reclaimed, tri-state network presence, and cleanup fails closed (networks-first, keeps the
-    firewall if a network cannot be removed, refuses when Docker is unavailable)."""
+def test_fail_closed_network_profile_and_cleanup(monkeypatch, tmp_path):
+    """Exact-name network-absence matching, tri-state network classification, snapshot core, and
+    fail-closed cleanup (never touches a foreign network; keeps the firewall if a managed network
+    cannot be removed; refuses when Docker is unavailable)."""
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import fail_closed
     import subprocess as _sp
 
-    # (A) _try_reclaim atomically removes a stale lockdir (dead owner + aged mtime).
-    lock = fail_closed._Lock()
-    lock.path = str(tmp_path / "stale")
-    os.mkdir(lock.path)
-    with open(os.path.join(lock.path, "owner"), "w", encoding="utf-8") as f:
-        f.write("999999999 0.0")
-    os.utime(lock.path, (0, 0))
-    assert lock._try_reclaim() is True
-    assert not os.path.exists(lock.path)
+    # exact-name absence matching: a longer name must NOT satisfy a shorter requested name.
+    assert fail_closed._absent_match("secbench-scoped", "network secbench-scoped not found") is True
+    assert fail_closed._absent_match("secbench-scoped", "network secbench-scoped-old not found") is False
+    assert fail_closed._absent_match("secbench-scoped", "Error: No such network: secbench-scoped") is True
 
-    # (B) _Lock.__enter__ recovers from a stale lockdir and grants the lock; a second enter fails.
-    lock2 = fail_closed._Lock()
-    lock2.path = str(tmp_path / "stale2")
-    os.mkdir(lock2.path)
-    with open(os.path.join(lock2.path, "owner"), "w", encoding="utf-8") as f:
-        f.write("999999999 0.0")
-    os.utime(lock2.path, (0, 0))
-    with lock2:  # reclaims + owns
-        assert os.path.isdir(lock2.path)
-        contender = fail_closed._Lock()
-        contender.path = lock2.path  # contend on the SAME lockdir
-        try:
-            with contender:
-                pass
-            assert False, "second lock enter should raise while held"
-        except RuntimeError:
-            pass
-    assert not os.path.exists(lock2.path)  # released by atomic rename
-
-    # (C) unknown liveness is NOT reclaimed (a denied probe must not kill a possibly-live lock).
-    lock3 = fail_closed._Lock()
-    lock3.path = str(tmp_path / "unknown")
-    os.mkdir(lock3.path)
-    with open(os.path.join(lock3.path, "owner"), "w", encoding="utf-8") as f:
-        f.write("12345 0.0")  # arbitrary pid; force unknown liveness
-    monkeypatch.setattr(fail_closed, "_pid_alive", lambda pid: None)
-    os.utime(lock3.path, (0, 0))
-    assert lock3._stale() is False  # unknown -> not stale, even when aged
-
-    # (D) _network_state is tri-state; nonzero inspect is NOT assumed "absent" unless stderr says so.
+    # _network_state is tri-state; nonzero inspect is NOT assumed "absent" unless the error names it.
     def fake_inspect(cmd, *a, **k):
         return _sp.CompletedProcess(cmd, 1, "", "Error: No such network: foo")
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect)
@@ -1765,7 +1746,7 @@ def test_fail_closed_lock_reclaim_and_cleanup_states(monkeypatch, tmp_path):
     monkeypatch.setattr(fail_closed.subprocess, "run", fake_inspect_down)
     assert fail_closed._network_state("foo") == "unknown"
 
-    # (D2) _snapshot_core strips timestamps and packet counters, preserves rules/policies.
+    # _snapshot_core strips timestamps and packet counters, preserves rules/policies.
     snap_a = (
         "# Generated by iptables-save v1.8.9 (nf_tables) on Sun Dec  6 14:16:03 2026\n"
         "*filter\n"
@@ -1780,63 +1761,21 @@ def test_fail_closed_lock_reclaim_and_cleanup_states(monkeypatch, tmp_path):
     assert "-A INPUT -s 172.28.0.0/24 -j DROP" in fail_closed._snapshot_core(snap_a)
     assert ":INPUT ACCEPT" in fail_closed._snapshot_core(snap_a)
 
-    # (E) cleanup() fails closed (returns False) when Docker CLI is unavailable.
+    # cleanup() fails closed (returns False) when Docker CLI is unavailable.
     monkeypatch.setattr(fail_closed, "_docker_available", lambda: False)
     assert fail_closed.cleanup() is False
 
-    # (F) cleanup() keeps the firewall when a network cannot be removed (networks-first): _vm must
-    # NOT be called (no iptables mutation) if a network is still present.
+    # cleanup() keeps the firewall when a MANAGED network cannot be removed: _vm must NOT be
+    # called (no iptables mutation). A FOREIGN network is left alone and does not block cleanup.
     monkeypatch.setattr(fail_closed, "_docker_available", lambda: True)
-    monkeypatch.setattr(fail_closed, "_network_state", lambda net: "present")
     vm_called = {"n": 0}
     def spy_vm(cmd):
         vm_called["n"] += 1
         return _sp.CompletedProcess(cmd, 0, "", "")
     monkeypatch.setattr(fail_closed, "_vm", spy_vm)
-    # ensure cleanup runs under a free lock (no stale lockdir in the way)
-    assert fail_closed.cleanup() is False
-    assert vm_called["n"] == 0  # firewall was not touched because a network remained
-
-
-def test_fail_closed_interrupted_replace_and_generation_safe_reclaim(monkeypatch, tmp_path):
-    """Critic v8: (1) _try_reclaim is generation-safe (does not delete a live owner's fresh lock);
-    (2) an interrupted replacement before restore applies nothing and fails closed."""
-    sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
-    import fail_closed
-    import subprocess as _sp
-
-    # (1) a LIVE owner's lock (aged) is NOT reclaimed/deleted by _try_reclaim.
-    live = fail_closed._Lock()
-    live.path = str(tmp_path / "live")
-    os.mkdir(live.path)
-    with open(os.path.join(live.path, "owner"), "w", encoding="utf-8") as f:
-        f.write(f"{os.getpid()} 0.0")  # live pid, ancient timestamp
-    os.utime(live.path, (0, 0))
-    assert live._try_reclaim() is False
-    assert os.path.isdir(live.path)  # live lock survived
-    assert live._owner_pid() == os.getpid()
-
-    # (2) interrupted replacement: stability check fails (concurrent writer) -> nothing applied,
-    # _vm_restore never runs (old policy retained), _install_atomic returns False.
-    good_save = "*filter\n:INPUT ACCEPT [0:0]\n:FORWARD ACCEPT [0:0]\n:DOCKER-USER - [0:0]\nCOMMIT\n"
-    call_sequence = []
-    def fake_vm(cmd):
-        call_sequence.append("save")
-        return _sp.CompletedProcess(cmd, 0, good_save, "")
-    def fake_restore(table):
-        call_sequence.append("restore")
-        return _sp.CompletedProcess([], 0, b"", b"")
-    monkeypatch.setattr(fail_closed, "_vm", fake_vm)
-    monkeypatch.setattr(fail_closed, "_vm_restore", fake_restore)
-    # make the second snapshot differ (concurrent writer) -> stability check aborts.
-    orig_core = fail_closed._snapshot_core
-    counter = {"n": 0}
-    def flaky_core(text):
-        counter["n"] += 1
-        return orig_core(text) + ("\nEXTRA" if counter["n"] == 2 else "")
-    monkeypatch.setattr(fail_closed, "_snapshot_core", flaky_core)
-    assert fail_closed._install_atomic("192.168.65.254", "172.29.0.2", 3128) is False
-    assert call_sequence == ["save", "save"]  # restore was NEVER reached -> nothing applied
+    monkeypatch.setattr(fail_closed, "_network_profile", lambda net, subnet: "managed")
+    assert fail_closed.cleanup() is False  # managed network "still present" -> keep firewall
+    assert vm_called["n"] == 0
 
 
 def test_scorer_rejects_wrong_cve_prose_and_oob_offset_isolation(tmp_path):
