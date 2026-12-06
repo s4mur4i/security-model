@@ -41,10 +41,10 @@ _GUARD = 'if [ "$(cat /fence/epoch 2>/dev/null)" = "{e}" ]; then exec "$@"; else
 
 def _epoch_read():
     """Return the current epoch (int), 0 if the file does not exist yet, or None if it cannot be
-    read/invalid — an UNREADABLE epoch is UNKNOWN, not zero."""
+    read or is empty/invalid — an UNREADABLE/EMPTY epoch is UNKNOWN, not zero."""
     try:
         with open(EPOCH_PATH, encoding="utf-8") as f:
-            return int(f.read().strip() or "0")
+            return int(f.read().strip())
     except FileNotFoundError:
         return 0
     except (OSError, ValueError):
@@ -96,14 +96,14 @@ def _fence_set() -> bool:
     return os.path.exists(FENCE_PATH)
 
 
-def _fence_write(name: str) -> bool:
-    """Record a mutation's container name ATOMICALLY (temp + os.replace), so a crash mid-update
-    cannot leave a partial/empty record. Returns False if the record could not be written (the
-    caller must then FAIL CLOSED rather than dispatch)."""
+def _fence_write(name: str, epoch: int) -> bool:
+    """Record a mutation's container name AND the epoch (generation) it was issued with, ATOMICALLY
+    (temp + os.replace). Returns False if the record could not be written (the caller must then
+    FAIL CLOSED rather than dispatch)."""
     tmp = FENCE_PATH + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as f:
-            f.write(name)
+            f.write(f"{name} {epoch}")
         os.replace(tmp, FENCE_PATH)
         return True
     except OSError:
@@ -114,13 +114,22 @@ def _fence_write(name: str) -> bool:
         return False
 
 
-def _fence_read() -> str:
-    """Return the recorded container name, or "" if unreadable/invalid."""
+def _fence_read():
+    """Return (name, issued_epoch) from the fence, or ("", None) if unreadable/invalid. The issued
+    epoch lets recovery PROVE that specific generation was revoked (not merely re-issued)."""
     try:
         with open(FENCE_PATH, encoding="utf-8") as f:
-            return f.read().strip()
-    except OSError:
-        return ""
+            parts = f.read().split()
+    except (OSError, UnicodeDecodeError):
+        return "", None
+    name = parts[0] if parts else ""
+    epoch = None
+    if len(parts) > 1:
+        try:
+            epoch = int(parts[1])
+        except ValueError:
+            epoch = None
+    return name, epoch
 
 
 def _fence_clear() -> bool:
@@ -170,15 +179,19 @@ def _reconcile_fence() -> bool:
     remove the container and poll until provably gone."""
     if not _fence_set():
         return True
-    name = _fence_read()
-    if not name or not name.startswith("secbench-"):
-        # Unreadable/invalid record (or a name we did not generate): we cannot identify OUR worker
-        # to stop it, but we CAN revoke its epoch. Bump, then FAIL CLOSED (leave the fence so the
-        # gate stays shut) rather than clearing without revocation or removing an unrelated name.
+    name, issued = _fence_read()
+    if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
+        # Unreadable/invalid record (or a name we did not generate, or no issued epoch): we cannot
+        # identify OUR worker or its generation. Bump to revoke whatever we can, but FAIL CLOSED
+        # (leave the fence so the gate stays shut).
         _epoch_bump()
         return False
     if not _epoch_bump():
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
+    # PROVE the issued generation was actually revoked: if the (possibly lost-and-recreated) epoch
+    # file yields the SAME value the worker holds, the token was re-issued, not revoked.
+    if _epoch_read() == issued:
+        return False
     _container_cleanup(name)
     import time
     deadline = time.time() + 5.0
@@ -219,8 +232,12 @@ def _docker_run(argv: list[str], input_bytes=None, timeout: int = 120, mutate: b
             err = err.decode("utf-8", "replace")
         return subprocess.CompletedProcess(argv, rc, out, err)
 
-    if mutate and not _fence_write(name):
-        return _result(127, None, "cannot record mutation fence (write-ahead failed)")
+    if mutate:
+        issued = _epoch_ensure()
+        if issued is None:
+            return _result(127, None, "cannot read fence epoch (write-ahead failed)")
+        if not _fence_write(name, issued):
+            return _result(127, None, "cannot record mutation fence (write-ahead failed)")
     try:
         proc = subprocess.Popen(
             full,
@@ -711,14 +728,20 @@ def _iptables_absent() -> bool:
         return False  # cannot prove absence
     txt = res.stdout or ""
     lines = txt.splitlines()
-    # Require a complete dump: a bare *filter header line and a bare COMMIT line that follows it
-    # (the table terminator), not substrings that could appear in a rule comment.
+    # Require a complete dump: a bare *filter header line, then a bare COMMIT line before any other
+    # table header (so an unterminated filter section is NOT certified by another table's COMMIT).
     try:
         fi = lines.index("*filter")
-        ci = max(i for i, ln in enumerate(lines) if ln == "COMMIT")
-        if ci <= fi:
-            return False
-    except (ValueError, TypeError):
+    except ValueError:
+        return False
+    seen_commit = False
+    for ln in lines[fi + 1:]:
+        if ln.startswith("*"):
+            break  # another table header intervened -> the filter section was not terminated
+        if ln == "COMMIT":
+            seen_commit = True
+            break
+    if not seen_commit:
         return False
     if _has_decl(txt, CHAIN):
         return False

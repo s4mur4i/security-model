@@ -1619,6 +1619,10 @@ def test_fail_closed_platform_fixes(monkeypatch):
     # so no real Docker or host fence file is touched.
     monkeypatch.setattr(fail_closed, "FENCE_PATH",
                         os.path.join(fail_closed.tempfile.gettempdir(), f"fence-test-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "FENCE_DIR",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"fence-dir-test-{os.getpid()}"))
+    monkeypatch.setattr(fail_closed, "EPOCH_PATH",
+                        os.path.join(fail_closed.tempfile.gettempdir(), f"epoch-test-{os.getpid()}"))
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     monkeypatch.setattr(fail_closed, "_container_gone", lambda name: True)
     inputs = []
@@ -1731,33 +1735,43 @@ def test_fail_closed_failure_paths(monkeypatch, tmp_path):
 
 
 def test_fail_closed_persistent_fence(monkeypatch, tmp_path):
-    """The persistent completion fence: a stale fence is cleared when its worker is gone, retained
-    when the worker is still present, and the live gate stays CLOSED while a fence is set."""
+    """The persistent completion fence: a stale fence is cleared when its worker is gone AND its
+    issued generation was actually revoked; retained on token reuse / unreadable record / still-
+    present worker; and the live gate stays CLOSED while a fence is set."""
     sys.path.insert(0, os.path.join(REPO, "eval", "benchmark"))
     import fail_closed
 
     monkeypatch.setattr(fail_closed, "FENCE_PATH", str(tmp_path / "fence"))
     monkeypatch.setattr(fail_closed, "FENCE_DIR", str(tmp_path / "fence-dir"))
     monkeypatch.setattr(fail_closed, "EPOCH_PATH", str(tmp_path / "fence-dir" / "epoch"))
+
+    def set_epoch(v):
+        os.makedirs(str(tmp_path / "fence-dir"), exist_ok=True)
+        with open(str(tmp_path / "fence-dir" / "epoch"), "w", encoding="utf-8") as f:
+            f.write(str(v))
+
     assert fail_closed._reconcile_fence() is True  # no fence
     assert fail_closed._fence_set() is False
 
-    # worker gone -> reconcile bumps the epoch, then clears the fence
-    fail_closed._fence_write("secbench-dead")
+    # worker gone AND issued generation (5) actually revoked (bump 5->6): clears the fence
+    set_epoch(5)
+    fail_closed._fence_write("secbench-123-456", 5)
     monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
     monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     assert fail_closed._reconcile_fence() is True
     assert fail_closed._fence_set() is False
 
-    # worker still present -> reconcile fails, fence REMAINS
-    fail_closed._fence_write("secbench-alive")
-    monkeypatch.setattr(fail_closed, "_container_state", lambda name: "present")
-    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: False)
+    # TOKEN REUSE: worker issued epoch 1 but the epoch file was lost (absent -> read 0 -> bump 1),
+    # so the issued generation was NOT revoked -> fail closed, fence remains.
+    os.remove(str(tmp_path / "fence-dir" / "epoch"))  # simulate epoch-state loss
+    fail_closed._fence_write("secbench-999-888", 1)
+    monkeypatch.setattr(fail_closed, "_container_state", lambda name: "gone")
+    monkeypatch.setattr(fail_closed, "_container_cleanup", lambda name: True)
     assert fail_closed._reconcile_fence() is False
     assert fail_closed._fence_set() is True
 
-    # unreadable/invalid record -> reconcile bumps the epoch but FAILS CLOSED (fence remains)
-    fail_closed._fence_write("")  # empty name (simulates unreadable record)
+    # unreadable/invalid record (empty name) -> fail closed
+    fail_closed._fence_write("", 0)
     assert fail_closed._reconcile_fence() is False
     assert fail_closed._fence_set() is True
 
