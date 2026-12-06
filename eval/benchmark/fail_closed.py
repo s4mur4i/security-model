@@ -232,43 +232,46 @@ def _reconcile_fence(known_name=None, known_issued=None) -> bool:
     """If a fence is set (a prior mutation's daemon worker may still be active), revoke it and clear
     the fence. Returns True iff the fence is now clear AND the worker's epoch has been revoked.
 
-    Steps: (1) BUMP the epoch — a not-yet-materialized dispatch (whose worker checks the epoch
-    before mutating) will abort even if its container appears after the owner died; (2) force-
-    remove the container and poll until provably gone. If the caller knows the dispatched
-    (name, issued) pair, it passes it here; a stored record that disagrees is rejected."""
-    state = _fence_set()
-    if state is None:
-        return False  # fence lookup error -> UNKNOWN -> fail closed
-    if state is False:
-        return True  # confirmed no fence -> nothing to reconcile
-    name, issued = _fence_read()
-    if known_name is not None and (name != known_name or issued != known_issued):
-        # The stored record disagrees with the dispatch we are reconciling -> do NOT act on it.
-        return False
-    if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
-        # Unreadable/invalid record (or a name we did not generate, or no issued epoch): we cannot
-        # determine the issued generation, so a bump CANNOT be proven to revoke it (and could even
-        # re-issue the token). Fail closed WITHOUT changing the epoch or the fence.
-        return False
-    # The store must be CONSISTENT (marker + epoch present) before any revocation, matching the
-    # consistency rule _epoch_ensure() enforces on issuance.
+    If the caller KNOWS the dispatched (name, issued) pair (the timeout/nonzero-exit path), that pair
+    is authoritative: the fence is re-written to it if absent or mismatched, so the known dispatch is
+    ALWAYS revoked (and a failure leaves the record for the gate and a later retry), never an
+    early `True`."""
+    name, issued = known_name, known_issued
+    if name is None:
+        state = _fence_set()
+        if state is None:
+            return False  # fence lookup error -> UNKNOWN -> fail closed
+        if state is False:
+            return True  # confirmed no fence -> nothing to reconcile
+        name, issued = _fence_read()
+        if not name or not re.match(r"^secbench-\d+-\d+$", name) or issued is None:
+            # Unreadable/malformed record: we cannot determine the issued generation, so a bump
+            # CANNOT be proven to revoke it. Fail closed WITHOUT changing the epoch or the fence.
+            return False
+    else:
+        # Known dispatch is authoritative. If the stored fence is absent or disagrees, (re)write it
+        # so the record reflects the known worker and a later failure keeps the gate closed.
+        state = _fence_set()
+        if state is None:
+            return False
+        if state is False or _fence_read() != (name, issued):
+            if not _fence_write(name, issued):
+                return False
+    # The store must be CONSISTENT (marker + epoch present) before any revocation.
     if not os.path.exists(EPOCH_INIT_PATH):
         _err("initialization marker missing while a mutation fence is set; refusing recovery")
         return False
     if not os.path.exists(EPOCH_PATH):
         _err("epoch state lost while a mutation fence is set; refusing recovery")
         return False
-    # MONOTONIC PRE-CHECK: the current epoch must be >= issued, so a bump will ADVANCE past it. If
-    # the store regressed below `issued`, bumping could re-publish `issued` (re-issuing the token
-    # the worker holds) — refuse BEFORE changing anything.
+    # MONOTONIC PRE-CHECK: the current epoch must be >= issued, so a bump will ADVANCE past it.
     cur = _epoch_read()
     if cur is None or cur < issued:
         _err("epoch regressed below the issued generation; refusing recovery")
         return False
     if not _epoch_bump(cur):
         return False  # could not revoke the epoch -> leave the fence set (fail closed)
-    # PROVE the issued generation was actually and PERMANENTLY revoked: recovery must have ADVANCED
-    # past the issued epoch (new > issued), so the issued token can never become reachable again.
+    # PROVE the issued generation was actually and PERMANENTLY revoked (new > issued).
     new = _epoch_read()
     if new is None or new <= issued:
         return False
